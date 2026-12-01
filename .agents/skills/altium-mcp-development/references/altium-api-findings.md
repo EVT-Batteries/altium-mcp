@@ -22,7 +22,9 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   sandbox owns `List1..List3`: use `.Clear`).
 - **DelphiScript: define a function above its first caller in the same unit** (calling one defined
   further down pauses at runtime). Units in `Altium_API.PrjScr` order: ... `other_utils.pas` (Doc3),
-  `schematic_utils.pas` (Doc4), `Altium_API.pas` (Doc5); later units may call earlier ones.
+  `schematic_utils.pas` (Doc4), `Altium_API.pas` (Doc5), ..., `harness_wiring.pas` (Doc9),
+  `harness_layout.pas` (Doc10), `multiboard_document.pas` (Doc11); later units may call
+  earlier ones (`Altium_API.pas` also calls later ones, e.g. `pcb_layout.pas`).
 - `.pas` files are CRLF in the working tree (git `i/lf w/crlf`); edit with tools that keep CRLF.
 - **Never `Client.OpenDocument` an open doc** (reloads from disk); `FindOpenDocument` first.
 - Coordinates: files in DXP units (1 = 10 mils); write tools take mils; internal coord = 10000/mil;

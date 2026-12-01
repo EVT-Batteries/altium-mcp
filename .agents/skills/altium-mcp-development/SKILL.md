@@ -38,7 +38,8 @@ name or assume a particular project, workspace, company or person (see `AGENTS.m
 ## 1. How a tool call flows
 
 ```
-MCP tool (server/main.py, registered with _tool() / _tool(read_only=True))
+MCP tool (server/main.py or a tool module it imports, registered with _tool() /
+          _tool(read_only=True))
   -> AltiumBridge.exclusive()        asyncio lock, ensure_paths, ExchangeLock on
                                      C:\Users\Public\altium_mcp\bridge.lock (shared by every
                                      server process), hung-Altium check; raises
@@ -57,6 +58,16 @@ MCP tool (server/main.py, registered with _tool() / _tool(read_only=True))
   units and no routines that call each other in a cycle. After a Pascal change, build it once:
   `script_bundle.bundle_text(script_bundle.project_units('server/AltiumScript/Altium_API.PrjScr'))`
   (from `server/`); it raises on each of those problems.
+- Where the code lives: upstream's tools and the shared machinery (`AltiumBridge`,
+  `_tool`, `_bridge_json`, `_get_active_harness_path`, screenshots) are in `main.py`; the
+  harness tools in `harness_tools.py` (wiring diagrams, layout drawings, import),
+  `harness_drawing_tools.py` (Draftsman) and `multiboard_tools.py` (multi-board,
+  `_multiboard_document`). These import what they share from `main` and register on its
+  server when `main.py` imports them (`main.py` run as a script first registers itself as
+  `sys.modules["main"]`). Add harness tools there, not to `main.py`, so upstream merges stay
+  clean. Their bridge commands: `harness_wiring.pas`, `harness_layout.pas`,
+  `multiboard_document.pas`; a new unit needs a `[DocumentN]` entry in `Altium_API.PrjScr`
+  after the units it calls.
 - Pure-Python tools (`get_harness_data`, parser, router, `csv_dblib.py`) read **saved files** with
   olefile and never touch Altium; unsaved Altium edits are invisible to them.
 - `add_harness_wiring` writes `harness_wiring_spec.txt`: one record per line, `|`-separated,
@@ -103,7 +114,8 @@ for it) using the bundled runner:
 <venv python> .agents/skills/altium-mcp-development/scripts/call_tool.py <tool_name> @kwargs.json
 ```
 
-It imports `server/main.py` from this checkout and prints the tool's return value. This is the
+It imports `server/main.py` from this checkout (which imports the harness tool modules),
+finds the tool in `main` or one of those modules and prints its return value. This is the
 official tool entry point, not an ad-hoc script: it gets the same validation, encoding and locking.
 Pure-Python modules (`harness_parser`, `harness_check`, `csv_dblib`) can be imported the same way.
 
@@ -198,7 +210,7 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
   is optional). Verify any process-driven change (`RunProcess`) on the saved file, not by
   the `Modified` flag.
 - `Replicate` keeps every UniqueId (the object, its pins, its parameters). Renew them on a copy
-  (`RenewUniqueIds` in `schematic_utils.pas`) before registering it, or wires and layout
+  (`RenewUniqueIds` in `harness_wiring.pas`) before registering it, or wires and layout
   drawings cannot tell copy and source apart. `add_harness_wiring(copy_objects=...)` does this;
   reuse `CopyHarnessObjects` rather than writing another copy loop.
 - Sheet-owned objects are those whose `Container.ObjectId` is the document's own ObjectId (79
@@ -301,12 +313,18 @@ Tests must never reach the live bridge. Follow the existing fixtures in
   `exclusive()` also calls `ensure_paths` and `sandbox.altium_hung` (real checks of the
   machine): patch them, as `tests/test_bridge_exclusive.py` does, when a test must not
   depend on an installed or running Altium;
-- patch `main.HARNESS_SPEC_FILE` (layout tool: `main.HARNESS_LAYOUT_SPEC_FILE`) and
-  `main.BRIDGE_LOCK_FILE` into a temp folder; for the layout tool also patch
-  `main.parse_ldrdoc` with synthetic layouts (`tests/test_harness_layout.py`), and give the
-  bridge mock a `side_effect` when one call makes several bridge runs;
-- patch `main._get_active_harness_path` when a fallback needs an "active" harness (point it
-  at the fixture project);
+- patch a name where the code under test looks it up: a tool module binds what it imports
+  (`from main import EXCHANGE_DIR`, `from harness_layout import parse_ldrdoc`), so a
+  `main.X` patch does not reach `harness_tools` / `harness_drawing_tools` /
+  `multiboard_tools`. The bridge object is shared: `main.altium_bridge...` mocks reach all;
+- patch `harness_tools.HARNESS_SPEC_FILE` (layout tool:
+  `harness_tools.HARNESS_LAYOUT_SPEC_FILE`) and `main.BRIDGE_LOCK_FILE` into a temp folder;
+  for the layout tool also patch `harness_tools.parse_ldrdoc` with synthetic layouts
+  (`tests/test_harness_layout.py`), and give the bridge mock a `side_effect` when one call
+  makes several bridge runs;
+- patch `harness_tools._get_active_harness_path` (and `main._get_active_harness_path` for
+  main's inspection fallbacks) when a fallback needs an "active" harness (point it at the
+  fixture project);
 - use synthetic data only, so tests run in any checkout and publish no design data:
   - `tests/harness_fixture.py` writes a generic harness project as real compound files
     (`make_fixture_project(folder)`: a `.PrjHar`, a complete main sheet with two 4-way

@@ -708,7 +708,7 @@ def sheet_size(records: list[dict[str, str]]) -> dict[str, Any] | None:
 
 # --- Edit spec ---------------------------------------------------------------
 # edit_harness_layout sends one record per line to ExecuteEditHarnessLayout
-# (schematic_utils.pas). Coordinates are mils, lengths internal coords; an
+# (harness_layout.pas). Coordinates are mils, lengths internal coords; an
 # empty field keeps the current value. References to objects created in the
 # same run are 'DES:<designator>', all others UniqueIDs.
 

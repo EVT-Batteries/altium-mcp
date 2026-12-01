@@ -123,7 +123,7 @@ Other TObjectId values: 84 layout label, 85 layout connection point, 86 bundle, 
 ## Layout drawings (.LdrDoc) (verified on Altium 26.7, 2026-10-21)
 
 Read with `harness_layout.parse_ldrdoc`; written by `edit_harness_layout`
-(`ExecuteEditHarnessLayout` in `schematic_utils.pas`). Open kind `HarnessLayoutDrawing`; open the
+(`ExecuteEditHarnessLayout` in `harness_layout.pas`). Open kind `HarnessLayoutDrawing`; open the
 harness project first so the drawing has its wiring diagram. Document ObjectId 80.
 
 The layout's copies of the wiring-diagram objects (connectors, pins, wire data, splices,

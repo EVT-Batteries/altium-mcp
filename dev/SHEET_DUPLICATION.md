@@ -140,7 +140,7 @@ or to duplicate selectively.
 
 Measured on Altium Designer 26.7.1 (2026-10-27). The tool for this is
 `add_harness_wiring(copy_objects=[...])` (`CopyHarnessObjects` in
-`server/AltiumScript/schematic_utils.pas`); it copies a region of another
+`server/AltiumScript/harness_wiring.pas`); it copies a region of another
 wiring diagram onto an existing one.
 
 - The document is ObjectId **79**, not 32: sheet-owned objects have

@@ -182,6 +182,10 @@ reorganisation):
   (`main.py` keeps only imports / registration), so upstream changes to `main.py` stop colliding.
 - One docstring per module saying what it does, what it needs (Altium or saved files only) and
   where its tests are; README sections per tool family.
+- Status 2026-12-01: the three items above are done on branch `refactor/harness-modules`
+  (`harness_tools.py`, `harness_drawing_tools.py`, `multiboard_tools.py`; `harness_wiring.pas`,
+  `harness_layout.pas`, `multiboard_document.pas`; decision in `docs/DECISIONS.md`), not yet
+  run live.
 - Before opening anything upstream: open an issue with the maintainer describing the pump and the
   harness support, and agree on the split.
 

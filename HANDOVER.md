@@ -39,6 +39,11 @@ hands the foreground back (`foreground_guard.py`), deliberate raises call
 `foreground_guard.altium_wanted()`; `get_screenshot` has upstream's `target=` form beside the
 fork's `view_type` + `document_path` / `zoom` form.
 
+**Encapsulation (plan Phase 4), 2026-12-01**: branch `refactor/harness-modules` moves the
+harness tools and bridge commands verbatim into modules and units of their own (module map
+below); same tool surface (only the tools/list order differs), bundle routines and tests.
+Not yet run live.
+
 Tools that are done, committed and verified live:
 
 - **Wiring diagrams** (`.WirDoc`): `add_harness_wiring` (wires, splices, no-connects, twists,
@@ -58,14 +63,18 @@ Tools that are done, committed and verified live:
   `get_screenshot` page / area zoom.
 - **Multi-board** (`.MbsDoc`): `get_multiboard_data`, `edit_multiboard_schematic`.
 
-Module map (`server/`): `main.py` (the MCP tools), `harness_parser.py` (`.WirDoc` reader),
-`harness_layout.py` (`.LdrDoc` reader, spec builder, checks), `harness_flat_layout.py`,
+Module map (`server/`): `main.py` (upstream's tools, the bridge, `_tool`, shared helpers),
+`harness_tools.py` (wiring diagram and layout drawing tools, `import_harness_changes`),
+`harness_drawing_tools.py` (Draftsman tools), `multiboard_tools.py` (multi-board tools,
+`_multiboard_document`); these three register on main's server when `main.py` imports them.
+`harness_parser.py` (`.WirDoc` reader), `harness_layout.py` (`.LdrDoc` reader, spec builder,
+checks), `harness_flat_layout.py`,
 `harness_check.py`, `harness_drawing.py` / `draftsman_view.py` / `drawing_render.py` (Draftsman),
 `multiboard.py` / `multiboard_edit.py`, `csv_dblib.py` (CSV-backed DbLib reader; upstream's
 `dblib.py` reads Excel DbLibs for `edit_schematic`), `sandbox.py` / `script_bundle.py` /
 `exchange_lock.py` / `win_processes.py` / `altium_install.py` (upstream runner and bridge),
-`AltiumScript/schematic_utils.pas` (harness wiring and layout commands), `Altium_API.pas`
-(dispatch), `other_utils.pas`; `tests/` with the synthetic project `harness_fixture.py`. Dev
+`AltiumScript/harness_wiring.pas` / `harness_layout.pas` / `multiboard_document.pas` (harness
+bridge commands), `Altium_API.pas` (dispatch), `other_utils.pas` (document focus); `tests/` with the synthetic project `harness_fixture.py`. Dev
 skill scripts: `call_tool.py`, `wirdoc_diff.py`, `r2r_method_at.py`.
 
 How to verify (PowerShell, from the repository root):
@@ -99,7 +108,7 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
    connector from a CSV-backed DbLib by part number (method and dead ends:
    `references/wirdoc-format.md` "Placing a connector from a DbLib"; decision revised in
    `docs/DECISIONS.md`). Code: `PlaceNewHarnessConnector` / `OwnParameterText` and the
-   `NEWCONNECTOR` record in `schematic_utils.pas`; `_new_connector_lines` in `main.py` checks
+   `NEWCONNECTOR` record in `harness_wiring.pas`; `_new_connector_lines` in `harness_tools.py` checks
    every part in the document's DbLib first (an unknown part number opens Altium's modal "Could
    not find component in available libraries." box, which held two bridge runs until the 120 s
    watchdog) and defaults the comment to `=<key column>`; tests
@@ -136,15 +145,19 @@ Other open work, none of it blocking the tools above:
    tool and `get_screenshot(zoom)` take mils. Report mils (or both, labelled).
 7. Optional: move the open / import / save of `import_harness_changes` into the bridge (the
    sandbox flow works).
-8. `main.py` has pre-existing ruff findings (221 from the repository root after the v0.8.0
-   merge, most in upstream code): compare counts before and after a change.
+8. Pre-existing ruff findings (from the repository root, `--extend-select I`): `main.py` 221
+   after the v0.8.0 merge, most in upstream code; after the encapsulation 215 in `main.py` and
+   the other 6 in `harness_tools.py` / `multiboard_tools.py`. Compare counts before and after
+   a change.
 
 ## Next Steps
 
 0. Run [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) (kickoff checklist with the user first).
    Phase 1: the merge is done; run the live checks of
    [`docs/UPSTREAM_SYNC_2026-12-01.md`](docs/UPSTREAM_SYNC_2026-12-01.md), then the user merges
-   `sync/upstream-2026-12-01` into `feature/harness-support`.
+   `sync/upstream-2026-12-01` into `feature/harness-support`. Then review
+   `refactor/harness-modules` (`git diff --color-moved`), run a tool of each module live after
+   an IDE restart, and merge it.
 1. Item 1 on a scratch copy of a design with a multi-part connector.
 2. Item 6 (small, removes a recurring mistake when building a zoom from read data).
 3. Item 4 probe, then decide whether the stored projections can go.

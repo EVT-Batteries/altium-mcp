@@ -31,6 +31,19 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   `dblib.py` then merge without conflicts; upstream's `read_dblib` does not return the CSV
   connection string, so its helpers are not reused. Review:
   `docs/UPSTREAM_SYNC_2026-12-01.md`.
+- **Harness tools in their own modules, importing from `main`** (plan Phase 4, 2026-12-01,
+  taken by the agent without the user: unreviewed): `harness_tools.py`,
+  `harness_drawing_tools.py` and `multiboard_tools.py` hold the moved tool bodies verbatim and
+  do `from main import _tool, altium_bridge, ...`; `main.py` imports them where the harness code
+  started, after everything they import is defined. Chosen over a `register(tool, bridge, ...)`
+  function (it would wrap every tool in a closure or rewrite each body to reach main's names
+  through a parameter: no longer a pure move) and over moving the bridge out of `main.py`
+  (collides with upstream and the pump work). Cost: `main.py` run as a script registers itself
+  as `sys.modules["main"]` first, else the tool modules would load a second server; tests patch
+  a moved tool's names in its module, not in `main`; the tools/list order changed (the moved
+  tools register together). `wiring` and `layout` stay one module: `_sync_layout_from_library`
+  calls `edit_harness_layout`, which uses the wiring spec helpers. Pascal: `harness_wiring.pas`,
+  `harness_layout.pas`, `multiboard_document.pas` (Document9..11, after the units they call).
 - **Screenshots raise Altium without activating it, also after the foreground guard**
   (upstream sync, 2026-12-01): upstream's `view_type` capture lets Altium keep the foreground
   for the focusing command and activates it for the capture. The merge keeps the fork's way:

@@ -1,8 +1,8 @@
 """Spec records for sheet graphics (notes, moves, region copies) shared by
 add_harness_wiring (.WirDoc) and edit_harness_layout (.LdrDoc).
 
-Records are field lists; the caller encodes them (``main._spec_line``). The
-bridge reads them in ``schematic_utils.pas`` (``PlaceSheetNote``,
+Records are field lists; the caller encodes them (``harness_tools._spec_line``).
+The bridge reads them in ``harness_wiring.pas`` (``PlaceSheetNote``,
 ``UpdateSheetNote``, ``MoveSheetObject``, ``CopyHarnessObjects``). Coordinates
 are mils; '' keeps a value (or takes the default).
 """
