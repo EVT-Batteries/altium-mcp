@@ -529,22 +529,24 @@ class EditToolTest(unittest.IsolatedAsyncioTestCase):
         )
         self.bridge.start()
         self.exchange = patch("main.EXCHANGE_DIR", tmp)
+        self.exchange_tool = patch("multiboard_tools.EXCHANGE_DIR", tmp)
         self.exchange.start()
+        self.exchange_tool.start()
         self.pins = patch("multiboard._harness_connectors", return_value=[])
         self.pins.start()
-        self.db = patch("main.find_dblib", return_value=None)
+        self.db = patch("multiboard_tools.find_dblib", return_value=None)
         self.db.start()
 
     async def asyncTearDown(self):
-        for p in (self.db, self.pins, self.exchange, self.bridge):
+        for p in (self.db, self.pins, self.exchange_tool, self.exchange, self.bridge):
             p.stop()
         self.tmp.cleanup()
 
     async def call(self, operations, **kw):
-        import main
+        import multiboard_tools
 
         return json.loads(
-            await main.edit_multiboard_schematic(
+            await multiboard_tools.edit_multiboard_schematic(
                 None, document_path=str(self.path), operations=operations, **kw
             )
         )

@@ -57,10 +57,10 @@ class TestGetSheetStyle(unittest.IsolatedAsyncioTestCase):
         self.bridge_patcher.stop()
 
     async def test_reports_standard_style(self):
-        import main
+        import harness_tools
 
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.wirdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.wirdoc))
         )
         self.mock_bridge.assert_awaited_once()
         # (command, params[, timeout]): the bridge passes its response timeout
@@ -75,62 +75,62 @@ class TestGetSheetStyle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["sheet_size_mils"], [32000, 20000])
         self.assertFalse(res["use_custom_sheet"])
         # the reported name round-trips into add_harness_wiring(sheet_style=...)
-        self.assertEqual(main.SHEET_STYLES[res["sheet_style"]], 8)
+        self.assertEqual(harness_tools.SHEET_STYLES[res["sheet_style"]], 8)
 
     async def test_schdoc_and_string_result(self):
-        import main
+        import harness_tools
 
         # WriteResponse may hand the result over as a JSON string
         reply = _reply(sheet_style_index=0, orientation_index=1)
         reply["result"] = json.dumps(reply["result"])
         self.mock_bridge.return_value = reply
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.schdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.schdoc))
         )
         self.assertEqual(res["sheet_style"], "A4")
         self.assertEqual(res["orientation"], "portrait")
 
     async def test_custom_sheet(self):
-        import main
+        import harness_tools
 
         self.mock_bridge.return_value = _reply(
             sheet_style_index=0, use_custom_sheet=True, opened=True
         )
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.wirdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.wirdoc))
         )
         self.assertEqual(res["sheet_style"], "CUSTOM")
         self.assertEqual(res["standard_style"], "A4")
         self.assertTrue(res["opened"])
 
     async def test_unknown_ordinal_is_reported_not_guessed(self):
-        import main
+        import harness_tools
 
         self.mock_bridge.return_value = _reply(sheet_style_index=42)
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.wirdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.wirdoc))
         )
         self.assertTrue(res["success"])
         self.assertIsNone(res["sheet_style"])
         self.assertIn("42", res["warning"])
 
     async def test_invalid_paths_never_reach_altium(self):
-        import main
+        import harness_tools
 
         bad_suffix = Path(self.tmp.name) / "MCP_Test_sheet.PcbDoc"
         bad_suffix.write_bytes(b"")
         for path in ("", str(bad_suffix), str(Path(self.tmp.name) / "missing.WirDoc")):
-            res = json.loads(await main.get_sheet_style(None, document_path=path))
+            res = json.loads(await harness_tools.get_sheet_style(None, document_path=path))
             self.assertFalse(res["success"], path)
         self.mock_bridge.assert_not_awaited()
 
     async def test_altium_failures_are_errors(self):
-        import main
+        import harness_tools
 
         # bridge-level failure (script did not run, timeout, ...)
         self.mock_bridge.return_value = {"success": False, "error": "timeout"}
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.wirdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.wirdoc))
         )
         self.assertEqual(res, {"success": False, "error": "timeout"})
         # script ran but could not resolve the document (not_found path)
@@ -142,7 +142,7 @@ class TestGetSheetStyle(unittest.IsolatedAsyncioTestCase):
             },
         }
         res = json.loads(
-            await main.get_sheet_style(None, document_path=str(self.wirdoc))
+            await harness_tools.get_sheet_style(None, document_path=str(self.wirdoc))
         )
         self.assertFalse(res["success"])
         self.assertIn("could not open", res["error"])

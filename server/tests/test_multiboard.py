@@ -379,13 +379,13 @@ class MultiboardTest(unittest.TestCase):
 
 class MultiboardToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_tool_rejects_other_files(self):
-        import main
+        import multiboard_tools
 
-        raw = await main.get_multiboard_data(None, file_path="C:/nope/x.WirDoc")
+        raw = await multiboard_tools.get_multiboard_data(None, file_path="C:/nope/x.WirDoc")
         self.assertFalse(json.loads(raw)["success"])
 
     async def test_tool_reads_document(self):
-        import main
+        import multiboard_tools
 
         with tempfile.TemporaryDirectory() as tmp:
             mbs = Path(tmp) / "Lone.MbsDoc"
@@ -393,7 +393,7 @@ class MultiboardToolTest(unittest.IsolatedAsyncioTestCase):
                 z.writestr("logical.json", json.dumps(_logical()))
             with patch("multiboard.find_dblib", return_value=None):
                 data = json.loads(
-                    await main.get_multiboard_data(None, file_path=str(mbs))
+                    await multiboard_tools.get_multiboard_data(None, file_path=str(mbs))
                 )
         self.assertTrue(data["success"])
         self.assertEqual(data["summary"]["blocks"], 2)

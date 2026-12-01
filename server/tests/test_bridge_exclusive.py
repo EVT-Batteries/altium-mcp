@@ -106,11 +106,12 @@ class TestBridgeExclusive(unittest.IsolatedAsyncioTestCase):
         self.assertIn("no layer", response["error"])
 
     async def test_add_harness_wiring_reports_a_busy_bridge(self):
+        import harness_tools
         other = ExchangeLock(self.lock_file)
         self.assertTrue(await other.acquire(0.1))
         try:
-            with patch("main.HARNESS_SPEC_FILE", Path(self.tmp.name) / "spec.txt"):
-                raw = await self.main.add_harness_wiring(
+            with patch("harness_tools.HARNESS_SPEC_FILE", Path(self.tmp.name) / "spec.txt"):
+                raw = await harness_tools.add_harness_wiring(
                     None,
                     document_path=str(Path(self.tmp.name) / "MCP_Test.WirDoc"),
                     wires=[{"designator": "W1", "points": [0, 0, 1000, 0]}],

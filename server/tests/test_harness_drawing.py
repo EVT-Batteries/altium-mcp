@@ -545,18 +545,21 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         )
         self.bridge.start()
         self.exchange = patch("main.EXCHANGE_DIR", tmp)
+        self.exchange_tool = patch("harness_drawing_tools.EXCHANGE_DIR", tmp)
         self.exchange.start()
+        self.exchange_tool.start()
 
     async def asyncTearDown(self):
+        self.exchange_tool.stop()
         self.exchange.stop()
         self.bridge.stop()
         self.tmp.cleanup()
 
     async def call(self, operations, **kw):
-        import main
+        import harness_drawing_tools
 
         return json.loads(
-            await main.edit_harness_drawing(
+            await harness_drawing_tools.edit_harness_drawing(
                 None, document_path=str(self.path), operations=operations, **kw
             )
         )
@@ -594,13 +597,13 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.path.read_bytes(), self.original)
 
     async def test_review_tool(self):
-        import main
+        import harness_drawing_tools
 
-        r = json.loads(await main.get_harness_drawing_data(None, str(self.path)))
+        r = json.loads(await harness_drawing_tools.get_harness_drawing_data(None, str(self.path)))
         self.assertTrue(r["success"])
         self.assertEqual(len(r["pages"]), 2)
         bad = json.loads(
-            await main.get_harness_drawing_data(None, str(self.path.with_suffix(".x")))
+            await harness_drawing_tools.get_harness_drawing_data(None, str(self.path.with_suffix(".x")))
         )
         self.assertFalse(bad["success"])
 

@@ -607,7 +607,7 @@ class TestMergeAndGraphics(unittest.TestCase):
 
 class TestImportReport(unittest.TestCase):
     def test_connectors_added_and_removed(self):
-        import main
+        import harness_tools
 
         before = make_layout()
         after = make_layout()
@@ -616,7 +616,7 @@ class TestImportReport(unittest.TestCase):
             "origin_uid": "WX9", "connection_point": "CP_X9",
         }]
         after["connection_points"].append(_cp("CP_X9", "UCPX9", 320, 420, ["X9"]))
-        report = main._layout_import_report(before, after)
+        report = harness_tools._layout_import_report(before, after)
         self.assertEqual(report["connectors_removed"], ["P1"])
         added = report["connectors_added"][0]
         self.assertEqual(added["designator"], "X9")
@@ -1020,7 +1020,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
                 "B2", "UB2", [1200, 1200, 2000, 1200], "UCP1", "UCPP1", "CP1", "CP_P1"
             )
         )
-        self.parse = patch("main.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
         self.parse.start()
         self.bridge = patch(
             "main.altium_bridge._execute_command_locked",
@@ -1032,7 +1032,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         )
         self.mock_bridge = self.bridge.start()
         self.spec_file = tmp / "harness_layout_spec.txt"
-        self.spec_patch = patch("main.HARNESS_LAYOUT_SPEC_FILE", self.spec_file)
+        self.spec_patch = patch("harness_tools.HARNESS_LAYOUT_SPEC_FILE", self.spec_file)
         self.spec_patch.start()
         self.lock_patch = patch("main.BRIDGE_LOCK_FILE", tmp / "bridge.lock")
         self.lock_patch.start()
@@ -1045,9 +1045,9 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_writes_spec_and_verifies(self):
-        import main
+        import harness_tools
 
-        raw = await main.edit_harness_layout(
+        raw = await harness_tools.edit_harness_layout(
             None,
             document_path=str(self.doc),
             bundles=[{"designator": "B2", "from": "CP1", "to": "P1"}],
@@ -1062,10 +1062,10 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lines[1], "BUNDLE||B2|||||12000|12000|20000|12000")
 
     async def test_unconnected_bundle_fails(self):
-        import main
+        import harness_tools
 
         self.after["bundles"][1]["end2_connection_point"] = None
-        raw = await main.edit_harness_layout(
+        raw = await harness_tools.edit_harness_layout(
             None,
             document_path=str(self.doc),
             bundles=[{"designator": "B2", "from": "CP1", "to": "P1"}],
@@ -1075,12 +1075,12 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertIn("not connected", data["problems"][0])
 
     async def test_new_view_renders_in_runs_of_its_own(self):
-        import main
+        import harness_tools
 
         self.after = copy.deepcopy(self.before)
         self.after["connectors"][0]["views"] = [_view()]
         self.parse.stop()
-        self.parse = patch("main.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
         self.parse.start()
         specs = []
 
@@ -1112,7 +1112,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
             return {"success": True, "result": results[len(specs) - 1]}
 
         self.mock_bridge.side_effect = bridge
-        raw = await main.edit_harness_layout(
+        raw = await harness_tools.edit_harness_layout(
             None,
             document_path=str(self.doc),
             connectors=[{"designator": "J1", "view": "physical"}],
@@ -1131,25 +1131,25 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["connection_point_pins_synced"], 3)
 
     async def test_call_without_changes_repairs_pins(self):
-        import main
+        import harness_tools
 
         self.before["connectors"][0]["unassigned_pins"] = ["1"]
-        raw = await main.edit_harness_layout(None, document_path=str(self.doc))
+        raw = await harness_tools.edit_harness_layout(None, document_path=str(self.doc))
         self.assertTrue(json.loads(raw)["success"])
         lines = self.spec_file.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(lines, [f"DOCUMENT|{self.doc.resolve()}"])
 
     async def test_nothing_to_change(self):
-        import main
+        import harness_tools
 
-        raw = await main.edit_harness_layout(None, document_path=str(self.doc))
+        raw = await harness_tools.edit_harness_layout(None, document_path=str(self.doc))
         self.assertEqual(json.loads(raw)["error"], "nothing to change")
         self.mock_bridge.assert_not_awaited()
 
     async def test_dry_run_and_errors_never_reach_altium(self):
-        import main
+        import harness_tools
 
-        raw = await main.edit_harness_layout(
+        raw = await harness_tools.edit_harness_layout(
             None,
             document_path=str(self.doc),
             bundles=[{"designator": "B2", "from": "CP1", "to": "P1"}],
@@ -1157,13 +1157,13 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(json.loads(raw)["dry_run"])
         self.parse.stop()
-        self.parse = patch("main.parse_ldrdoc", return_value=self.before)
+        self.parse = patch("harness_tools.parse_ldrdoc", return_value=self.before)
         self.parse.start()
-        raw = await main.edit_harness_layout(
+        raw = await harness_tools.edit_harness_layout(
             None, document_path=str(self.doc), bundles=[{"from": "CP1", "to": "X"}]
         )
         self.assertFalse(json.loads(raw)["success"])
-        raw = await main.edit_harness_layout(None, document_path=str(self.doc) + "x")
+        raw = await harness_tools.edit_harness_layout(None, document_path=str(self.doc) + "x")
         self.assertIn("not an existing .LdrDoc", json.loads(raw)["error"])
         self.mock_bridge.assert_not_awaited()
 
@@ -1228,7 +1228,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_sync_harness_library_on_ldrdoc(self):
-        import main
+        import harness_tools
 
         dblib = Path(self.tmp.name) / "my.DbLib"
         csv_mech = Path(self.tmp.name) / "mechanicals-db.csv"
@@ -1258,11 +1258,11 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         ]
         self.parse.stop()
         self.parse = patch(
-            "main.parse_ldrdoc",
+            "harness_tools.parse_ldrdoc",
             side_effect=[self.before, self.before, self.after],
         )
         self.parse.start()
-        raw = await main.sync_harness_library(
+        raw = await harness_tools.sync_harness_library(
             None,
             document_path=str(self.doc),
             dblib_path=str(dblib),

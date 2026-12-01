@@ -24,6 +24,20 @@ sys.path.insert(0, str(SERVER))
 import main  # noqa: E402
 
 
+def _tool_function(name: str):
+    """The async function of a tool: one of main.py's, or one a tool module
+    that main.py imports (harness_tools.py, ...) defines."""
+    modules = [main] + [
+        m for m in list(sys.modules.values())
+        if getattr(m, "__file__", None) and Path(m.__file__).resolve().parent == SERVER
+    ]
+    for module in modules:
+        tool = getattr(module, name, None)
+        if tool is not None and asyncio.iscoroutinefunction(tool):
+            return tool
+    return None
+
+
 def _kwargs(arg: str | None) -> dict:
     if not arg:
         return {}
@@ -35,9 +49,9 @@ def _kwargs(arg: str | None) -> dict:
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    tool = getattr(main, sys.argv[1], None)
-    if tool is None or not asyncio.iscoroutinefunction(tool):
-        sys.exit(f"no async tool function {sys.argv[1]!r} in {SERVER / 'main.py'}")
+    tool = _tool_function(sys.argv[1])
+    if tool is None:
+        sys.exit(f"no async tool function {sys.argv[1]!r} in {SERVER}")
     result = asyncio.run(tool(None, **_kwargs(sys.argv[2] if len(sys.argv) > 2 else None)))
     for item in result if isinstance(result, list) else [result]:
         data = getattr(item, "data", None)

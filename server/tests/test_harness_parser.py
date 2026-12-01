@@ -413,7 +413,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         import tempfile
         self.tmp = tempfile.TemporaryDirectory()
         self.spec_file = Path(self.tmp.name) / "harness_wiring_spec.txt"
-        self.spec_patcher = patch("main.HARNESS_SPEC_FILE", self.spec_file)
+        self.spec_patcher = patch("harness_tools.HARNESS_SPEC_FILE", self.spec_file)
         self.spec_patcher.start()
         # ...nor wait on (or hold) the live bridge lock
         self.lock_patcher = patch("main.BRIDGE_LOCK_FILE", Path(self.tmp.name) / "bridge.lock")
@@ -423,6 +423,10 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.active_patcher = patch(
             "main._get_active_harness_path", new=AsyncMock(return_value=MAIN_PRJHAR))
         self.active_patcher.start()
+        self.active_tool_patcher = patch(
+            "harness_tools._get_active_harness_path",
+            new=AsyncMock(return_value=MAIN_PRJHAR))
+        self.active_tool_patcher.start()
         # Nothing here may depend on an installed or running Altium
         import main
         self.machine_patchers = [
@@ -435,6 +439,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         for p in reversed(self.machine_patchers):
             p.stop()
+        self.active_tool_patcher.stop()
         self.active_patcher.stop()
         self.lock_patcher.stop()
         self.spec_patcher.stop()
@@ -466,13 +471,13 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(c["designator"] for c in sheet["components"]), ["P2", "X?"])
 
     async def test_fallback_get_harness_data(self):
-        import main
+        import harness_tools
         # No path: the harness Altium has focused (mocked: the fixture project)
-        data = json.loads(await main.get_harness_data(None))
+        data = json.loads(await harness_tools.get_harness_data(None))
         self.assertEqual(data["document_count"], 4)
         self.assertEqual(data["source"], "harness_file")
         # Explicit WirDoc path
-        data_wir = json.loads(await main.get_harness_data(None, file_path=str(MAIN_WIRDOC)))
+        data_wir = json.loads(await harness_tools.get_harness_data(None, file_path=str(MAIN_WIRDOC)))
         self.assertEqual(data_wir["summary"]["connector_count"], 2)
         self.assertEqual(sorted(c["designator"] for c in data_wir["connectors"]), ["J1", "P1"])
 
@@ -555,9 +560,9 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("No PCB document open", nets["error"])
 
     async def test_add_harness_wiring_validation(self):
-        import main
+        import harness_tools
         # Odd number of coordinates should fail validation
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             wires=[{"designator": "W1", "net": "NET1", "points": [100, 200, 300]}],
         )
@@ -566,12 +571,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", data)
 
     async def test_add_harness_wiring_dispatch(self):
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": json.dumps({"success": True, "wires": 2, "no_connects": 1}),
         }
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             wires=[
                 {"designator": "W1", "net": "NET1", "points": [100, 200, 300, 400]},
@@ -587,12 +592,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.get("no_connects"), 1)
 
     async def test_add_harness_wiring_with_document_path(self):
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": json.dumps({"success": True, "wires": 1, "no_connects": 0, "sheet": "Fixture_Main.WirDoc"}),
         }
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             wires=[{"designator": "W1", "net": "NET1", "points": [100, 200, 300, 400]}],
             document_path=r"C:\test\sheet.WirDoc",
@@ -604,12 +609,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(spec.startswith("DOCUMENT|C:\\test\\sheet.WirDoc"))
 
     async def test_add_harness_wiring_with_splices_and_parameters(self):
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": json.dumps({"success": True, "wires": 1, "splices": 1, "no_connects": 0}),
         }
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             wires=[{
                 "designator": "W1",
@@ -632,12 +637,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WIREPARAM|Border|None", lines)
 
     async def test_add_harness_wiring_side_by_side_label_fallbacks(self):
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": json.dumps({"success": True, "wires": 1, "no_connects": 1}),
         }
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             wires=[{
                 "designator": "W1",
@@ -671,12 +676,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_add_harness_wiring_cavity_crimps_serialization(self):
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": json.dumps({"success": True, "wires": 0, "cavity_crimps": 2}),
         }
-        res = await main.add_harness_wiring(
+        res = await harness_tools.add_harness_wiring(
             None,
             cavity_crimps=[
                 {
@@ -704,10 +709,10 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("CAVITYPART|P1|2|0|13065S|||", lines)
 
     async def test_add_harness_wiring_harness_objects_serialization(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             cavity_parts=[
@@ -746,10 +751,10 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WIREBREAK|14700|7700", lines)
 
     async def test_add_harness_wiring_designator_updates_first(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             wire_updates=[{"designator": "W1", "parameters": {"PartNumber": "X"}}],
@@ -769,10 +774,10 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_add_harness_wiring_remove_objects(self):
         """Removals serialise after the renames and before copies and wires,
         which may reuse the removed designators."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             wires=[{"designator": "W3", "net": "N", "points": [0, 0, 100, 0]}],
@@ -804,7 +809,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_add_harness_wiring_remove_objects_invalid(self):
         """An entry without a unique_id needs a known type and a designator;
         nothing is sent to Altium otherwise."""
-        import main
+        import harness_tools
         for bad in (
             [{"type": "connector", "designator": "P1"}],
             [{"type": "wire"}],
@@ -813,7 +818,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             ["W3"],
         ):
             result = json.loads(
-                await main.add_harness_wiring(
+                await harness_tools.add_harness_wiring(
                     None, document_path=r"C:\test\sheet.WirDoc", remove_objects=bad
                 )
             )
@@ -825,11 +830,11 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         """A copy serialises its renames and text replacements before its
         COPYFROM (normalised region, wiring excluded by default), and comes
         before connector moves and wires, which may use the copies."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
         src = str(Path(r"C:\test\src.WirDoc").resolve())
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             connectors=[{"designator": "X7", "x": 100, "y": 200}],
@@ -855,11 +860,11 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_add_harness_wiring_sheet_graphics(self):
         """Notes, note updates, moves, label fonts, copy filters and the part of a
         multi-part connector serialise as their records."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
         src = str(Path(r"C:\test\src.WirDoc").resolve())
-        result = json.loads(await main.add_harness_wiring(
+        result = json.loads(await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             notes=[{"x1": 900, "y1": 800, "x2": 100, "y2": 50, "text": "Line 1\nLine 2",
@@ -907,7 +912,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             {"connectors": [{"designator": "FH1", "x": 0, "y": 0, "part": "AB"}]},
         ):
             self.mock_bridge.reset_mock()
-            res = json.loads(await main.add_harness_wiring(
+            res = json.loads(await harness_tools.add_harness_wiring(
                 None, document_path=r"C:\test\sheet.WirDoc", **bad))
             self.assertFalse(res["success"], bad)
             self.mock_bridge.assert_not_called()
@@ -916,24 +921,24 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         """A connector no wire touches is removed with every part and the
         no-connects on its pins; a wired one is refused unless its wires go in
         the same call."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
         # The fixture's unannotated X? on the branch sheet has no pins and no wires
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=str(BRANCH_WIRDOC),
             remove_objects=[{"type": "connector", "designator": "X?"}]))
         self.assertTrue(res["success"], res)
         self.assertIn("REMOVE|CONNECTOR|XUID", read_altium_text(self.spec_file).splitlines())
         # P1 on the main sheet carries W1-W3 and NC1 on pin 4
         self.mock_bridge.reset_mock()
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=str(MAIN_WIRDOC),
             remove_objects=[{"type": "connector", "designator": "P1"}]))
         self.assertFalse(res["success"])
         self.assertIn("P1.1 (W1)", res["error"])
         self.mock_bridge.assert_not_called()
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=str(MAIN_WIRDOC),
             remove_objects=[{"type": "wire", "designator": w} for w in ("W1", "W2", "W3")]
             + [{"type": "connector", "designator": "P1"}]))
@@ -942,14 +947,14 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("REMOVE|CONNECTOR|P1UID", lines)
         self.assertIn("REMOVE|UID|NC1UID", lines)
         self.assertLess(lines.index("REMOVE|WIRE|W3"), lines.index("REMOVE|CONNECTOR|P1UID"))
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=str(MAIN_WIRDOC),
             remove_objects=[{"type": "connector", "designator": "P9"}]))
         self.assertIn("no connector 'P9'", res["error"])
 
     async def test_add_harness_wiring_copy_objects_malformed(self):
-        import main
-        raw = await main.add_harness_wiring(
+        import harness_tools
+        raw = await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             copy_objects=[{"source": r"C:\test\src.WirDoc", "region": [0, 0, 10]}],
@@ -983,13 +988,13 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         """New connectors serialise as NEWCONNECTOR records after copies and
         before connector moves, cavity parts and wires; a missing library or
         table is looked up in the document's .DbLib."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         doc = self._new_connector_dblib()
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
         with patch.dict(os.environ):
             os.environ.pop("ALTIUM_DBLIB_PATH", None)
-            res = json.loads(await main.add_harness_wiring(
+            res = json.loads(await harness_tools.add_harness_wiring(
                 None,
                 document_path=str(doc),
                 copy_objects=[{"source": r"C:\test\src.WirDoc", "region": [0, 0, 10, 10]}],
@@ -1026,7 +1031,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         modal error box: unknown part number or table, another library, no
         library found), a missing field or a bad orientation is refused
         before Altium is called."""
-        import main
+        import harness_tools
         doc = self._new_connector_dblib()
         env = patch.dict(os.environ)
         env.start()
@@ -1045,12 +1050,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             ({"designator": "P3", "part_number": "NOPE", "x": 0, "y": 0,
               "source_library": "lib.DbLib", "source_table": "conns.csv"}, "NOPE"),
         ):
-            res = json.loads(await main.add_harness_wiring(
+            res = json.loads(await harness_tools.add_harness_wiring(
                 None, document_path=str(doc), new_connectors=[item]))
             self.assertFalse(res["success"], item)
             self.assertIn(needle, res["error"])
         # No library to check against: refused
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=r"Z:\nowhere\h.WirDoc",
             new_connectors=[{"designator": "P3", "part_number": "CONN-4P", "x": 0, "y": 0,
                              "source_library": "lib.DbLib", "source_table": "conns.csv"}]))
@@ -1062,11 +1067,11 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         """Wire component kind and parameter visibility, wire break direction
         (orientation from the wire ending there), part-only renames and
         clearing hidden-pin cavity parts serialise as their records."""
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch.object(main, "parse_wirdoc", side_effect=OSError("no file")):
-            await main.add_harness_wiring(
+        with patch.object(harness_tools, "parse_wirdoc", side_effect=OSError("no file")):
+            await harness_tools.add_harness_wiring(
                 None,
                 document_path=r"C:\test\sheet.WirDoc",
                 designator_updates=[{"unique_id": "U", "designator": "FH2", "part_only": True}],
@@ -1093,25 +1098,25 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("WIREBREAK|9|9", lines)
 
     async def test_add_harness_wiring_rejects_unknown_kind_and_style(self):
-        import main
+        import harness_tools
         for kwargs in (
             {"wire_updates": [{"designator": "W1", "component_kind": "virtual"}]},
             {"wire_breaks": [{"x": 0, "y": 0, "direction": "sideways"}]},
         ):
-            res = json.loads(await main.add_harness_wiring(
+            res = json.loads(await harness_tools.add_harness_wiring(
                 None, document_path=r"C:\test\sheet.WirDoc", **kwargs))
             self.assertFalse(res["success"])
         self.mock_bridge.assert_not_called()
 
     async def test_add_harness_wiring_rejects_unknown_types(self):
-        import main
-        res = json.loads(await main.add_harness_wiring(
+        import harness_tools
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=r"C:\test\sheet.WirDoc",
             cavity_parts=[{"connector": "P1", "pin": "1", "type": "gasket", "part_number": "X"}],
         ))
         self.assertFalse(res["success"])
         self.assertIn("gasket", res["error"])
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=r"C:\test\sheet.WirDoc",
             shields=[{"x1": 0, "y1": 0, "x2": 1, "y2": 1, "style": "braided"}],
         ))
@@ -1121,7 +1126,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_add_harness_wiring_reports_links_from_file(self):
         """Links are read back from the saved file: a rectangle that links no
         wire, or a break on no wire, is not_found."""
-        import main
+        import harness_tools
         self.mock_bridge.return_value = {
             "success": True,
             "result": {"success": True, "saved": True, "not_found": []},
@@ -1133,8 +1138,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             "cables": [],
             "wire_breaks": [{"x": 1470, "y": 770, "wire": "W3"}],
         }
-        with patch("main.parse_wirdoc", return_value=saved):
-            res = json.loads(await main.add_harness_wiring(
+        with patch("harness_tools.parse_wirdoc", return_value=saved):
+            res = json.loads(await harness_tools.add_harness_wiring(
                 None, document_path=r"C:\test\sheet.WirDoc",
                 twists=[{"x1": 200, "y1": 600, "x2": 100, "y2": 200}],
                 shields=[{"x1": 0, "y1": 0, "x2": 500, "y2": 1000, "style": 1}],
@@ -1150,8 +1155,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["success"])
 
     async def test_add_harness_wiring_requires_document_path(self):
-        import main
-        res = json.loads(await main.add_harness_wiring(
+        import harness_tools
+        res = json.loads(await harness_tools.add_harness_wiring(
             None,
             wires=[{"designator": "W1", "net": "N", "points": [0, 0, 100, 0]}],
         ))
@@ -1160,10 +1165,10 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.mock_bridge.assert_not_called()
 
     async def test_add_harness_wiring_encodes_special_characters(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             wire_updates=[{"designator": "W1", "parameters": {"Description": "A|B 50%\nx"}}],
             document_path=r"C:\test\sheet.WirDoc",
@@ -1172,8 +1177,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("UPDATE_WIREPARAM|W1|Description|A%7CB 50%25%0Ax", lines)
 
     def test_spec_line_round_trip(self):
-        import main
-        line = main._spec_line("X", "a|b", "100%", "l1\r\nl2")
+        import harness_tools
+        line = harness_tools._spec_line("X", "a|b", "100%", "l1\r\nl2")
         fields = line.split("|")
         self.assertEqual(len(fields), 4)
         decoded = [
@@ -1183,9 +1188,9 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decoded, ["X", "a|b", "100%", "l1\r\nl2"])
 
     async def test_check_harness_wiring_is_read_only(self):
-        import main
+        import harness_tools
         before = MAIN_WIRDOC.read_bytes()
-        res = json.loads(await main.check_harness_wiring(None, file_path=str(MAIN_WIRDOC)))
+        res = json.loads(await harness_tools.check_harness_wiring(None, file_path=str(MAIN_WIRDOC)))
         self.assertTrue(res["success"])
         # Wires end on pins and on the splice, labels sit on their wires
         self.assertTrue(res["clean"], res["problems"])
@@ -1195,7 +1200,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
 
     async def test_check_harness_wiring_finds_problems_in_a_saved_file(self):
         """A diagonal wire and a wire ending on nothing, written to a file."""
-        import main
+        import harness_tools
         sheet = harness_fixture._Sheet()
         sheet.records = harness_fixture.main_sheet()
         # W8 leaves P1's no-connect pin diagonally; W9 ends in the open
@@ -1206,7 +1211,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
                    harness_fixture.WIRE_22_BK)
         path = harness_fixture.write_wirdoc(Path(_FIXTURE_DIR.name) / "Bad.WirDoc",
                                             sheet.records)
-        res = json.loads(await main.check_harness_wiring(None, file_path=str(path)))
+        res = json.loads(await harness_tools.check_harness_wiring(None, file_path=str(path)))
         errors = {(p["type"], tuple(p["wires"])) for p in res["problems"]
                   if p["severity"] == "error"}
         self.assertIn(("diagonal", ("W8",)), errors)
@@ -1214,15 +1219,15 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(res["clean"])
 
     async def test_check_harness_wiring_needs_a_wirdoc(self):
-        import main
-        res = json.loads(await main.check_harness_wiring(None, file_path=r"C:\x\sheet.SchDoc"))
+        import harness_tools
+        res = json.loads(await harness_tools.check_harness_wiring(None, file_path=r"C:\x\sheet.SchDoc"))
         self.assertFalse(res["success"])
 
     async def test_reroute_moves_wires_in_place(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             document_path=r"C:\test\sheet.WirDoc",
             reroutes=[{"designator": "W1", "points": [1000, 500, 3000, 500, 3000, 900, 5000, 900]}],
@@ -1235,7 +1240,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_sync_harness_library_from_dblib(self):
         import tempfile
 
-        import main
+        import harness_tools
         tmp = Path(tempfile.mkdtemp())
         (tmp / "wires.csv").write_text(
             "PartNumber,Library Ref,Wire Gauge,Color,Description\n"
@@ -1270,8 +1275,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             ],
         }
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(None, document_path=str(doc)))
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(None, document_path=str(doc)))
         from altium_files import read_altium_text
         lines = read_altium_text(self.spec_file).splitlines()
         self.assertEqual(res["dblib_path"], str(tmp / "lib.DbLib"))
@@ -1293,7 +1298,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_sync_harness_library_refreshes_connector_parameters(self):
         import tempfile
 
-        import main
+        import harness_tools
         tmp = Path(tempfile.mkdtemp())
         (tmp / "conns.csv").write_text(
             "PartNumber,Description,Max Operating Temperature,Gender\n"
@@ -1321,8 +1326,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             ],
         }
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(None, document_path=str(doc)))
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(None, document_path=str(doc)))
         from altium_files import read_altium_text
         lines = [l for l in read_altium_text(self.spec_file).splitlines() if l.startswith("UPDATE_COMPPARAM|")]
         self.assertEqual(lines, ["UPDATE_COMPPARAM|P1|Max Operating Temperature|105°C"])
@@ -1369,12 +1374,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         return doc, fake
 
     async def test_sync_harness_library_reports_stale_parameters(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         doc, fake = self._stale_fixture()
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(None, document_path=str(doc)))
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(None, document_path=str(doc)))
         self.assertEqual(
             res["stale_parameters"],
             {"Old Col": ["P1", "P1.1 T-1"], "VoltageRating": ["W1"], "Wire Gauge": ["W1"]},
@@ -1390,13 +1395,13 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["success"])
 
     async def test_sync_harness_library_deletes_chosen_stale_parameters(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         doc, fake = self._stale_fixture()
         self.mock_bridge.return_value = {
             "success": True, "result": {"success": True, "parameters_deleted": 2}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
                 None, document_path=str(doc), delete_stale_parameters=["wire gauge", "Old Col"]))
         lines = read_altium_text(self.spec_file).splitlines()
         self.assertIn("DELETE_WIREPARAM|W1|Wire Gauge", lines)
@@ -1414,12 +1419,12 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["connectors_refreshed"], {})
 
     async def test_sync_harness_library_deletes_all_stale_parameters(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         doc, fake = self._stale_fixture()
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
                 None, document_path=str(doc), delete_stale_parameters=True))
         lines = read_altium_text(self.spec_file).splitlines()
         self.assertIn("DELETE_WIREPARAM|W1|VoltageRating", lines)
@@ -1432,7 +1437,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_sync_harness_library_cavity_slots_associated_parts_and_cables(self):
         import tempfile
 
-        import main
+        import harness_tools
         tmp = Path(tempfile.mkdtemp())
         (tmp / "parts.csv").write_text(
             "PartNumber,Description,Manufacturer 1\n"
@@ -1470,8 +1475,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
                         "part_number": "CB-1"}],
         }
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("main.parse_wirdoc", return_value=fake):
-            res = json.loads(await main.sync_harness_library(
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
                 None, document_path=str(doc),
                 cavity_map={"P1": {"1": "T-1", "3": {"plug": []}}},
                 associated_map={"P1": ["B-1"]},
@@ -1499,20 +1504,20 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["unresolved"], [{"designator": "P1.2", "reason": "part 'NOPE' not in database"}])
 
     async def test_add_harness_wiring_sheet_style_only_when_asked(self):
-        import main
+        import harness_tools
         from altium_files import read_altium_text
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None,
             wire_updates=[{"designator": "W1", "parameters": {"Gauge": "22 AWG"}}],
             document_path=r"C:\test\sheet.WirDoc",
         )
         self.assertNotIn("SHEET_STYLE", read_altium_text(self.spec_file))
-        await main.add_harness_wiring(
+        await harness_tools.add_harness_wiring(
             None, document_path=r"C:\test\sheet.WirDoc", sheet_style="d",
         )
         self.assertIn("SHEET_STYLE|8", read_altium_text(self.spec_file).splitlines())
-        res = json.loads(await main.add_harness_wiring(
+        res = json.loads(await harness_tools.add_harness_wiring(
             None, document_path=r"C:\test\sheet.WirDoc", sheet_style="Z9",
         ))
         self.assertFalse(res["success"])
@@ -1520,7 +1525,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_sync_harness_wires_reports_ambiguous_wires(self):
         import tempfile
 
-        import main
+        import harness_tools
         # Two rows share gauge and color: a wire without a PartNumber must not
         # be guessed, only reported.
         with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False, encoding="utf-8") as f:
@@ -1529,8 +1534,8 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             temp_db = f.name
         try:
             fake = {"wires": [{"designator": "W1", "parameters": {"Gauge": "22 AWG", "Color": "Black"}}]}
-            with patch("main.parse_wirdoc", return_value=fake):
-                res = json.loads(await main.sync_harness_wires(
+            with patch("harness_tools.parse_wirdoc", return_value=fake):
+                res = json.loads(await harness_tools.sync_harness_wires(
                     None, document_path=str(MAIN_WIRDOC), wires_db_path=temp_db,
                 ))
             self.assertFalse(res["success"])
@@ -1542,7 +1547,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
     async def test_sync_harness_wires_generic_dispatch(self):
         import tempfile
 
-        import main
+        import harness_tools
         # Create a temporary wire database CSV
         with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False, encoding="utf-8") as f:
             f.write("PartNumber,Gauge,Color,Border,Voltage Rating,Outer Diameter\n")
@@ -1554,7 +1559,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
                 "success": True,
                 "result": json.dumps({"success": True, "wires": 1}),
             }
-            res = await main.sync_harness_wires(
+            res = await harness_tools.sync_harness_wires(
                 None,
                 document_path=str(MAIN_WIRDOC),
                 wires_db_path=temp_db,

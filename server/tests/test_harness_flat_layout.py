@@ -235,7 +235,7 @@ def test_length_check_sees_lengths_with_summary_only(tmp_path):
     import json
     from unittest.mock import patch
 
-    import main
+    import harness_tools
 
     doc = tmp_path / "A.LdrDoc"
     doc.write_bytes(b"")
@@ -243,8 +243,8 @@ def test_length_check_sees_lengths_with_summary_only(tmp_path):
                                            "routed_length": {"mm": 100.0}, "length": {"mm": 120.0},
                                            "length_type": "mcad"}],
               "summary": {}, "unrouted_wires": []}
-    with patch("main.parse_ldrdoc", return_value=layout):
-        out = json.loads(asyncio.run(main.get_harness_data(None, str(doc), summary_only=True,
+    with patch("harness_tools.parse_ldrdoc", return_value=layout):
+        out = json.loads(asyncio.run(harness_tools.get_harness_data(None, str(doc), summary_only=True,
                                                            expected_lengths={"W1": 120.0})))
     assert out["length_check"]["matched"] == 1 and out["length_check"]["ok"], out["length_check"]
 

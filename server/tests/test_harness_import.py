@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-import main
+import harness_tools
 
 
 def _layout(part="", unassigned=(), unrouted=()):
@@ -96,7 +96,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         )
         self.patches = [
             patch("main.BRIDGE_LOCK_FILE", tmp / "bridge.lock"),
-            patch("main.HARNESS_IMPORT_WAITS", (0, 0)),
+            patch("harness_tools.HARNESS_IMPORT_WAITS", (0, 0)),
         ]
         bridge = patch(
             "main.altium_bridge._execute_command_locked", new_callable=AsyncMock
@@ -112,8 +112,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
                 return self.open_reply
             return await self.mock_script(ctx, script, timeout_seconds)
 
-        script = patch("main.run_altium_script", fake_script)
-        gaps = patch("main._layout_sync_gaps", return_value=[])
+        script = patch("harness_tools.run_altium_script", fake_script)
+        gaps = patch("harness_tools._layout_sync_gaps", return_value=[])
         self.patches += [bridge, script, gaps]
         for p in self.patches[:2]:
             p.start()
@@ -142,9 +142,9 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         ]
 
     def test_project_targets_layouts_before_drawings(self):
-        targets = main._harness_import_targets(self.project)
+        targets = harness_tools._harness_import_targets(self.project)
         self.assertEqual([t.name for t in targets], ["Test.LdrDoc", "Test.HarDwf"])
-        self.assertEqual(main._harness_import_targets(self.drawing), [self.drawing])
+        self.assertEqual(harness_tools._harness_import_targets(self.drawing), [self.drawing])
         mbd = self.project.parent / "System.PrjMbd"
         mbd.write_text(
             "[Document1]\nDocumentPath=System.MbsDoc\n\n"
@@ -153,13 +153,13 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             encoding="utf-8",
         )
         self.assertEqual(
-            [t.name for t in main._harness_import_targets(mbd)],
+            [t.name for t in harness_tools._harness_import_targets(mbd)],
             ["Test.LdrDoc", "Test.HarDwf"],
         )
 
     async def test_rejects_other_documents(self):
         data = json.loads(
-            await main.import_harness_changes(
+            await harness_tools.import_harness_changes(
                 None, str(self.project.with_suffix(".WirDoc"))
             )
         )
@@ -168,8 +168,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
 
     async def test_scripts_quote_the_path_and_name_the_process(self):
         self.mock_script.side_effect = [IMPORTED]
-        out = await main._harness_import_script(
-            main._IMPORT_SCRIPT,
+        out = await harness_tools._harness_import_script(
+            harness_tools._IMPORT_SCRIPT,
             Path("C:/it's/A.LdrDoc"),
             "Sch:ImportChangesFromWiringDiagram",
         )
@@ -179,15 +179,15 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             f"S1 := '{Path('C:/it' + chr(39) * 2 + 's/A.LdrDoc')!s}';", script
         )
         self.assertIn("RunProcess('Sch:ImportChangesFromWiringDiagram');", script)
-        self.assertIn("DoFileSave", main._SAVE_SCRIPT)
+        self.assertIn("DoFileSave", harness_tools._SAVE_SCRIPT)
 
     async def test_layout_import_reports_parts_and_closes(self):
         self.mock_bridge.side_effect = [_opened(was_open=False), CLOSED]
         self.mock_script.side_effect = [IMPORTED, SAVED]
         # before, the sync check after the save, the report
         imported = _layout("5876 BR005")
-        with patch("main.parse_ldrdoc", side_effect=[_layout(), imported, imported]):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", side_effect=[_layout(), imported, imported]):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertTrue(data["success"], data)
         doc = data["documents"][0]
         self.assertEqual(
@@ -233,10 +233,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             _layout("5876 BR005"),
         ]
         with (
-            patch("main.parse_ldrdoc", side_effect=layouts),
-            patch("main.edit_harness_layout", repair),
+            patch("harness_tools.parse_ldrdoc", side_effect=layouts),
+            patch("harness_tools.edit_harness_layout", repair),
         ):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertTrue(data["success"], data)
         doc = data["documents"][0]
         self.assertEqual(doc["pin_repair"]["connection_point_pins_synced"], 2)
@@ -250,10 +250,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         repair = AsyncMock()
         unwired = _layout("5876 BR005", unassigned=["3", "4"])
         with (
-            patch("main.parse_ldrdoc", side_effect=[_layout(), unwired, unwired]),
-            patch("main.edit_harness_layout", repair),
+            patch("harness_tools.parse_ldrdoc", side_effect=[_layout(), unwired, unwired]),
+            patch("harness_tools.edit_harness_layout", repair),
         ):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertTrue(data["success"], data)
         doc = data["documents"][0]
         repair.assert_not_awaited()
@@ -264,10 +264,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_bridge.side_effect = [_opened()]
         self.mock_script.side_effect = [IMPORTED, SAVED]
         with patch(
-            "main.parse_ldrdoc",
+            "harness_tools.parse_ldrdoc",
             side_effect=[_layout(), *[_layout("5876 BR005", unrouted=["W1"])] * 2],
         ):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertFalse(data["success"])
         self.assertEqual(data["documents"][0]["newly_unrouted_wires"], ["W1"])
 
@@ -275,8 +275,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_bridge.side_effect = [_opened(project="P.PrjHar")]
         self.mock_script.side_effect = [IMPORTED, SAVED] * 2
         self.mock_gaps.return_value = ["W1: part (none), wiring diagram 5876 BR005"]
-        with patch("main.parse_ldrdoc", return_value=_layout()):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertFalse(data["success"])
         doc = data["documents"][0]
         self.assertEqual(doc["attempts"], 2)
@@ -291,9 +291,9 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_gaps.side_effect = [["W1: not in the layout"], []]
         imported = _layout("5876 BR005")
         with patch(
-            "main.parse_ldrdoc", side_effect=[_layout(), _layout(), imported, imported]
+            "harness_tools.parse_ldrdoc", side_effect=[_layout(), _layout(), imported, imported]
         ):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertTrue(data["success"], data)
         doc = data["documents"][0]
         self.assertEqual(doc["attempts"], 2)
@@ -316,10 +316,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.gaps.stop()
         try:
             with (
-                patch("main.get_harness_wiring_docs", return_value=[Path("a.WirDoc")]),
-                patch("main.parse_wirdoc", return_value={"wires": wires}),
+                patch("harness_tools.get_harness_wiring_docs", return_value=[Path("a.WirDoc")]),
+                patch("harness_tools.parse_wirdoc", return_value={"wires": wires}),
             ):
-                gaps = main._layout_sync_gaps(layout, self.project)
+                gaps = harness_tools._layout_sync_gaps(layout, self.project)
         finally:
             self.mock_gaps = self.gaps.start()
         self.assertEqual(
@@ -335,7 +335,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             side_effect=[_review(), _review(width=180.78)],
         ):
             data = json.loads(
-                await main.import_harness_changes(None, str(self.drawing))
+                await harness_tools.import_harness_changes(None, str(self.drawing))
             )
         self.assertTrue(data["success"], data)
         doc = data["documents"][0]
@@ -350,10 +350,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             item["height_mm"] = height
             return {"pages": [{"items": [item]}], "projections": [], "issues": []}
 
-        grown = main._drawing_import_report(bom(305.754, 85.579), bom(283.847, 107.486))
+        grown = harness_tools._drawing_import_report(bom(305.754, 85.579), bom(283.847, 107.486))
         self.assertEqual(grown["items_moved"], [])
         self.assertEqual(grown["items_resized"], ["472"])
-        shifted = main._drawing_import_report(
+        shifted = harness_tools._drawing_import_report(
             bom(305.754, 85.579), bom(305.754, 85.579, 50)
         )
         self.assertEqual(shifted["items_moved"], ["472"])
@@ -366,7 +366,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             "harness_drawing.review_drawing", side_effect=[_review(), _review(lines=0)]
         ):
             data = json.loads(
-                await main.import_harness_changes(None, str(self.drawing))
+                await harness_tools.import_harness_changes(None, str(self.drawing))
             )
         self.assertFalse(data["success"])
         self.assertEqual(data["documents"][0]["projections_emptied"], ["J1 Front"])
@@ -375,11 +375,11 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_bridge.side_effect = [_opened(), _opened()]
         self.mock_script.side_effect = [IMPORTED, _script("saved 0")] * 2
         with (
-            patch("main.parse_ldrdoc", return_value=_layout()),
+            patch("harness_tools.parse_ldrdoc", return_value=_layout()),
             patch("harness_drawing.review_drawing", return_value=_review()),
         ):
             data = json.loads(
-                await main.import_harness_changes(None, str(self.project))
+                await harness_tools.import_harness_changes(None, str(self.project))
             )
         self.assertTrue(data["success"], data)
         self.assertEqual(
@@ -400,8 +400,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
                 },
             }
         ]
-        with patch("main.parse_ldrdoc", return_value=_layout()):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertFalse(data["success"])
         self.assertIn("unsaved", data["documents"][0]["error"])
         self.assertEqual(self.commands(), [("import_harness_changes", None)])
@@ -410,8 +410,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
     async def test_open_focuses_through_the_project_and_a_failed_open_stops(self):
         self.mock_bridge.side_effect = [_opened(was_open=False), CLOSED]
         self.open_reply = _script("error: could not open the document")
-        with patch("main.parse_ldrdoc", return_value=_layout()):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertFalse(data["success"])
         self.assertIn("could not open", data["documents"][0]["error"])
         self.assertIn("DM_OpenAndFocusDocument", self.open_scripts[0])
@@ -422,8 +422,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_script.side_effect = [
             _script("error: Altium did not focus the document; nothing was imported")
         ]
-        with patch("main.parse_ldrdoc", return_value=_layout()):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         self.assertFalse(data["success"])
         self.assertIn("did not focus", data["documents"][0]["error"])
         self.assertEqual(self.scripts(), ["import"])
@@ -441,8 +441,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
                 }
             )
         ]
-        with patch("main.parse_ldrdoc", return_value=_layout()):
-            data = json.loads(await main.import_harness_changes(None, str(self.layout)))
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         doc = data["documents"][0]
         self.assertFalse(data["success"])
         self.assertEqual(doc["error"], "Undeclared identifier")
@@ -458,7 +458,7 @@ class TestImportScriptsPassTheSandboxChecks(unittest.TestCase):
         import sandbox
 
         for name in ("_OPEN_SCRIPT", "_IMPORT_SCRIPT", "_SAVE_SCRIPT"):
-            script = getattr(main, name).format(
+            script = getattr(harness_tools, name).format(
                 path=r"C:\Designs\H1.LdrDoc", process="WorkspaceManager:Import"
             )
             split = sandbox.split_var_block(script)

@@ -1,0 +1,360 @@
+"""Draftsman harness drawing tools (.HarDwf, a harness project's fabrication drawing).
+
+- get_harness_drawing_data reads the saved drawing (harness_drawing.py) and
+  works without Altium.
+- edit_harness_drawing edits the saved file (Draftsman has no script
+  interface); Altium is asked only to close the document before the write and
+  to open it again afterwards (multiboard_tools._multiboard_document).
+- render_harness_drawing publishes the drawing through its project's OutJob
+  in Altium (drawing_render.py) and returns the pages as images.
+
+main.py imports this module, which registers its tools on main's server with
+main's _tool() (see the note where main.py imports it).
+
+Tests (synthetic drawings, bridge mocked): tests/test_harness_drawing.py,
+tests/test_drawing_placement.py.
+"""
+
+import asyncio
+import json
+import time
+from pathlib import Path
+
+from main import EXCHANGE_DIR, _tool, altium_bridge
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.utilities.types import Image as MCPImage
+from multiboard_tools import _multiboard_document
+
+
+@_tool(read_only=True)
+async def get_harness_drawing_data(
+    ctx: Context,
+    document_path: str,
+    include_template_items: bool = False,
+) -> str:
+    """
+    Review an Altium Draftsman harness drawing (.HarDwf, the fabrication drawing
+    of a harness project) from the saved file. Read-only; Altium is not used.
+
+    Reports every page (size, sheet template and whether its file exists, the
+    page's own items: id, type, title / text, position and size in mm from the
+    sheet's bottom-left corner, y up), every harness component view
+    (designator, view side, stored projection lines) and the stored component
+    projections, and lists issues: missing_template, empty_component_view (an
+    empty projection is stored, which Draftsman never recomputes),
+    outside_page, overlap (between the page's own items on what they draw: a
+    component view's projection - location + bound x scale - and title, a
+    callout's text, a table's box and title; layout / wiring views are
+    checked on their content instead), covers_layout (an item drawn over the
+    layout view's content: bundles, connector pictures, points, notes,
+    pictures and texts of the layout drawing, mapped onto the page at the
+    view's scale from the layout's content extent at the view's location;
+    lists what it covers), todo_text. Each page with a layout view reports
+    layout_views: the view's content_mm extent [x1, y1, x2, y2].
+
+    Args:
+        document_path: Path to the .HarDwf.
+        include_template_items: Also list the items that come from the sheet
+            template (frame, title block).
+
+    Returns:
+        JSON with document, source (the layout drawing it shows), pages,
+        component_views, projections and issues.
+    """
+    from harness_drawing import review_drawing
+
+    p = Path(document_path).resolve() if document_path else None
+    if not p or p.suffix.lower() not in (".hardwf", ".hardot") or not p.exists():
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"document_path to a .HarDwf (or .HarDot template) is required: {document_path!r}",
+            }
+        )
+    try:
+        review = review_drawing(p, include_template_items=include_template_items)
+    except (OSError, ValueError) as e:
+        return json.dumps({"success": False, "error": f"drawing not read: {e}"})
+    return json.dumps({"success": True, **review}, indent=2, ensure_ascii=False)
+
+
+@_tool()
+async def render_harness_drawing(
+    ctx: Context,
+    document_path: str,
+    pages: list | None = None,
+    area: dict | None = None,
+    dpi: float | None = None,
+    outjob_path: str = "",
+    container: str = "",
+):
+    """
+    Look at an Altium Draftsman drawing (.HarDwf) without using the screen:
+    publish it to PDF through its project's OutJob and return the pages (or an
+    area of one) as images. Unlike get_screenshot(view_type="dwf"), nothing is
+    brought to the front and neither mouse nor keyboard is used, so it can run
+    while someone works on the computer; Altium does the publish in the
+    background (it may show its progress bar).
+
+    The container is the first Publish (PDF) container of an OutJob of the
+    drawing's project that is connected to a Draftsman output for this drawing
+    (or for all drawings); name it with outjob_path / container otherwise.
+    The project must be open in Altium and the drawing saved (the PDF shows
+    the saved file). The run overwrites that container's own PDF, as running
+    the OutJob in Altium does. PDF pages are the drawing's pages in order.
+
+    Args:
+        document_path: The .HarDwf.
+        pages: 1-based pages to return (default all), each fitted to 1600 px
+            wide unless dpi is given.
+        area: {"page": n, "area": [x1, y1, x2, y2]} mm from the page's
+            bottom-left corner, y up (as get_harness_drawing_data reports
+            items): that area zoomed to 1600 px wide (at most 600 dpi).
+        dpi: Render resolution instead of the default fit.
+        outjob_path, container: The OutJob / container to use.
+
+    Returns:
+        A JSON text (pdf, outjob, container, pages rendered with dpi and pixel
+        size) followed by one image per page or area.
+    """
+    from drawing_render import (
+        RenderError,
+        find_publish_container,
+        render_pages,
+        wait_for_pdf,
+    )
+    from harness_drawing import HarnessDrawing
+
+    p = Path(document_path).resolve() if document_path else None
+    if not p or p.suffix.lower() != ".hardwf" or not p.exists():
+        return json.dumps(
+            {"success": False, "error": f"document_path to a .HarDwf is required: {document_path!r}"}
+        )
+    try:
+        target = find_publish_container(p, outjob_path, container)
+    except RenderError as e:
+        return json.dumps({"success": False, "error": str(e)})
+    started = time.time()
+    response = await altium_bridge.execute_command(
+        "run_output_jobs",
+        {"outjob_path": target["outjob"], "container_names": [target["container"]]},
+    )
+    if not response.get("success", False):
+        return json.dumps(
+            {"success": False, **target, "error": f"publish failed: {response.get('error', 'unknown error')}"}
+        )
+    pdf = await asyncio.to_thread(wait_for_pdf, Path(target["output_dir"]), started)
+    if pdf is None:
+        return json.dumps(
+            {
+                "success": False,
+                **target,
+                "error": "no PDF written in the container's folder within 90 s "
+                "(is the drawing's project open in Altium?)",
+            }
+        )
+    try:
+        drawing_pages = len(HarnessDrawing(p).pages())
+        info, images = await asyncio.to_thread(render_pages, pdf, pages, area, dpi)
+    except (RenderError, OSError, ValueError) as e:
+        return json.dumps({"success": False, **target, "pdf": str(pdf), "error": str(e)})
+    out = {"success": True, **target, "pdf": str(pdf), "pages": info}
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(pdf))
+    pdf_pages = len(doc)
+    doc.close()
+    if pdf_pages != drawing_pages:
+        out["warning"] = (
+            f"the PDF has {pdf_pages} pages, the drawing {drawing_pages}: the container "
+            "prints other documents too, so page numbers may not match the drawing's"
+        )
+    return [json.dumps(out, indent=2)] + [MCPImage(data=b, format="png") for b in images]
+
+
+@_tool()
+async def edit_harness_drawing(
+    ctx: Context,
+    document_path: str,
+    operations: list,
+    dry_run: bool = False,
+) -> str:
+    """
+    Edit an Altium Draftsman harness drawing (.HarDwf, or a .HarDot template) on
+    the saved file:
+    component views and their projections, item positions and texts, sheet
+    templates.
+
+    Draftsman has no script interface, so the tool edits the saved file: if
+    Altium holds the document it must have no unsaved changes (save it first);
+    the tool closes it, writes the file (backup in
+    C:/Users/Public/altium_mcp/backups) and opens it again. Operations apply in
+    order; if one fails nothing is written. Positions are mm from the sheet's
+    bottom-left corner, y up (a view's position is its bottom-left corner).
+    Review with get_harness_drawing_data and look with
+    get_screenshot(view_type="dwf", document_path=...).
+
+    Component views: Draftsman draws the projection stored for the view's
+    designator and side, and computes one only when none is stored, from the
+    connector footprint's 3D body found through the database library (the
+    lookup passes no table name). When that fails, as it has for every
+    connector of a CSV-backed DbLib tested so far, an empty projection is stored and
+    never recomputed. Compute the visible edges of the footprint's 3D
+    model yourself (extract the STEP with altium-society extract_step_model;
+    build123d shape.project_to_viewport(dir * 1000, up, (0, 0, 0)) with
+    Draftsman's frame per side, dir / up: Top (0,0,1)/(0,1,0), Bottom
+    (0,0,-1)/(0,1,0), Front (0,-1,0)/(0,0,1), Back (0,1,0)/(0,0,1), Left
+    (-1,0,0)/(0,0,1), Right (1,0,0)/(0,0,1); curves split into short lines)
+    and store them with set_component_projection; Draftsman keeps them.
+
+    Operations (dicts with "op"):
+      set_component_view {item_id, designator?, view_side?, scale?}
+          view_side Top|Bottom|Left|Right|Front|Back; scale e.g. 4 (4:1)
+      set_view_scale {item_id, scale}    any view: 2 (2:1), 0.5 (1:2), 0.75
+      set_view_title {item_id, title?, title_position?}
+          any view; title may use =ComponentName, =ViewScale; title_position
+          "auto" (Draftsman centres it above the view) or [dx_mm, dy_mm]
+      set_component_projection {designator, view_side, lines_mm | lines_file}
+          lines [[x1, y1, x2, y2], ...] in mm, view frame, y up; lines_file a
+          JSON file with that list or {side: list}. Replaces the stored one.
+      remove_component_projection {designator, view_side?}
+          Drop stored projections so Draftsman computes them again on update.
+      copy_item {item_id, x_mm?, y_mm?, designator?, view_side?, scale?,
+                 component?}
+          Copy an item on its page under a new id (e.g. a second view);
+          component: the connector a copied connection table lists (e.g.
+          a table for a connector added to the layout; Draftsman fills
+          its rows from the layout, the review reports each table's
+          component).
+      add_callout {item_id, text, point_mm, leader_mm?}
+          Custom-text callout on a component view (e.g. "Pin 1"), snapped
+          to point_mm [x, y] of its projection (same frame as the lines);
+          leader_mm [dx, dy] places the text on the page (default [10, 10]).
+          Draftsman keeps it on the point when the view moves or rescales.
+          Adds Draftsman's default arrow style when the document has none
+          (a callout without it is not drawn).
+      add_text {text, page?, x_mm, y_mm | item_id, point_mm; font?, font_style_id?,
+                color?, rotation?, horizontal_alignment?, vertical_alignment?,
+                width_mm?, height_mm?}
+          A free text: at x_mm / y_mm (its box's bottom-left corner) on page
+          (default 1), or centred on point_mm [x, y] of a component view's
+          projection (item_id; the frame of set_component_projection), e.g.
+          cavity numbers on a rear view. font {family, size (pt), bold}
+          reuses or adds a document font style (default Arial 8); color
+          [r, g, b]; rotation 0 / 90 / 180 / 270; the box is sized from the
+          font unless width_mm / height_mm are given. Unlike a callout, it
+          does not follow the view when the view moves.
+      copy_table_format {from_item_id, from_document?, item_ids?}
+          Copy a connection table's / wiring list's columns or a BOM's
+          shown columns (set, order, visibility, sort, widths) onto the
+          other tables of that type (or item_ids); from_document takes the
+          reference table from another .HarDwf. Tables keep their content
+          and position; check widths and overlaps on a screenshot.
+      move_item {item_id, x_mm, y_mm, clear?, margin_mm?, search_mm?, step_mm?}
+          clear: true takes the position nearest x_mm / y_mm (default: where
+          it is) where the item, its title and the callouts on it stay on
+          the page (page_margin_mm 10) and clear (margin_mm 3) of the layout
+          view's content and of the other items, searched on a step_mm (2)
+          grid out to search_mm (300); the result gives requested_mm. Moves
+          apply in order: free a place before moving another item into it.
+      set_text {item_id, text}           Text items
+      delete_item {item_id}              not template items
+      set_template {to, pages? | from?}  point pages (1-based) or every page
+          using template path "from" at an existing sheet template file
+
+    Args:
+        document_path: Path to the .HarDwf.
+        operations: List of operations.
+        dry_run: Apply in memory and report, write nothing.
+
+    Returns:
+        JSON with success, results per operation, saved, backup, was_open,
+        reopened and the review's issues after the edit.
+    """
+    import shutil
+    from datetime import datetime
+
+    from harness_drawing import (
+        DrawingEditError,
+        HarnessDrawing,
+        apply_operations,
+        review_drawing,
+    )
+
+    p = Path(document_path).resolve() if document_path else None
+    if not p or p.suffix.lower() not in (".hardwf", ".hardot") or not p.exists():
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"document_path to a .HarDwf (or .HarDot template) is required: {document_path!r}",
+            }
+        )
+    if not isinstance(operations, list) or not operations:
+        return json.dumps(
+            {"success": False, "error": "operations must be a non-empty list"}
+        )
+    try:
+        doc = HarnessDrawing(p)
+        results = apply_operations(doc, operations)
+    except (DrawingEditError, OSError, ValueError) as e:
+        return json.dumps({"success": False, "error": str(e), "saved": False})
+    if dry_run:
+        return json.dumps(
+            {"success": True, "dry_run": True, "saved": False, "results": results},
+            indent=2,
+            ensure_ascii=False,
+        )
+
+    status = await _multiboard_document("status", p)
+    was_open = bool(status and status.get("success") and status.get("open"))
+    if status and status.get("success") and status.get("modified"):
+        return json.dumps(
+            {
+                "success": False,
+                "saved": False,
+                "error": "Altium has unsaved changes in the document; save or discard them first",
+            }
+        )
+    if was_open:
+        closed = await _multiboard_document("close", p)
+        if not closed or not closed.get("success") or closed.get("open"):
+            return json.dumps(
+                {
+                    "success": False,
+                    "saved": False,
+                    "error": f"could not close the document in Altium: {closed}",
+                }
+            )
+    backup_dir = EXCHANGE_DIR / "backups"
+    backup_dir.mkdir(exist_ok=True)
+    backup = backup_dir / f"{p.stem}.{datetime.now():%Y%m%d_%H%M%S}{p.suffix}"
+    shutil.copy2(p, backup)
+    try:
+        doc.save()
+    except OSError as e:
+        return json.dumps(
+            {
+                "success": False,
+                "saved": False,
+                "error": f"write failed: {e}",
+                "backup": str(backup),
+            }
+        )
+    reopened = None
+    if was_open:
+        opened = await _multiboard_document("open", p)
+        reopened = bool(opened and opened.get("success") and opened.get("open"))
+    review = review_drawing(p)
+    return json.dumps(
+        {
+            "success": True,
+            "saved": True,
+            "results": results,
+            "backup": str(backup),
+            "was_open": was_open,
+            "reopened": reopened,
+            "issues": review["issues"],
+        },
+        indent=2,
+        ensure_ascii=False,
+    )

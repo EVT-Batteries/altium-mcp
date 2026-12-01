@@ -352,6 +352,7 @@ class RenderTests(unittest.TestCase):
 
 class RenderToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_publishes_then_returns_page_images(self):
+        import harness_drawing_tools
         import main
         import pypdfium2 as pdfium
 
@@ -381,7 +382,7 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 patch("drawing_render.find_publish_container", return_value=target),
                 patch("drawing_render.wait_for_pdf", return_value=pdf_path),
             ):
-                out = await main.render_harness_drawing(None, str(drawing), pages=[1])
+                out = await harness_drawing_tools.render_harness_drawing(None, str(drawing), pages=[1])
             run.assert_awaited_once()
             self.assertEqual(run.await_args.args[0], "run_output_jobs")
             self.assertEqual(run.await_args.args[1]["container_names"], ["Docs"])
@@ -392,7 +393,7 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("warning", info)
 
     async def test_no_container_is_reported(self):
-        import main
+        import harness_drawing_tools
 
         with tempfile.TemporaryDirectory() as tmp:
             drawing = Path(tmp) / "H.HarDwf"
@@ -401,7 +402,7 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 "drawing_render.find_publish_container",
                 side_effect=dr.RenderError("no OutJob"),
             ):
-                out = await main.render_harness_drawing(None, str(drawing))
+                out = await harness_drawing_tools.render_harness_drawing(None, str(drawing))
             self.assertFalse(json.loads(out)["success"])
 
 
