@@ -3348,6 +3348,115 @@ begin
         SCHM_PrimitiveRegistration, Obj.I_ObjectAddress);
 end;
 
+// Text of Owner's own parameter Name ('' if it has none)
+function OwnParameterText(Owner: ISch_GraphicalObject; Name: String): String;
+var
+    ChildIter : ISch_Iterator;
+    Param     : ISch_GraphicalObject;
+begin
+    Result := '';
+    ChildIter := Owner.SchIterator_Create;
+    ChildIter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := ChildIter.FirstSchObject;
+    while (Param <> nil) do
+    begin
+        if (AnsiUpperCase(Param.Name) = AnsiUpperCase(Name)) then
+        begin
+            Result := Param.Text;
+            Break;
+        end;
+        Param := ChildIter.NextSchObject;
+    end;
+    Owner.SchIterator_Destroy(ChildIter);
+end;
+
+// Place harness connector PN from table DbTbl of database library SrcLib on
+// Doc, as Place > Part does. A script cannot place a library part on a
+// wiring diagram directly, but an empty harness component (81) registered on
+// the sheet takes the part's symbol, harness pins (88), parameters and models
+// from the library when its part number changes between
+// PreProcess_Import_FromUser and PostProcess_Import_FromUser (as in
+// RefreshFromLibrary). PartId > 0 shows that part of a multi-part connector.
+// Comment: the given one (the caller passes '=<key column>' for a database
+// part, as Place > Part sets it), else the library's Comment. Returns nil
+// with Msg set when it fails; a part that did not load is removed again.
+function PlaceNewHarnessConnector(Doc: ISch_Document; Des, PN, SrcLib, DbTbl, Comment: String;
+    X, Y, Orient, PartId: Integer; Mirrored: Boolean; var Msg: String): ISch_GraphicalObject;
+var
+    Obj, Pin  : ISch_GraphicalObject;
+    ChildIter : ISch_Iterator;
+    PinCount  : Integer;
+    Com       : String;
+begin
+    Result := nil;
+    Msg := '';
+    if (PartId > 0) then
+        Obj := FindPlacedPart(Doc, Des, PartId)
+    else
+        Obj := FindPlacedComponent(Doc, Des);
+    if (Obj <> nil) then
+    begin
+        Msg := 'designator already placed';
+        Exit;
+    end;
+    Obj := SchServer.SchObjectFactory(81, eCreate_Default);
+    if (Obj = nil) then
+    begin
+        Msg := 'could not create a harness component';
+        Exit;
+    end;
+    Obj.SourceLibraryName := SrcLib;
+    Obj.DatabaseTableName := DbTbl;
+    Obj.DesignItemId := 'MCP_TMP_REFRESH';
+    Doc.RegisterSchObjectInContainer(Obj);
+    SchServer.RobotManager.SendMessage(Doc.I_ObjectAddress, c_BroadCast,
+        SCHM_PrimitiveRegistration, Obj.I_ObjectAddress);
+    Obj.PreProcess_Import_FromUser;
+    Obj.DesignItemId := PN;
+    Obj.PostProcess_Import_FromUser;
+
+    PinCount := 0;
+    ChildIter := Obj.SchIterator_Create;
+    ChildIter.AddFilter_ObjectSet(MkSet(88));
+    Pin := ChildIter.FirstSchObject;
+    while (Pin <> nil) do
+    begin
+        PinCount := PinCount + 1;
+        Pin := ChildIter.NextSchObject;
+    end;
+    Obj.SchIterator_Destroy(ChildIter);
+    if (Obj.DesignItemId <> PN) then
+        Msg := 'not in ' + SrcLib + ' / ' + DbTbl
+    else if (PinCount = 0) then
+        Msg := 'library part has no pins';
+    if (Msg <> '') then
+    begin
+        RemoveSheetObject(Doc, Obj);
+        Exit;
+    end;
+
+    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+    if (PartId > 0) then
+        Obj.CurrentPartID := PartId;
+    if (Obj.Designator <> nil) then
+        Obj.Designator.Text := Des;
+    Com := Comment;
+    if (Com = '') then
+        Com := OwnParameterText(Obj, 'Comment');
+    if (Com <> '') and (Obj.Comment <> nil) then
+        Obj.Comment.Text := Com;
+    if (Orient >= 0) then
+        Obj.Orientation := Orient;
+    // Mirror is the editor's X key; IsMirrored alone only changes the flag
+    if Mirrored then
+        Obj.Mirror(Obj.Location);
+    // MoveByXY, not Location, so the part's texts travel with it
+    Obj.MoveByXY(MilsToCoord(X) - Obj.Location.X, MilsToCoord(Y) - Obj.Location.Y);
+    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+    Obj.GraphicallyInvalidate;
+    Result := Obj;
+end;
+
 // Add wires, splices, no-connect directives, and net labels to the current wiring diagram or schematic
 function ExecuteAddHarnessWiring(ROOT_DIR: String; SpecPath: String): String;
 var
@@ -3414,6 +3523,8 @@ var
     CachedCompDes : String;
     CachedCompObj : ISch_GraphicalObject;
     MovedCount    : Integer;
+    NewConnCount  : Integer;
+    NewConnMsg    : String;
     ParamCount    : Integer;
     ParamDelCount : Integer;
     Cleared       : TStringList;
@@ -3546,6 +3657,7 @@ begin
         CachedCompDes := '';
         CachedCompObj := nil;
         MovedCount := 0;
+        NewConnCount := 0;
         ParamCount := 0;
         ParamDelCount := 0;
         WireCount := 0;
@@ -3624,6 +3736,24 @@ begin
                 CopyDesNew.Clear;
                 CopyTxtOld.Clear;
                 CopyTxtNew.Clear;
+            end
+            else if (Kind = 'NEWCONNECTOR') then
+            begin
+                // NEWCONNECTOR|<Designator>|<part number>|<db library>|<table>|
+                // <x_mils>|<y_mils>|<orientation, -1 keep>|<mirror 1/0>|<part id, 0 = first>|<comment>
+                Obj := PlaceNewHarnessConnector(TargetDoc, SpecField(Rec, 1), SpecField(Rec, 2),
+                    SpecField(Rec, 3), SpecField(Rec, 4), SpecField(Rec, 10),
+                    StrToInt(SpecField(Rec, 5)), StrToInt(SpecField(Rec, 6)),
+                    StrToInt(SpecField(Rec, 7)), StrToInt(SpecField(Rec, 9)),
+                    SpecField(Rec, 8) = '1', NewConnMsg);
+                if (Obj = nil) then
+                    Misses.Add('new_connector:' + SpecField(Rec, 1) + ' ' + SpecField(Rec, 2) +
+                               ' (' + NewConnMsg + ')')
+                else
+                begin
+                    NewConnCount := NewConnCount + 1;
+                    GeoChanged := True;
+                end;
             end
             else if (Kind = 'CONNECTOR') then
             begin
@@ -4693,6 +4823,7 @@ begin
                   ', "removed": ' + IntToStr(RemovedCount) +
                   ', "relinked": ' + LowerCase(BoolToStr(Relinked, True)) +
                   ', "components_updated": ' + IntToStr(CompsUpdated) +
+                  ', "connectors_placed": ' + IntToStr(NewConnCount) +
                   ', "connectors_moved": ' + IntToStr(MovedCount) +
                   ', "splices": ' + IntToStr(SpliceCount) +
                   ', "no_connects": ' + IntToStr(NcCount) +

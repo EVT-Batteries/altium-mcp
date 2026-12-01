@@ -67,11 +67,31 @@ the API. Read this before treating something odd in a file as a bug.
 - A new harness wire comes with Altium's own default parameters; adding a parameter by name
   without looking for an existing one creates a duplicate with possibly conflicting value.
 
+## Placing a connector from a DbLib (verified on Altium 26.7, 2026-12-01)
+
+- `SchObjectFactory(81, eCreate_Default)` (an empty harness component), set `SourceLibraryName`
+  (the `.DbLib` name), `DatabaseTableName` and `DesignItemId := 'MCP_TMP_REFRESH'`, register it
+  on the sheet, then `PreProcess_Import_FromUser`, `DesignItemId := <part number>`,
+  `PostProcess_Import_FromUser`: Altium loads the symbol, harness pins (88), every DB parameter
+  and the models, and sets `LibraryIdentifier` (`<db>/<table>`) and `LibIdentifierKind` 2
+  (`PlaceNewHarnessConnector`, `add_harness_wiring(new_connectors=...)`). Pins get new UniqueIds.
+- Then set `Designator.Text`, `Comment.Text := '=<key column>'` (what Place > Part gives a DbLib
+  part; the import leaves the LibRef), `CurrentPartID` for part n of a multi-part connector,
+  orientation / `Mirror`, `MoveByXY`.
+- **A part number the table lacks opens a modal "Could not find component in available
+  libraries." box** in a bridge run, which waits until the 120 s watchdog; check part numbers
+  against the DbLib before the import. (The import then leaves `MCP_TMP_REFRESH`.)
+- Dead ends: `SchServer.LoadComponentFromLibrary(PN, <.DbLib path>)` returns nil (with a
+  `.SchLib` path it returns a plain component 26); `CopyTo` of that into an 81 converts the pins
+  to 88 but carries no library link; `LibraryIdentifier`, `LibIdentifierKind`, `UseDBTableName`
+  cannot be assigned from a script (runtime error); `CreateAndLoadHarnessComponent` exists only
+  on the `SCHInterfaces` side (not callable).
+
 ## Copying objects between sheets (verified on Altium 26.7, 2026-10-27)
 
-- A harness connector cannot be created from a desktop DbLib by script, but a placed one can be
-  copied: `Replicate` → `RegisterSchObjectInContainer` → `SCHM_PrimitiveRegistration`
-  (`CopyHarnessObjects`, used by `add_harness_wiring(copy_objects=...)`).
+- A placed harness connector can be copied: `Replicate` → `RegisterSchObjectInContainer` →
+  `SCHM_PrimitiveRegistration` (`CopyHarnessObjects`, used by
+  `add_harness_wiring(copy_objects=...)`).
 - `Replicate` keeps every UniqueId, pins and parameters included; the copy must get new ones
   (`SetState_UniqueId`, 8 random capitals like Altium's own). Check with the UniqueIds of both
   saved files: a correct copy shares none with its source.

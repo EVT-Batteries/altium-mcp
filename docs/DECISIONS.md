@@ -10,10 +10,14 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
 - **DB is the single source of truth**; parameters written by `sync_harness_library`, never typed.
 - **Edits move objects in place** (keep UniqueIDs): the `.LdrDoc` links every object to its WirDoc
   original by UniqueID (`WiringDiagramOriginUniqueId`). Never recreate WirDoc wires.
-- **New connectors are copied, never placed from the library** (session 13): Altium places a
-  harness connector only from its own picker; `copy_objects` replicates a placed one (with its
-  cavity parts and parameters) and renews every UniqueId, so copies never share ids with the
-  source. Copying a whole `.WirDoc` on disk would duplicate every UniqueId inside one project.
+- **New connectors come from the library or are copied** (session 13, revised 2026-12-01):
+  `copy_objects` replicates a placed one (with its cavity parts and parameters) and renews every
+  UniqueId, so copies never share ids with the source. Session 13 held that a script cannot place
+  a DbLib harness connector; it only tried replicating a `.SchLib` symbol (a plain component, 26).
+  An empty harness component (81) registered on the sheet loads the part from the DbLib when its
+  `DesignItemId` changes between `PreProcess_Import_FromUser` and `PostProcess_Import_FromUser`
+  (`new_connectors`, HANDOVER item 0). Copying a whole `.WirDoc` on disk would duplicate every
+  UniqueId inside one project.
 - **No automatic router** (session 8): the agent routes by the drawing style, `check_harness_wiring`
   proves it.
 - **Layout objects are tracked by UniqueID, designators only name them** (session 14): an

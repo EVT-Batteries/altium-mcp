@@ -23,17 +23,18 @@ it **generic**.
 
 | Repository | Branch | HEAD | Working tree |
 |---|---|---|---|
-| `altium-mcp` | `feature/harness-support` | `bc37f12` | this handover rewrite only (the user commits) |
+| `altium-mcp` | `feature/harness-support` | see `git log` | `new_connectors` work, uncommitted (item 0; the user commits) |
 
-Unit tests on 2026-11-30: **506 passed, 7 skipped** (`uv run --with pytest python -m pytest
+Unit tests on 2026-12-01: **508 passed, 7 skipped** (`uv run --with pytest python -m pytest
 server/tests -q`; no Altium, no design files).
 
 Tools that are done, committed and verified live:
 
 - **Wiring diagrams** (`.WirDoc`): `add_harness_wiring` (wires, splices, no-connects, twists,
   cavity and associated parts, multi-part connectors, wire breaks; `copy_objects` copies placed
-  connectors, frames, texts, notes and pictures from another sheet or project, the way to add a
-  connector by script; `remove_objects`), `sync_harness_library`, `check_harness_wiring`,
+  connectors, frames, texts, notes and pictures from another sheet or project; `new_connectors`
+  places a DbLib connector by part number, item 0; `remove_objects`),
+  `sync_harness_library`, `check_harness_wiring`,
   `get_harness_data` (`region`, `fields`, `expected_lengths`).
 - **Layout drawings** (`.LdrDoc`): `edit_harness_layout` (connectors, physical views, connection
   points, bundles, coverings, labels, texts, notes, pictures, lines, fixed wire lengths,
@@ -72,7 +73,37 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
 
 ## Active / Blocked
 
-Nothing is in progress. Open work, none of it blocking the tools above:
+0. **Done 2026-12-01, uncommitted: `add_harness_wiring(new_connectors=[...])`** places a harness
+   connector from a CSV-backed DbLib by part number (method and dead ends:
+   `references/wirdoc-format.md` "Placing a connector from a DbLib"; decision revised in
+   `docs/DECISIONS.md`). Code: `PlaceNewHarnessConnector` / `OwnParameterText` and the
+   `NEWCONNECTOR` record in `schematic_utils.pas`; `_new_connector_lines` in `main.py` checks
+   every part in the document's DbLib first (an unknown part number opens Altium's modal "Could
+   not find component in available libraries." box, which held two bridge runs until the 120 s
+   watchdog) and defaults the comment to `=<key column>`; tests
+   `test_add_harness_wiring_new_connectors{,_refused}`. Verified live on a renamed scratch copy:
+   a mixed call (lookup, two-part holder, duplicate designator, crimp and wire on the new pins)
+   in 6.5 s with no dialog, result read back from the file and diffed (no wire or UniqueID
+   changed, no duplicate parameters), screenshot; an unknown part refused in 2 s without Altium.
+   Left: the user commits; the IDE restart loads it into the running server.
+   - **Focus (separate task)**: the user reported Altium taking the foreground while they worked. Every bridge /
+     sandbox run launches `X2.EXE -RScriptingSystem:RunScriptFile`, which activates Altium;
+     scripts call `Client.ShowDocument`. Candidate fix: remember the foreground window before the
+     launch and give it back once the script has started (`win32` `SetForegroundWindow` with the
+     `AttachThreadInput` workaround, as `_bring_to_front` does), or start `X2.EXE` with
+     `SW_SHOWNOACTIVATE`. Measure first which step takes the foreground (log
+     `GetForegroundWindow` before / after the launch and after the run). Tools that never touch
+     Altium: `check_harness_wiring`, `check_schematic`, `get_harness_drawing_data`,
+     `get_multiboard_data`, `get_outjob_settings`, `get_server_status`,
+     `get_symbol_placement_rules`, `ensure_altium_script_skill`, and `get_harness_data` /
+     `get_erc_violations` given a harness file. Every other tool runs a script; `get_screenshot`
+     raises Altium (z-order only, activates it only when minimized) and, for a `dwf` zoom, uses
+     the real mouse wheel after 2 s of user idle.
+   - **Bridge and modal boxes**: a modal Altium message box in a bridge run holds the script
+     until the 120 s watchdog (the result is then written just after). The sandbox's dialog
+     answering does not cover the bridge; consider answering Error boxes there too.
+
+Other open work, none of it blocking the tools above:
 
 1. **Multi-part connector `part` argument** (connector / associated part of a multi-part
    connector): live-tested on a single-part connector only. Try it on a real multi-part one.
@@ -98,6 +129,7 @@ Nothing is in progress. Open work, none of it blocking the tools above:
 
 ## Next Steps
 
+0. Item 0 focus fix (measure first), as its own task.
 1. Item 1 on a scratch copy of a design with a multi-part connector.
 2. Item 6 (small, removes a recurring mistake when building a zoom from read data).
 3. Item 4 probe, then decide whether the stored projections can go.

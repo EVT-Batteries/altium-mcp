@@ -1,4 +1,5 @@
 import asyncio
+import configparser
 import contextlib
 import glob
 import io
@@ -2729,6 +2730,104 @@ def _part_id(value: Any) -> int:
     raise ValueError(f"part must be a letter (A, B, ...) or a number, got {value!r}")
 
 
+_ORIENTATIONS = {0: 0, 90: 1, 180: 2, 270: 3}
+
+
+def _new_connector_lines(items: list | None, document_path: str) -> list[str]:
+    """NEWCONNECTOR records for new_connectors. Every part is checked in the
+    document's database library (find_dblib) before Altium is called: a part
+    number Altium cannot find makes its import open a modal error box that
+    stops the bridge run until the watchdog gives up, with the document half
+    edited. So a part number the library lacks, a table it does not have, a
+    part of another library or no readable library at all is refused (ValueError).
+    source_library / source_table default to the library and the table that
+    holds the part. Without a comment, the part gets '=<key column>', as
+    Place > Part gives a database part (the comment shows its part number)."""
+    lines: list[str] = []
+    library = None
+    library_tried = False
+    for item in items or []:
+        if not isinstance(item, dict):
+            raise ValueError(f"new_connectors entries must be objects: {item!r}")
+        des = str(item.get("designator", "")).strip()
+        pn = str(item.get("part_number", "")).strip()
+        if not des or not pn:
+            raise ValueError(f"new_connectors needs designator and part_number: {item!r}")
+        if "x" not in item or "y" not in item:
+            raise ValueError(f"new_connectors needs x and y (mils): {item!r}")
+        src_lib = str(item.get("source_library", "") or "").strip()
+        table = str(item.get("source_table", "") or "").strip()
+        comment = str(item.get("comment", "") or "").strip()
+        if not library_tried:
+            library_tried = True
+            lib_path = find_dblib(Path(document_path).resolve())
+            if lib_path is None:
+                raise ValueError(
+                    "new_connectors: no .DbLib found for the document, so the part "
+                    "numbers cannot be checked; set ALTIUM_DBLIB_PATH"
+                )
+            try:
+                library = load_dblib(lib_path)
+            except (OSError, ValueError, configparser.Error) as e:
+                raise ValueError(f"new_connectors: cannot read {lib_path}: {e}") from e
+        assert library is not None
+        if src_lib and src_lib.lower() != library.name.lower():
+            raise ValueError(
+                f"new_connectors {des}: {src_lib} is not the document's library "
+                f"{library.name}; its part numbers cannot be checked (set "
+                "ALTIUM_DBLIB_PATH to it)"
+            )
+        if table:
+            if table not in library.tables:
+                raise ValueError(
+                    f"new_connectors {des}: {library.name} has no table {table}"
+                )
+            if pn not in library.tables[table].rows:
+                raise ValueError(
+                    f"new_connectors {des}: part number {pn} is not in "
+                    f"{library.name} / {table}"
+                )
+        else:
+            found = library.find(pn)
+            if found is None:
+                raise ValueError(
+                    f"new_connectors {des}: part number {pn} is in no table of "
+                    f"{library.name}"
+                )
+            table = found[0].name
+        src_lib = library.name
+        if not comment:
+            comment = "=" + library.tables[table].key
+        orientation = item.get("orientation")
+        if orientation is None:
+            ori = -1
+        elif int(orientation) in _ORIENTATIONS.values():
+            ori = int(orientation)
+        elif int(orientation) in _ORIENTATIONS:
+            ori = _ORIENTATIONS[int(orientation)]
+        else:
+            raise ValueError(
+                f"new_connectors {des}: orientation is 0-3 or 0/90/180/270 degrees"
+            )
+        part = item.get("part")
+        lines.append(
+            _spec_line(
+                "NEWCONNECTOR",
+                des,
+                pn,
+                src_lib,
+                table,
+                int(item["x"]),
+                int(item["y"]),
+                ori,
+                "1" if item.get("mirror") else "0",
+                _part_id(part) if part not in (None, "") else 0,
+                comment,
+            )
+        )
+    return lines
+
+
 def _remove_connector_lines(
     item: dict, document_path: str | None, removed: set[str]
 ) -> list[str]:
@@ -3015,6 +3114,7 @@ async def add_harness_wiring(
     connectors: list | None = None,
     rectangles: list | None = None,
     parts: list | None = None,
+    new_connectors: list | None = None,
     wire_updates: list | None = None,
     reroutes: list | None = None,
     cavity_crimps: list | None = None,
@@ -3038,7 +3138,7 @@ async def add_harness_wiring(
     move_objects: list | None = None,
 ) -> str:
     """
-    Add, update or remove wires, splices, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
+    Add, update or remove connectors, wires, splices, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
 
     document_path is required: the target is always named explicitly, matched by full path,
     and saved to disk afterwards.
@@ -3235,6 +3335,31 @@ async def add_harness_wiring(
             Wires that ended on a removed splice are left with a free end: reroute or
             remove them too. A removed wire's links from a layout drawing (.LdrDoc)
             go with it; import the changes into the layout afterwards.
+        new_connectors (list): Place new harness connectors from a database library
+            (.DbLib), as Place > Part does: symbol, harness pins, parameters and models
+            come from the library row, e.g.
+            [{"designator": "P3", "part_number": "CONN-4P", "x": 15000, "y": 7600,
+              "source_library": "my.DbLib", "source_table": "connectors.csv",
+              "orientation": 0, "mirror": False, "comment": "..."}]
+            x, y (mils) is the connector's origin, as connectors moves it.
+            Every part is checked in the document's .DbLib (found as
+            sync_harness_library finds it, or ALTIUM_DBLIB_PATH) before anything is
+            changed: a part number, table or library it cannot confirm is refused,
+            because Altium answers an unknown part with a modal error box that stops
+            the run. source_library / source_table may be left out: the library and
+            the table holding the part number are then used.
+            orientation is 0-3 (or 0/90/180/270 degrees), default the library's;
+            comment defaults to "=<key column>" (e.g. "=PartNumber", shown as the
+            part number, as Place > Part gives a database part) when the table is in
+            the document's .DbLib, else to the library's Comment. A multi-part
+            connector is one entry per part with "part" ("A", "B" or 1, 2, ...),
+            all with the same designator; without it the first part is placed.
+            A designator (or that part of it) already on the sheet is listed in
+            not_found and nothing is placed for it. Placed after removals and copies and before
+            the call's connector moves, cavity parts and wires, so one call can
+            place a connector, fill its cavities and wire it. Pins get Altium's
+            own new UniqueIds. The result counts them under "connectors_placed".
+            Import the changes into the layout drawing afterwards.
         connectors (list): Move placed connectors, e.g. [{"designator": "P1", "x": 5000,
             "y": 8000}] (mils). A multi-part connector (each part its own object, e.g. a
             fuse holder's sockets 1-10 and 11-20) moves the part given by "part" ("A",
@@ -3296,6 +3421,7 @@ async def add_harness_wiring(
     try:
         lines.extend(_remove_object_lines(remove_objects, document_path))
         lines.extend(_copy_object_lines(copy_objects))
+        lines.extend(_new_connector_lines(new_connectors, document_path))
         for c in connectors or []:
             part = c.get("part")
             lines.append(

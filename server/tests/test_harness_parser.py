@@ -959,6 +959,105 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("region", data["error"])
         self.mock_bridge.assert_not_called()
 
+    def _new_connector_dblib(self) -> Path:
+        """A synthetic CSV-backed .DbLib with a connector table, beside an
+        empty wiring diagram; returns the wiring diagram's path."""
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "conns.csv").write_text(
+            "PartNumber,Library Ref,Description\nCONN-4P,SYM4,Plug 4 pos\n",
+            encoding="utf-8",
+        )
+        (tmp / "lib.DbLib").write_text(
+            "[DatabaseLinks]\n"
+            "ConnectionString=Provider=MSDASQL.1;Extended Properties=\"Driver={Microsoft Access "
+            "Text Driver (*.txt, *.csv)};Dbq=Z:\\missing\\;Extensions=csv;\"\n"
+            "[Table1]\nTableName=conns.csv\nEnabled=True\n",
+            encoding="utf-8",
+        )
+        doc = tmp / "h.WirDoc"
+        doc.write_bytes(b"")
+        return doc
+
+    async def test_add_harness_wiring_new_connectors(self):
+        """New connectors serialise as NEWCONNECTOR records after copies and
+        before connector moves, cavity parts and wires; a missing library or
+        table is looked up in the document's .DbLib."""
+        import main
+        from altium_files import read_altium_text
+        doc = self._new_connector_dblib()
+        self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
+        with patch.dict(os.environ):
+            os.environ.pop("ALTIUM_DBLIB_PATH", None)
+            res = json.loads(await main.add_harness_wiring(
+                None,
+                document_path=str(doc),
+                copy_objects=[{"source": r"C:\test\src.WirDoc", "region": [0, 0, 10, 10]}],
+                new_connectors=[
+                    {"designator": "P3", "part_number": "CONN-4P", "x": 15000, "y": 7600},
+                    {"designator": "FH1", "part_number": "CONN-4P", "x": 100, "y": 200,
+                     "source_library": "LIB.DbLib", "source_table": "conns.csv",
+                     "orientation": 90, "mirror": True, "part": "B",
+                     "comment": "Fuse|holder"},
+                ],
+                connectors=[{"designator": "P3", "x": 15100, "y": 7600}],
+                cavity_crimps=[{"connector": "P3", "pin": "1", "terminal": "T-1"}],
+                wires=[{"designator": "W1", "net": "N", "points": [15100, 7600, 16000, 7600]}],
+            ))
+        self.assertTrue(res["success"], res)
+        lines = read_altium_text(self.spec_file).splitlines()
+        # No comment given: '=<key column>'; the library name as the file has it
+        new_p3 = lines.index(
+            "NEWCONNECTOR|P3|CONN-4P|lib.DbLib|conns.csv|15000|7600|-1|0|0|=PartNumber"
+        )
+        self.assertIn(
+            "NEWCONNECTOR|FH1|CONN-4P|lib.DbLib|conns.csv|100|200|1|1|2|Fuse%7Cholder", lines
+        )
+        copy_at = next(i for i, ln in enumerate(lines) if ln.startswith("COPYFROM|"))
+        self.assertLess(copy_at, new_p3)
+        self.assertLess(new_p3, lines.index("CONNECTOR|P3|15100|7600"))
+        self.assertLess(new_p3, next(i for i, ln in enumerate(lines) if ln.startswith("WIRE|")))
+        self.assertLess(
+            new_p3, next(i for i, ln in enumerate(lines) if ln.startswith("CAVITYPART|"))
+        )
+
+    async def test_add_harness_wiring_new_connectors_refused(self):
+        """A part Altium might not find (its import would stop the run on a
+        modal error box: unknown part number or table, another library, no
+        library found), a missing field or a bad orientation is refused
+        before Altium is called."""
+        import main
+        doc = self._new_connector_dblib()
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("ALTIUM_DBLIB_PATH", None)
+        for item, needle in (
+            ({"designator": "P3", "part_number": "NOPE", "x": 0, "y": 0}, "NOPE"),
+            ({"designator": "P3", "part_number": "CONN-4P"}, "x and y"),
+            ({"part_number": "CONN-4P", "x": 0, "y": 0}, "designator"),
+            ({"designator": "P3", "part_number": "CONN-4P", "x": 0, "y": 0,
+              "orientation": 45}, "orientation"),
+            ({"designator": "P3", "part_number": "CONN-4P", "x": 0, "y": 0,
+              "source_library": "other.DbLib", "source_table": "conns.csv"}, "other.DbLib"),
+            ({"designator": "P3", "part_number": "CONN-4P", "x": 0, "y": 0,
+              "source_table": "fuses.csv"}, "no table fuses.csv"),
+            ({"designator": "P3", "part_number": "NOPE", "x": 0, "y": 0,
+              "source_library": "lib.DbLib", "source_table": "conns.csv"}, "NOPE"),
+        ):
+            res = json.loads(await main.add_harness_wiring(
+                None, document_path=str(doc), new_connectors=[item]))
+            self.assertFalse(res["success"], item)
+            self.assertIn(needle, res["error"])
+        # No library to check against: refused
+        res = json.loads(await main.add_harness_wiring(
+            None, document_path=r"Z:\nowhere\h.WirDoc",
+            new_connectors=[{"designator": "P3", "part_number": "CONN-4P", "x": 0, "y": 0,
+                             "source_library": "lib.DbLib", "source_table": "conns.csv"}]))
+        self.assertFalse(res["success"])
+        self.assertIn("ALTIUM_DBLIB_PATH", res["error"])
+        self.mock_bridge.assert_not_called()
+
     async def test_add_harness_wiring_kinds_visibility_breaks(self):
         """Wire component kind and parameter visibility, wire break direction
         (orientation from the wire ending there), part-only renames and
