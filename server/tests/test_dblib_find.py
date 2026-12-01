@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dblib import find_dblib  # noqa: E402
+from csv_dblib import find_dblib  # noqa: E402
 
 DBLIB = """[DatabaseLinks]
 ConnectionString=Provider=MSDASQL.1;Extended Properties="Driver={Microsoft Access Text Driver (*.txt, *.csv)};Dbq=X:\\nowhere\\;Extensions=csv;"

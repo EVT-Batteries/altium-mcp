@@ -17,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 import multiboard as mb
-from dblib import DbLib, DbTable
+from csv_dblib import DbLib, DbTable
 
 
 def _pin(pid, number, name):

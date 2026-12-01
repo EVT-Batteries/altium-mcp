@@ -17,7 +17,7 @@ person:
 - No absolute paths of a machine, user or workspace (`C:\Users\<name>\...`,
   `C:\<project>\...`), and no relative paths that leave the repository.
 - No library, database or template of one organisation as a default. Libraries are found
-  generically (`dblib.find_dblib`, `ALTIUM_DBLIB_PATH`) or passed by the caller.
+  generically (`csv_dblib.find_dblib`, `ALTIUM_DBLIB_PATH`) or passed by the caller.
 - No team's drawing conventions as hard rules: `check_harness_wiring`'s thresholds are a
   documented default style; a project's conventions (wire colours, label spacing,
   drawing standards, pinout formats) belong to that project's own instructions.

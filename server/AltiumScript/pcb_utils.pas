@@ -22,6 +22,69 @@ begin
         Result := PCBServer.GetCurrentPCBLibrary;
 end;
 
+// A footprint text's justification (which point of the text sits at its
+// x|y, as the Properties panel shows it) as the name the symbol records use
+// (bottom_left ... center ... top_right); '' for a text that has none (its
+// x|y is then the bottom-left corner, Altium's default)
+function PcbTextJustificationName(Text: IPCB_Text): String;
+var
+    V : Integer;
+begin
+    Result := '';
+    if not Text.AdvanceSnapping then Exit;
+    V := Text.TTFInvertedTextJustify;
+    // TAutoPositionJustify runs down each column (top-left 1, center-left
+    // 2, bottom-left 3, top-center 4 ... bottom-right 9); the names run
+    // along each row from the bottom
+    if (V >= 1) and (V <= 9) then
+        Result := JustificationName((2 - ((V - 1) mod 3)) * 3 + ((V - 1) div 3));
+end;
+
+// Give a footprint text a justification by name; False for an unknown name
+function SetPcbTextJustification(Text: IPCB_Text; Name: String): Boolean;
+var
+    J : Integer;
+begin
+    J := JustificationValue(Name);
+    Result := (J >= 0);
+    if not Result then Exit;
+    Text.AdvanceSnapping := True;
+    Text.TTFInvertedTextJustify := (J mod 3) * 3 + (3 - (J div 3));
+end;
+
+// Put the justified point of every justified text of a footprint just
+// created at the text's location (until now its bottom-left corner). Altium
+// works out a text's extent, and with it the justified point (its snap
+// point), only for the footprint shown in the editor, so the footprint is
+// shown first.
+procedure AnchorJustifiedTexts(PcbLib: IPCB_Library; LibComp: IPCB_LibComponent);
+var
+    Iter : IPCB_GroupIterator;
+    Text : IPCB_Text;
+    X, Y : Integer;
+begin
+    if (PcbLib = nil) or (LibComp = nil) then Exit;
+    PcbLib.CurrentComponent := LibComp;
+    Iter := LibComp.GroupIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(eTextObject));
+    Text := Iter.FirstPCBObject;
+    while (Text <> nil) do
+    begin
+        if Text.AdvanceSnapping then
+        begin
+            X := Text.XLocation;
+            Y := Text.YLocation;
+            Text.BeginModify;
+            Text.SnapPointX := X;
+            Text.SnapPointY := Y;
+            Text.EndModify;
+            Text.GraphicallyInvalidate;
+        end;
+        Text := Iter.NextPCBObject;
+    end;
+    LibComp.GroupIterator_Destroy(Iter);
+end;
+
 // Create many footprints in a single script run from a spec file (plain
 // text, pipe-delimited; coords in mils, layers as names, shapes/hole types
 // as raw enum ints - symmetric with get_footprint_primitives):
@@ -36,7 +99,7 @@ end;
 //   TRACK|x1|y1|x2|y2|width|layer
 //   ARC|cx|cy|radius|start_angle|end_angle|width|layer
 //   FILL|x1|y1|x2|y2|rotation|layer
-//   TEXT|x|y|size|width|rotation|layer|mirror|ttf|text
+//   TEXT|x|y|size|width|rotation|layer|mirror|ttf|text[|justification]
 function CreateFootprintsBatch(SpecFilePath: String): String;
 var
     PcbLib      : IPCB_Library;
@@ -66,6 +129,7 @@ var
     PrimErrors  : Integer;
     OX, OY      : Integer;
     i, V        : Integer;
+    NeedSnap    : Boolean;
     Matched     : Boolean;
     Shown       : Boolean;
     Problems    : TStringList;
@@ -85,6 +149,7 @@ begin
     LibComp := nil;
     PcbLib := nil;
     CurMode := '';
+    NeedSnap := False;
     Shown := False;
     OX := 0;
     OY := 0;
@@ -127,6 +192,9 @@ begin
                 end
                 else if (Kind = 'FOOTPRINT') or (Kind = 'EDITFOOTPRINT') then
                 begin
+                    if NeedSnap then
+                        AnchorJustifiedTexts(PcbLib, LibComp);
+                    NeedSnap := False;
                     PcbLib := GetPcbLibSafe(0);
                     // Focus can drift between chunks - retry via the opened
                     // document before giving up
@@ -353,8 +421,22 @@ begin
                     // line-based spec file
                     Text.Text := StringReplace(GetFieldFromPipeString(Line, 9), '<NL>', #13#10, REPLACEALL);
                     Text.Rotation := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
+                    // Optional justification: the point of the text at x|y
+                    FieldValue := Trim(GetFieldFromPipeString(Line, 10));
+                    Matched := False;
+                    if (FieldValue <> '') then
+                    begin
+                        Matched := SetPcbTextJustification(Text, FieldValue);
+                        if not Matched then
+                            Problems.Add('"' + JSONEscapeString(LibComp.Name + ': unknown justification ' + FieldValue +
+                                ' for TEXT, left without one') + '"');
+                    end;
                     LibComp.AddPCBObject(Text);
                     PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Text.I_ObjectAddress);
+                    // Its justified point is put at x|y when the footprint
+                    // is complete
+                    if Matched then
+                        NeedSnap := True;
                 end;
             except
                 PrimErrors := PrimErrors + 1;
@@ -363,6 +445,8 @@ begin
             end;
         end;
 
+        if NeedSnap then
+            AnchorJustifiedTexts(PcbLib, LibComp);
         PCBServer.PostProcess;
         if (LibComp <> nil) and (PcbLib <> nil) then
         begin
@@ -603,14 +687,26 @@ begin
                                 begin
                                     AddJSONProperty(PrimProps, 'type', 'text');
                                     AddJSONProperty(PrimProps, 'text', Prim.Text);
-                                    AddJSONNumber(PrimProps, 'x', CoordToMils(Prim.XLocation - OX));
-                                    AddJSONNumber(PrimProps, 'y', CoordToMils(Prim.YLocation - OY));
+                                    // A justified text is held by its snap
+                                    // point, as the Properties panel shows it
+                                    if (PcbTextJustificationName(Prim) <> '') then
+                                    begin
+                                        AddJSONNumber(PrimProps, 'x', CoordToMils(Prim.SnapPointX - OX));
+                                        AddJSONNumber(PrimProps, 'y', CoordToMils(Prim.SnapPointY - OY));
+                                    end
+                                    else
+                                    begin
+                                        AddJSONNumber(PrimProps, 'x', CoordToMils(Prim.XLocation - OX));
+                                        AddJSONNumber(PrimProps, 'y', CoordToMils(Prim.YLocation - OY));
+                                    end;
                                     AddJSONNumber(PrimProps, 'size', CoordToMils(Prim.Size));
                                     AddJSONNumber(PrimProps, 'width', CoordToMils(Prim.Width));
                                     AddJSONNumber(PrimProps, 'rotation', Prim.Rotation);
                                     AddJSONProperty(PrimProps, 'layer', Layer2String(Prim.Layer));
                                     AddJSONBoolean(PrimProps, 'mirror', Prim.MirrorFlag);
                                     AddJSONBoolean(PrimProps, 'ttf', Prim.UseTTFonts);
+                                    if (PcbTextJustificationName(Prim) <> '') then
+                                        AddJSONProperty(PrimProps, 'justification', PcbTextJustificationName(Prim));
                                 end;
                                 eRegionObject:
                                 begin
@@ -934,17 +1030,60 @@ begin
     end;
 end;
 
+// Name of an Altium dielectric type. Rigid-flex stacks can hold real
+// dielectrics with type 0 (eNoDielectric), so callers decide whether a
+// dielectric exists from its position and height, not from this type.
+function StackupDielectricTypeName(DielectricType): String;
+begin
+    if DielectricType = eCore then
+        Result := 'Core'
+    else if DielectricType = ePrePreg then
+        Result := 'PrePreg'
+    else if DielectricType = eSurfaceMaterial then
+        Result := 'Surface Material'
+    else
+        Result := 'Unspecified';
+end;
+
+// JSON for a surface dielectric (solder mask), or null when it has no height
+function StackupSurfaceJSON(DielObj): String;
+var
+    Props : TStringList;
+begin
+    Result := 'null';
+    if DielObj = nil then Exit;
+    if DielObj.DielectricHeight <= 0 then Exit;
+
+    Props := TStringList.Create;
+    try
+        AddJSONProperty(Props, 'type', StackupDielectricTypeName(DielObj.DielectricType));
+        AddJSONProperty(Props, 'material', DielObj.DielectricMaterial);
+        AddJSONNumber(Props, 'height_mils', DielObj.DielectricHeight / 10000);
+        AddJSONNumber(Props, 'height_um', DielObj.DielectricHeight * 0.00254);
+        AddJSONNumber(Props, 'dielectric_constant', DielObj.DielectricConstant);
+        Result := Trim(BuildJSONObject(Props, 1));
+    finally
+        Props.Free;
+    end;
+end;
+
 // Function to get detailed layer stackup information
 function GetPCBLayerStackup(ROOT_DIR): String;
 var
     Board           : IPCB_Board;
-    LayerIterator   : IPCB_LayerObjectIterator;
+    TheLayerStack   : IPCB_LayerStack_V7;
     LayerObject     : IPCB_LayerObject;
+    NextLayerObject : IPCB_LayerObject;
+    DielObj         : IPCB_DielectricObject;
     StackupArray    : TStringList;
     LayerProps      : TStringList;
     OutputLines     : TStringList;
+    TopSurface      : String;
+    BottomSurface   : String;
     TotalThickness  : Double;
+    SurfaceThickness: Double;
     LayerCount      : Integer;
+    SubstackCount   : Integer;
 begin
     Result := '';
 
@@ -956,20 +1095,26 @@ begin
         Exit;
     end;
 
+    TheLayerStack := Board.LayerStack_V7;
+    if (TheLayerStack = nil) then
+    begin
+        Result := '{"error": "Failed to retrieve layer stack"}';
+        Exit;
+    end;
+
     // Create arrays for stackup data
     StackupArray := TStringList.Create;
     TotalThickness := 0;
+    SurfaceThickness := 0;
     LayerCount := 0;
-    
+
     try
-        // Get the electrical layer iterator
-        LayerIterator := Board.ElectricalLayerIterator;
-        
-        // Process each electrical layer
-        while LayerIterator.Next do
+        // Walk the copper layers from top to bottom
+        LayerObject := TheLayerStack.FirstLayer;
+        while (LayerObject <> nil) do
         begin
-            LayerObject := LayerIterator.LayerObject;
-            
+            NextLayerObject := TheLayerStack.NextLayer(LayerObject);
+
             // Create layer properties
             LayerProps := TStringList.Create;
             try
@@ -979,28 +1124,23 @@ begin
                 AddJSONProperty(LayerProps, 'material_type', 'Copper');
                 AddJSONNumber(LayerProps, 'copper_thickness_mils', LayerObject.CopperThickness / 10000);
                 AddJSONNumber(LayerProps, 'copper_thickness_um', LayerObject.CopperThickness * 0.00254);
-                
+
                 // Add copper thickness to total
                 TotalThickness := TotalThickness + (LayerObject.CopperThickness / 10000);
-                
-                // Dielectric information (if present)
-                if LayerObject.Dielectric.DielectricType <> eNoDielectric then
+
+                // The dielectric below this layer. The last copper layer has
+                // none in the stack, though its object can keep a stale height.
+                DielObj := LayerObject.Dielectric;
+                if (NextLayerObject <> nil) and (DielObj.DielectricHeight > 0) then
                 begin
-                    case LayerObject.Dielectric.DielectricType of
-                        eCore: AddJSONProperty(LayerProps, 'dielectric_type', 'Core');
-                        ePrePreg: AddJSONProperty(LayerProps, 'dielectric_type', 'PrePreg');
-                        eSurfaceMaterial: AddJSONProperty(LayerProps, 'dielectric_type', 'Surface Material');
-                    else
-                        AddJSONProperty(LayerProps, 'dielectric_type', 'Unknown');
-                    end;
-                    
-                    AddJSONProperty(LayerProps, 'dielectric_material', LayerObject.Dielectric.DielectricMaterial);
-                    AddJSONNumber(LayerProps, 'dielectric_height_mils', LayerObject.Dielectric.DielectricHeight / 10000);
-                    AddJSONNumber(LayerProps, 'dielectric_height_um', LayerObject.Dielectric.DielectricHeight * 0.00254);
-                    AddJSONNumber(LayerProps, 'dielectric_constant', LayerObject.Dielectric.DielectricConstant);
-                    
+                    AddJSONProperty(LayerProps, 'dielectric_type', StackupDielectricTypeName(DielObj.DielectricType));
+                    AddJSONProperty(LayerProps, 'dielectric_material', DielObj.DielectricMaterial);
+                    AddJSONNumber(LayerProps, 'dielectric_height_mils', DielObj.DielectricHeight / 10000);
+                    AddJSONNumber(LayerProps, 'dielectric_height_um', DielObj.DielectricHeight * 0.00254);
+                    AddJSONNumber(LayerProps, 'dielectric_constant', DielObj.DielectricConstant);
+
                     // Add dielectric thickness to total
-                    TotalThickness := TotalThickness + (LayerObject.Dielectric.DielectricHeight / 10000);
+                    TotalThickness := TotalThickness + (DielObj.DielectricHeight / 10000);
                 end
                 else
                 begin
@@ -1010,29 +1150,53 @@ begin
                     AddJSONNumber(LayerProps, 'dielectric_height_um', 0);
                     AddJSONNumber(LayerProps, 'dielectric_constant', 0);
                 end;
-                
+
                 // Add layer order
                 AddJSONInteger(LayerProps, 'layer_order', LayerCount + 1);
-                
+
                 // Add to stackup array
                 StackupArray.Add(BuildJSONObject(LayerProps, 1));
                 LayerCount := LayerCount + 1;
             finally
                 LayerProps.Free;
             end;
+
+            LayerObject := NextLayerObject;
         end;
-        
+
+        // Solder mask on the outer faces
+        TopSurface := StackupSurfaceJSON(TheLayerStack.DielectricTop);
+        BottomSurface := StackupSurfaceJSON(TheLayerStack.DielectricBottom);
+        if TopSurface <> 'null' then
+            SurfaceThickness := SurfaceThickness + (TheLayerStack.DielectricTop.DielectricHeight / 10000);
+        if BottomSurface <> 'null' then
+            SurfaceThickness := SurfaceThickness + (TheLayerStack.DielectricBottom.DielectricHeight / 10000);
+
+        // More than one substack means rigid-flex: these figures are the
+        // board's master stack, and a given region may use only part of it
+        SubstackCount := 1;
+        try
+            SubstackCount := Board.MasterLayerStack.SubstackCount;
+        except
+            SubstackCount := 1;
+        end;
+
         // Create final stackup object with summary
         LayerProps := TStringList.Create;
         try
             AddJSONInteger(LayerProps, 'total_layers', LayerCount);
-            AddJSONNumber(LayerProps, 'total_thickness_mils', TotalThickness);
-            AddJSONNumber(LayerProps, 'total_thickness_mm', TotalThickness * 0.0254);
+            AddJSONNumber(LayerProps, 'total_thickness_mils', TotalThickness + SurfaceThickness);
+            AddJSONNumber(LayerProps, 'total_thickness_mm', (TotalThickness + SurfaceThickness) * 0.0254);
+            AddJSONNumber(LayerProps, 'thickness_without_soldermask_mils', TotalThickness);
+            AddJSONNumber(LayerProps, 'thickness_without_soldermask_mm', TotalThickness * 0.0254);
+            AddJSONInteger(LayerProps, 'substack_count', SubstackCount);
             AddJSONProperty(LayerProps, 'board_name', ExtractFileName(Board.FileName));
-            
+            LayerProps.Add('"top_surface_dielectric": ' + TopSurface);
+            LayerProps.Add('"bottom_surface_dielectric": ' + BottomSurface);
+
             // Add the layers array
             LayerProps.Add(BuildJSONArray(StackupArray, 'layers'));
-            
+
             // Build the final JSON
             OutputLines := TStringList.Create;
             try
@@ -5122,6 +5286,674 @@ begin
     end;
 end;
 
+// Altium's query engine, as rule scopes use it: a rule that is added to the
+// board for the length of the call, disabled, carries the expression as its
+// scope, and CheckUnaryScope asks the engine about each object. The rule is
+// taken off again before the call returns, and the board's modified flag is
+// put back. The engine reads bare numbers in its own unit, which is not the
+// board's display unit (a board shown in mil queried in mm), so it is found
+// once per call by asking about a known via or track size.
+//
+// The PCB Filter panel's own process (PCB:RunQuery) is not used: on an
+// Altium with global script projects it creates every form of every one of
+// them on each query and never frees them, about a hundred window handles a
+// query, until Altium runs out. This way also leaves the user's selection
+// and applied filter alone.
+//
+// A call that is stopped half way leaves the rule on the board: the next
+// query call, or query_restore, takes it off.
+
+// Number as the query engine reads it: always a dot, whatever the locale
+function QueryNumber(V: Double): String;
+begin
+    Result := StringReplace(FormatFloat('0.######', V), DecimalSeparator, '.', REPLACEALL);
+end;
+
+function QueryRuleName(Dummy: Integer): String;
+begin
+    Result := 'MCP query (temporary)';
+end;
+
+// Takes every temporary query rule off the board; how many there were
+function QueryDropRules(Board: IPCB_Board): Integer;
+var
+    Iterator : IPCB_BoardIterator;
+    Rule     : IPCB_Rule;
+    Rules    : TInterfaceList;
+    i        : Integer;
+begin
+    Rules := TInterfaceList.Create;
+    try
+        Iterator := Board.BoardIterator_Create;
+        Iterator.AddFilter_ObjectSet(MkSet(eRuleObject));
+        Iterator.AddFilter_LayerSet(AllLayers);
+        Iterator.AddFilter_Method(eProcessAll);
+        Rule := Iterator.FirstPCBObject;
+        while Rule <> nil do
+        begin
+            if Rule.Name = QueryRuleName(0) then Rules.Add(Rule);
+            Rule := Iterator.NextPCBObject;
+        end;
+        Board.BoardIterator_Destroy(Iterator);
+        Result := Rules.Count;
+        if Result > 0 then
+        begin
+            PCBServer.PreProcess;
+            for i := 0 to Rules.Count - 1 do
+            begin
+                Rule := Rules.Items[i];
+                Board.RemovePCBObject(Rule);
+                PCBServer.DestroyPCBObject(Rule);
+            end;
+            PCBServer.PostProcess;
+        end;
+    finally
+        Rules.Free;
+    end;
+end;
+
+// 'True' or 'False': the modified flag of the board's document ('' when the
+// document is not found), and putting it back
+function QueryModifiedFlag(Board: IPCB_Board): String;
+var
+    Doc : IServerDocument;
+begin
+    Result := '';
+    Doc := Client.GetDocumentByPath(Board.FileName);
+    if Doc <> nil then
+        if Doc.Modified then Result := 'True' else Result := 'False';
+end;
+
+procedure QueryPutModifiedFlag(Board: IPCB_Board; Flag: String);
+var
+    Doc : IServerDocument;
+begin
+    if Flag = '' then Exit;
+    Doc := Client.GetDocumentByPath(Board.FileName);
+    if Doc <> nil then
+        if Doc.Modified <> (Flag = 'True') then Doc.Modified := (Flag = 'True');
+end;
+
+// The temporary rule with Expr as its scope, on the board; nil, with
+// Altium's message in Errors, when Altium does not take the expression. The
+// scope is only compiled when the rule goes on the board between PreProcess
+// and PostProcess: a rule that is not on the board matches everything.
+function QueryAddRule(Board: IPCB_Board; Expr: String; Errors: TStringList): IPCB_Rule;
+var
+    Rule : IPCB_Rule;
+begin
+    Result := nil;
+    QueryDropRules(Board);
+    try
+        PCBServer.PreProcess;
+        Rule := PCBServer.PCBRuleFactory(eRule_MaxMinWidth);
+        Rule.Name := QueryRuleName(0);
+        Rule.Enabled := False;
+        Rule.Scope1Expression := Expr;
+        Board.AddPCBObject(Rule);
+        PCBServer.PostProcess;
+        Result := Rule;
+    except
+        Errors.Add(ExceptionMessage);
+        try
+            PCBServer.PostProcess;
+        except
+        end;
+        QueryDropRules(Board);
+    end;
+end;
+
+procedure QueryRemoveRule(Board: IPCB_Board; Rule: IPCB_Rule);
+begin
+    PCBServer.PreProcess;
+    Board.RemovePCBObject(Rule);
+    PCBServer.PostProcess;
+    PCBServer.DestroyPCBObject(Rule);
+end;
+
+// The objects Expr matches, in Found. '' or Altium's message for an
+// expression it cannot evaluate (Found is then empty). As in the PCB Filter
+// panel, a polygon pour counts as matched when one of its poured regions is.
+function RunBoardQuery(Board: IPCB_Board; Expr: String; Found: TInterfaceList): String;
+var
+    Iterator : IPCB_BoardIterator;
+    Prim     : IPCB_Primitive;
+    Rule     : IPCB_Rule;
+    Errors   : TStringList;
+    Polys    : TInterfaceList;
+    Flag     : String;
+    i        : Integer;
+begin
+    Result := '';
+    Flag := QueryModifiedFlag(Board);
+    Errors := TStringList.Create;
+    Polys := TInterfaceList.Create;
+    try
+        Rule := QueryAddRule(Board, Expr, Errors);
+        if Rule <> nil then
+        begin
+            Iterator := Board.BoardIterator_Create;
+            Iterator.AddFilter_ObjectSet(MkSet(eArcObject, ePadObject, eViaObject, eTrackObject, eTextObject,
+                eFillObject, eComponentObject, ePolyObject, eRegionObject, eComponentBodyObject, eDimensionObject,
+                eCoordinateObject, eNetObject, eClassObject, eRuleObject, eDifferentialPairObject, eViolationObject,
+                eConnectionObject, eFromToObject, eEmbeddedBoardObject, eSplitPlaneObject));
+            Iterator.AddFilter_LayerSet(AllLayers);
+            Iterator.AddFilter_Method(eProcessAll);
+            try
+                Prim := Iterator.FirstPCBObject;
+                while Prim <> nil do
+                begin
+                    if Prim.I_ObjectAddress <> Rule.I_ObjectAddress then
+                        if Rule.CheckUnaryScope(Prim) then
+                        begin
+                            Found.Add(Prim);
+                            if Prim.ObjectId = eRegionObject then
+                                if Prim.InPolygon and (Prim.Polygon <> nil) then
+                                    if Polys.IndexOf(Prim.Polygon) < 0 then Polys.Add(Prim.Polygon);
+                        end;
+                    Prim := Iterator.NextPCBObject;
+                end;
+            except
+                Errors.Add(ExceptionMessage);
+            end;
+            Board.BoardIterator_Destroy(Iterator);
+            QueryRemoveRule(Board, Rule);
+        end;
+        if Errors.Count > 0 then
+        begin
+            Result := Errors[0];
+            if Result = '' then Result := 'no message';
+            Found.Clear;
+        end
+        else
+            for i := 0 to Polys.Count - 1 do
+                if Found.IndexOf(Polys.Items[i]) < 0 then Found.Add(Polys.Items[i]);
+    finally
+        Errors.Free;
+        Polys.Free;
+        QueryPutModifiedFlag(Board, Flag);
+    end;
+end;
+
+// Whether Expr matches Prim (False too when Altium cannot evaluate it)
+function QueryMatchesObject(Board: IPCB_Board; Expr: String; Prim: IPCB_Primitive): Boolean;
+var
+    Rule   : IPCB_Rule;
+    Errors : TStringList;
+    Flag   : String;
+begin
+    Result := False;
+    Flag := QueryModifiedFlag(Board);
+    Errors := TStringList.Create;
+    try
+        Rule := QueryAddRule(Board, Expr, Errors);
+        if Rule <> nil then
+        begin
+            try
+                Result := Rule.CheckUnaryScope(Prim);
+            except
+                Result := False;
+            end;
+            QueryRemoveRule(Board, Rule);
+        end;
+    finally
+        Errors.Free;
+        QueryPutModifiedFlag(Board, Flag);
+    end;
+end;
+
+// query_restore: takes off a temporary rule that a stopped query call left
+// on the board
+function QueryRestore(Dummy: Integer): String;
+var
+    Board : IPCB_Board;
+    Props : TStringList;
+    Count : Integer;
+    Flag  : String;
+begin
+    Board := GetBoardSafe(0);
+    if Board = nil then
+    begin
+        Result := 'ERROR: No PCB document is focused';
+        Exit;
+    end;
+    Flag := QueryModifiedFlag(Board);
+    Count := QueryDropRules(Board);
+    // The stopped call would have put the flag back; a board that had no
+    // other change is not known here, so the flag stays as Altium set it
+    if Count = 0 then QueryPutModifiedFlag(Board, Flag);
+    Props := TStringList.Create;
+    try
+        AddJSONBoolean(Props, 'success', True);
+        AddJSONBoolean(Props, 'restored', Count > 0);
+        AddJSONInteger(Props, 'rules_removed', Count);
+        Result := BuildJSONObject(Props);
+    finally
+        Props.Free;
+    end;
+end;
+
+// 'mm' or 'mil': how the engine reads bare numbers on this board, from a via
+// hole or a track width it must find again; '' when the board has neither
+function QueryUnit(Board: IPCB_Board): String;
+var
+    Iterator : IPCB_BoardIterator;
+    Prim     : IPCB_Primitive;
+    Prop, Kind : String;
+    Size     : Integer;
+begin
+    Result := '';
+    Iterator := Board.BoardIterator_Create;
+    Iterator.AddFilter_ObjectSet(MkSet(eViaObject, eTrackObject));
+    Iterator.AddFilter_LayerSet(AllLayers);
+    Iterator.AddFilter_Method(eProcessAll);
+    Prim := Iterator.FirstPCBObject;
+    while (Prim <> nil) and (Prim.ObjectId <> eViaObject) do Prim := Iterator.NextPCBObject;
+    if Prim = nil then Prim := Iterator.FirstPCBObject;
+    Board.BoardIterator_Destroy(Iterator);
+    if Prim = nil then Exit;
+    if Prim.ObjectId = eViaObject then
+    begin
+        Kind := 'IsVia'; Prop := 'HoleSize'; Size := Prim.HoleSize;
+    end
+    else
+    begin
+        Kind := 'IsTrack'; Prop := 'Width'; Size := Prim.Width;
+    end;
+    if QueryMatchesObject(Board, Kind + ' And (' + Prop + ' > ' + QueryNumber(CoordToMMs(Size) * 0.999) +
+                          ') And (' + Prop + ' < ' + QueryNumber(CoordToMMs(Size) * 1.001) + ')', Prim) then
+        Result := 'mm'
+    else if QueryMatchesObject(Board, Kind + ' And (' + Prop + ' > ' + QueryNumber(CoordToMils(Size) * 0.999) +
+                               ') And (' + Prop + ' < ' + QueryNumber(CoordToMils(Size) * 1.001) + ')', Prim) then
+        Result := 'mil';
+end;
+
+// The board's own name of a layer ('GND1' for Mid Layer 1 on a board that
+// renamed it), or '' when it has none of its own. Read from the V7 layer
+// stack: Prim.Layer holds V7 ids, and the V6 stack names Mechanical 17 and
+// up after other layers ('Mid-Layer 16' for Mechanical 17).
+function QueryBoardLayerName(Board: IPCB_Board; Layer: Integer): String;
+var
+    Obj : IPCB_LayerObject;
+begin
+    Result := '';
+    try
+        Obj := Board.LayerStack_V7.LayerObject_V7[Layer];
+        if Obj <> nil then Result := Obj.Name;
+    except
+        Result := '';
+    end;
+    if SameText(Result, Layer2String(Layer)) then Result := '';
+end;
+
+// Generic replaced by Named where a layer name is expected: OnLayer('..')
+// (ExistsOnLayer too), Layer = '..' and Layer <> '..', written as
+// pcb_query.layer_arguments writes them. Other quoted text is left alone.
+function QueryRenameLayer(Expr: String; Generic: String; Named: String): String;
+begin
+    Result := Expr;
+    if (Named = '') or SameText(Named, Generic) then Exit;
+    Result := StringReplace(Result, 'OnLayer(''' + Generic + ''')', 'OnLayer(''' + Named + ''')',
+                            MkSet(rfReplaceAll, rfIgnoreCase));
+    Result := StringReplace(Result, 'Layer = ''' + Generic + '''', 'Layer = ''' + Named + '''',
+                            MkSet(rfReplaceAll, rfIgnoreCase));
+    Result := StringReplace(Result, 'Layer <> ''' + Generic + '''', 'Layer <> ''' + Named + '''',
+                            MkSet(rfReplaceAll, rfIgnoreCase));
+end;
+
+// The engine knows layers only by the board's names: OnLayer('Mid Layer 3')
+// matches nothing on a board that calls it 'SIG/PWR'. Each generic layer
+// name given as a layer is replaced by the board's name for it, mechanical
+// layers past 16 included (their V6 ids stop at Mechanical 16, #32).
+function QueryLayerNames(Board: IPCB_Board; Expr: String): String;
+var
+    L, i      : Integer;
+    MechLayer : IPCB_MechanicalLayer;
+begin
+    Result := Expr;
+    for L := eTopLayer to eMultiLayer do
+        Result := QueryRenameLayer(Result, Layer2String(L), QueryBoardLayerName(Board, L));
+    if Pos('MECHANICAL ', UpperCase(Result)) = 0 then Exit;
+    for i := 17 to MAX_MECH_LAYERS do
+    begin
+        MechLayer := Board.LayerStack_V7.LayerObject_V7[ILayer.MechanicalLayer(i)];
+        if MechLayer <> nil then
+            Result := QueryRenameLayer(Result, 'Mechanical ' + IntToStr(i), MechLayer.Name);
+    end;
+end;
+
+// Area is 'x1|y1|x2|y2' in internal units from the board origin, or '' for
+// the whole board; True when the object's bounds touch it
+function QueryInArea(Board: IPCB_Board; Prim: IPCB_Primitive; Area: String): Boolean;
+var
+    R : TCoordRect;
+    X1, Y1, X2, Y2 : Integer;
+begin
+    Result := True;
+    if Area = '' then Exit;
+    X1 := Board.XOrigin + StrToInt(GetFieldFromPipeString(Area, 0));
+    Y1 := Board.YOrigin + StrToInt(GetFieldFromPipeString(Area, 1));
+    X2 := Board.XOrigin + StrToInt(GetFieldFromPipeString(Area, 2));
+    Y2 := Board.YOrigin + StrToInt(GetFieldFromPipeString(Area, 3));
+    R := Prim.BoundingRectangle;
+    Result := (R.Left <= X2) and (R.Right >= X1) and (R.Bottom <= Y2) and (R.Top >= Y1);
+end;
+
+// Keeps the objects of Found inside Area
+procedure QueryKeepInArea(Board: IPCB_Board; Found: TInterfaceList; Area: String);
+var
+    i : Integer;
+begin
+    if Area = '' then Exit;
+    for i := Found.Count - 1 downto 0 do
+        if not QueryInArea(Board, Found.Items[i], Area) then Found.Delete(i);
+end;
+
+function QueryKindName(Prim: IPCB_Primitive): String;
+begin
+    case Prim.ObjectId of
+        eArcObject:       Result := 'arc';
+        ePadObject:       Result := 'pad';
+        eViaObject:       Result := 'via';
+        eTrackObject:     Result := 'track';
+        eTextObject:      Result := 'text';
+        eFillObject:      Result := 'fill';
+        eComponentObject: Result := 'component';
+        ePolyObject:      Result := 'polygon';
+        eRegionObject:    Result := 'region';
+        eNetObject:       Result := 'net';
+        eRuleObject:      Result := 'rule';
+        eDimensionObject: Result := 'dimension';
+    else
+        Result := 'object ' + IntToStr(Prim.ObjectId);
+    end;
+end;
+
+// One matched object: kind, its name (designator, pad, polygon, rule, net),
+// net, layer and bounds in mils from the board origin
+function QueryObjectJSON(Board: IPCB_Board; Prim: IPCB_Primitive): String;
+var
+    Item : TStringList;
+    R    : TCoordRect;
+begin
+    Item := TStringList.Create;
+    try
+        AddJSONProperty(Item, 'kind', QueryKindName(Prim));
+        case Prim.ObjectId of
+            eComponentObject: AddJSONProperty(Item, 'name', Prim.Name.Text);
+            ePadObject:
+                begin
+                    if Prim.Component <> nil then
+                        AddJSONProperty(Item, 'name', Prim.Component.Name.Text + '-' + Prim.Name)
+                    else
+                        AddJSONProperty(Item, 'name', Prim.Name);
+                end;
+            ePolyObject, eRuleObject, eNetObject: AddJSONProperty(Item, 'name', Prim.Name);
+        end;
+        if (Prim.ObjectId <> eNetObject) and (Prim.ObjectId <> eRuleObject) and (Prim.ObjectId <> eComponentObject) then
+        begin
+            if Prim.Net <> nil then AddJSONProperty(Item, 'net', Prim.Net.Name) else AddJSONProperty(Item, 'net', '');
+        end;
+        if (Prim.ObjectId <> eNetObject) and (Prim.ObjectId <> eRuleObject) then
+        begin
+            if Prim.ObjectId = eViaObject then
+                AddJSONProperty(Item, 'layer', Layer2String(Prim.LowLayer) + ' - ' + Layer2String(Prim.HighLayer))
+            else
+            begin
+                AddJSONProperty(Item, 'layer', Layer2String(Prim.Layer));
+                // the name the board gives it, which is what OnLayer() takes
+                if QueryBoardLayerName(Board, Prim.Layer) <> '' then
+                    AddJSONProperty(Item, 'layer_name', QueryBoardLayerName(Board, Prim.Layer));
+            end;
+            R := Prim.BoundingRectangle;
+            AddJSONNumber(Item, 'left', CoordToMils(R.Left - Board.XOrigin));
+            AddJSONNumber(Item, 'bottom', CoordToMils(R.Bottom - Board.YOrigin));
+            AddJSONNumber(Item, 'right', CoordToMils(R.Right - Board.XOrigin));
+            AddJSONNumber(Item, 'top', CoordToMils(R.Top - Board.YOrigin));
+        end;
+        Result := BuildJSONObject(Item, 1);
+    finally
+        Item.Free;
+    end;
+end;
+
+// query_objects: ExprMM and ExprMil are the expression with its unit values
+// written in mm and in mil; the one in the engine's unit is run. Area keeps
+// the objects touching it.
+function QueryObjects(ExprMM: String; ExprMil: String; Limit: Integer; Area: String): String;
+var
+    Board : IPCB_Board;
+    Found : TInterfaceList;
+    Items, Kinds, Counts, Props : TStringList;
+    Units, Expr, Kind, Err : String;
+    i, k, NoNet : Integer;
+begin
+    Board := GetBoardSafe(0);
+    if Board = nil then
+    begin
+        Result := 'ERROR: No PCB document is focused';
+        Exit;
+    end;
+    Found := TInterfaceList.Create;
+    Items := TStringList.Create;
+    Kinds := TStringList.Create;
+    Counts := TStringList.Create;
+    Props := TStringList.Create;
+    try
+        Units := QueryUnit(Board);
+        if Units = 'mil' then Expr := ExprMil else Expr := ExprMM;
+        Expr := QueryLayerNames(Board, Expr);
+        Err := RunBoardQuery(Board, Expr, Found);
+        if Err <> '' then
+        begin
+            Result := 'ERROR: Altium could not evaluate the expression: ' + Err;
+            Exit;
+        end;
+        QueryKeepInArea(Board, Found, Area);
+        NoNet := 0;
+        for i := 0 to Found.Count - 1 do
+        begin
+            // A copper pour that lost its net: InNet() cannot find it, and a
+            // repour would pour it as dead copper
+            if Found.Items[i].ObjectId = ePolyObject then
+                if (Found.Items[i].Net = nil) and (Found.Items[i].Layer >= eTopLayer) and (Found.Items[i].Layer <= eBottomLayer) then NoNet := NoNet + 1;
+            if i < Limit then Items.Add(QueryObjectJSON(Board, Found.Items[i]));
+            Kind := QueryKindName(Found.Items[i]);
+            k := Kinds.IndexOf(Kind);
+            if k < 0 then
+            begin
+                Kinds.Add(Kind);
+                Counts.Add('1');
+            end
+            else
+                Counts[k] := IntToStr(StrToInt(Counts[k]) + 1);
+        end;
+        AddJSONBoolean(Props, 'success', True);
+        AddJSONProperty(Props, 'expression_run', Expr);
+        AddJSONProperty(Props, 'engine_unit', Units);
+        AddJSONInteger(Props, 'matched', Found.Count);
+        if NoNet > 0 then AddJSONInteger(Props, 'copper_polygons_without_net', NoNet);
+        Item_Counts_JSON(Props, Kinds, Counts);
+        if Items.Count > 0 then Props.Add(BuildJSONArray(Items, 'objects')) else Props.Add('"objects": []');
+        AddJSONProperty(Props, 'board', Board.FileName);
+        Result := BuildJSONObject(Props);
+    finally
+        Found.Free;
+        Items.Free;
+        Kinds.Free;
+        Counts.Free;
+        Props.Free;
+    end;
+end;
+
+// "by_kind": {"track": 12, ...}
+procedure Item_Counts_JSON(Props: TStringList; Kinds: TStringList; Counts: TStringList);
+var
+    i : Integer;
+    S : String;
+begin
+    S := '';
+    for i := 0 to Kinds.Count - 1 do
+    begin
+        if S <> '' then S := S + ', ';
+        S := S + '"' + JSONEscapeString(Kinds[i]) + '": ' + Counts[i];
+    end;
+    Props.Add('"by_kind": {' + S + '}');
+end;
+
+// The rule kind called Name, or -1
+function RuleKindByName(Name: String): Integer;
+begin
+    Name := LowerCase(Name);
+    Result := -1;
+    if Name = 'clearance' then Result := eRule_Clearance
+    else if Name = 'width' then Result := eRule_MaxMinWidth
+    else if Name = 'routing_via' then Result := eRule_RoutingViaStyle
+    else if Name = 'hole_size' then Result := eRule_MaxMinHoleSize
+    else if Name = 'polygon_connect' then Result := eRule_PolygonConnectStyle
+    else if Name = 'plane_connect' then Result := eRule_PowerPlaneConnectStyle
+    else if Name = 'solder_mask_expansion' then Result := eRule_SolderMaskExpansion
+    else if Name = 'paste_mask_expansion' then Result := eRule_PasteMaskExpansion
+    else if Name = 'short_circuit' then Result := eRule_ShortCircuit
+    else if Name = 'hole_to_hole' then Result := eRule_HoleToHoleClearance
+    else if Name = 'silk_to_silk' then Result := eRule_SilkToSilkClearance
+    else if Name = 'silk_to_mask' then Result := eRule_SilkToSolderMaskClearance
+    else if Name = 'component_clearance' then Result := eRule_ComponentClearance;
+end;
+
+// Rule kinds that apply to one object (FindDominantRuleForObject), not to a pair
+function RuleKindIsUnary(Kind: Integer): Boolean;
+begin
+    Result := (Kind = eRule_MaxMinWidth) or (Kind = eRule_MaxMinHoleSize) or (Kind = eRule_RoutingViaStyle) or
+              (Kind = eRule_SolderMaskExpansion) or (Kind = eRule_PasteMaskExpansion) or
+              (Kind = eRule_PowerPlaneConnectStyle);
+end;
+
+// Rule kinds the DRC tests, so that Rule.ActualCheck says whether objects pass
+function RuleKindIsChecked(Kind: Integer): Boolean;
+begin
+    Result := (Kind = eRule_Clearance) or (Kind = eRule_MaxMinWidth) or (Kind = eRule_MaxMinHoleSize) or
+              (Kind = eRule_RoutingViaStyle) or (Kind = eRule_ShortCircuit) or
+              (Kind = eRule_HoleToHoleClearance) or (Kind = eRule_SilkToSilkClearance) or
+              (Kind = eRule_SilkToSolderMaskClearance) or (Kind = eRule_ComponentClearance);
+end;
+
+// which_rule: the rule of RuleName that applies to the one object ExprA
+// matches, or between it and the one ExprB matches with the distance between
+// them, and whether they pass it. ExprB is empty for a one-object kind.
+// AreaA and AreaB keep the objects touching them.
+function WhichRule(ExprAMM, ExprAMil, ExprBMM, ExprBMil, RuleName, AreaA, AreaB: String): String;
+var
+    Board     : IPCB_Board;
+    A, B      : TInterfaceList;
+    Rule      : IPCB_Rule;
+    Violation : IPCB_Violation;
+    Kind      : Integer;
+    Unary     : Boolean;
+    Units, Err : String;
+    Props     : TStringList;
+begin
+    Board := GetBoardSafe(0);
+    if Board = nil then
+    begin
+        Result := 'ERROR: No PCB document is focused';
+        Exit;
+    end;
+    Kind := RuleKindByName(RuleName);
+    if Kind < 0 then
+    begin
+        Result := 'ERROR: Unknown rule kind ' + RuleName;
+        Exit;
+    end;
+    Unary := RuleKindIsUnary(Kind);
+    if Unary and (ExprBMM <> '') then
+    begin
+        Result := 'ERROR: ' + RuleName + ' rules apply to one object: leave object_b empty';
+        Exit;
+    end;
+    if (not Unary) and (ExprBMM = '') then
+    begin
+        Result := 'ERROR: ' + RuleName + ' rules apply between two objects: give object_b';
+        Exit;
+    end;
+    A := TInterfaceList.Create;
+    B := TInterfaceList.Create;
+    Props := TStringList.Create;
+    try
+        Units := QueryUnit(Board);
+        if Units = 'mil' then Err := RunBoardQuery(Board, QueryLayerNames(Board, ExprAMil), A)
+        else Err := RunBoardQuery(Board, QueryLayerNames(Board, ExprAMM), A);
+        if (Err = '') and (not Unary) then
+        begin
+            if Units = 'mil' then Err := RunBoardQuery(Board, QueryLayerNames(Board, ExprBMil), B)
+            else Err := RunBoardQuery(Board, QueryLayerNames(Board, ExprBMM), B);
+        end;
+        if Err <> '' then
+        begin
+            Result := 'ERROR: Altium could not evaluate the expression: ' + Err;
+            Exit;
+        end;
+        QueryKeepInArea(Board, A, AreaA);
+        QueryKeepInArea(Board, B, AreaB);
+        if Unary and (A.Count <> 1) then
+        begin
+            Result := 'ERROR: The expression must match exactly one object; object_a matched ' + IntToStr(A.Count);
+            Exit;
+        end;
+        if (not Unary) and ((A.Count <> 1) or (B.Count <> 1)) then
+        begin
+            Result := 'ERROR: Each expression must match exactly one object; object_a matched ' +
+                      IntToStr(A.Count) + ' and object_b ' + IntToStr(B.Count);
+            Exit;
+        end;
+        AddJSONBoolean(Props, 'success', True);
+        Props.Add('"object_a": ' + QueryObjectJSON(Board, A.Items[0]));
+        if Unary then
+            Rule := Board.FindDominantRuleForObject(A.Items[0], Kind)
+        else
+        begin
+            Props.Add('"object_b": ' + QueryObjectJSON(Board, B.Items[0]));
+            AddJSONNumber(Props, 'distance_mils', CoordToMils(Board.PrimPrimDistance(A.Items[0], B.Items[0])));
+            Rule := Board.FindDominantRuleForObjectPair(A.Items[0], B.Items[0], Kind);
+        end;
+        if Rule = nil then
+            AddJSONProperty(Props, 'rule', '')
+        else
+        begin
+            AddJSONProperty(Props, 'rule', Rule.Name);
+            AddJSONProperty(Props, 'descriptor', Rule.Descriptor);
+            AddJSONInteger(Props, 'priority', Rule.Priority);
+            AddJSONBoolean(Props, 'enabled', Rule.Enabled);
+            AddJSONProperty(Props, 'scope1', Rule.Scope1Expression);
+            if not Unary then AddJSONProperty(Props, 'scope2', Rule.Scope2Expression);
+            if Kind = eRule_Clearance then
+                AddJSONNumber(Props, 'gap_mils', CoordToMils(Rule.Gap));
+            // ActualCheck is the DRC's own test of one object or pair, net
+            // scope and clearance matrix included: nil when they comply. A
+            // pair is tested both ways round, as check_silkscreen does: a
+            // rule whose two scopes differ may only see it one way round.
+            if RuleKindIsChecked(Kind) then
+            begin
+                if Unary then
+                    Violation := Rule.ActualCheck(A.Items[0], nil)
+                else
+                begin
+                    Violation := Rule.ActualCheck(A.Items[0], B.Items[0]);
+                    if Violation = nil then
+                        Violation := Rule.ActualCheck(B.Items[0], A.Items[0]);
+                end;
+                AddJSONBoolean(Props, 'passes', Violation = nil);
+            end;
+        end;
+        AddJSONProperty(Props, 'board', Board.FileName);
+        Result := BuildJSONObject(Props);
+    finally
+        A.Free;
+        B.Free;
+        Props.Free;
+    end;
+end;
+
 // Add the vias of place_vias to the focused board. Each record is
 // 'x|y|diameter|hole|net|start layer|end layer', x and y in internal units
 // relative to the board origin, sizes in internal units, an empty net for a
@@ -5848,4 +6680,1672 @@ begin
         Item.Free;
         Props.Free;
     end;
+end;
+
+// ---------------------------------------------------------------- geometry
+//
+// objects_in_area, clearance and drag_copper. Objects travel as '|' strings
+// of integers (internal units; angles in thousandths of a degree), so no
+// number depends on the Windows decimal separator. A reference names one
+// object again: track|layer|x1|y1|x2|y2, arc|layer|cx|cy|r, via|x|y,
+// pad|designator|name (or pad|x|y for a free pad), fill|layer|x1|y1|x2|y2,
+// region|layer|left|bottom|right|top, component|designator.
+
+// The polygon a poured region or track belongs to, or nil
+function GeoParentPolygon(Prim: IPCB_Primitive): IPCB_Polygon;
+begin
+    Result := nil;
+    if Prim.InPolygon then Result := Prim.Polygon;
+end;
+
+// A pour's copper carries no net of its own, and Altium can leave it on the
+// internal Connect Layer: its polygon's net and layer are the real ones
+function GeoNet(Prim: IPCB_Primitive): String;
+var
+    Poly : IPCB_Polygon;
+begin
+    Result := '';
+    if Prim.Net <> nil then Result := Prim.Net.Name
+    else
+    begin
+        Poly := GeoParentPolygon(Prim);
+        if (Poly <> nil) and (Poly.Net <> nil) then Result := Poly.Net.Name;
+    end;
+end;
+
+function GeoLayer(Prim: IPCB_Primitive): Integer;
+var
+    Poly : IPCB_Polygon;
+begin
+    Result := Prim.Layer;
+    Poly := GeoParentPolygon(Prim);
+    if Poly <> nil then Result := Poly.Layer;
+end;
+
+function GeoPolygonName(Prim: IPCB_Primitive): String;
+var
+    Poly : IPCB_Polygon;
+begin
+    Result := '';
+    Poly := GeoParentPolygon(Prim);
+    if Poly <> nil then Result := Poly.Name;
+end;
+
+// Does the segment A-B cross the box X1,Y1-X2,Y2 (Liang-Barsky clipping)?
+function GeoSegmentHitsBox(AX, AY, BX, BY, X1, Y1, X2, Y2: Double): Boolean;
+var
+    T0, T1, DX, DY, P, Q, R : Double;
+    I : Integer;
+begin
+    Result := False;
+    T0 := 0;
+    T1 := 1;
+    DX := BX - AX;
+    DY := BY - AY;
+    for I := 0 to 3 do
+    begin
+        case I of
+            0: begin P := -DX; Q := AX - X1; end;
+            1: begin P := DX;  Q := X2 - AX; end;
+            2: begin P := -DY; Q := AY - Y1; end;
+            3: begin P := DY;  Q := Y2 - AY; end;
+        end;
+        if P = 0 then
+        begin
+            if Q < 0 then Exit;
+        end
+        else
+        begin
+            R := Q / P;
+            if P < 0 then
+            begin
+                if R > T1 then Exit;
+                if R > T0 then T0 := R;
+            end
+            else
+            begin
+                if R < T0 then Exit;
+                if R < T1 then T1 := R;
+            end;
+        end;
+    end;
+    Result := True;
+end;
+
+// One contour against the box: 0 outside it, 1 the box is inside the
+// contour, 2 an edge crosses the box
+function GeoContourVsBox(C: IDispatch; X1, Y1, X2, Y2: Integer): Integer;
+var
+    I, J, N : Integer;
+    CX, CY, AX, AY, BX, BY : Double;
+    Inside : Boolean;
+begin
+    N := C.Count;
+    CX := (X1 + X2) / 2;
+    CY := (Y1 + Y2) / 2;
+    Inside := False;
+    J := N - 1;
+    for I := 0 to N - 1 do
+    begin
+        AX := C.x(J); AY := C.y(J);
+        BX := C.x(I); BY := C.y(I);
+        if GeoSegmentHitsBox(AX, AY, BX, BY, X1, Y1, X2, Y2) then
+        begin
+            Result := 2;
+            Exit;
+        end;
+        // Nested: DelphiScript may not short-circuit 'and', and the division
+        // is only safe once the edge is known not to be horizontal
+        if (BY > CY) <> (AY > CY) then
+            // 1.0 *: in integers the product of two coordinate spans overflows
+            if CX < 1.0 * (AX - BX) * (CY - BY) / (AY - BY) + BX then Inside := not Inside;
+        J := I;
+    end;
+    if Inside then Result := 1 else Result := 0;
+end;
+
+// Does a region's copper (its outline less its holes) touch the box? A
+// whole-board pour's bounds touch every box; its shape does not.
+function GeoRegionTouchesBox(Region: IPCB_Region; X1, Y1, X2, Y2: Integer): Boolean;
+var
+    GP : IDispatch;
+    K  : Integer;
+begin
+    Result := False;
+    GP := Region.GeometricPolygon;
+    for K := 0 to GP.Count - 1 do
+        if not GP.IsHole(K) then
+            if GeoContourVsBox(GP.Contour(K), X1, Y1, X2, Y2) > 0 then Result := True;
+    if not Result then Exit;
+    // the box wholly inside a hole touches no copper
+    for K := 0 to GP.Count - 1 do
+        if GP.IsHole(K) then
+            if GeoContourVsBox(GP.Contour(K), X1, Y1, X2, Y2) = 1 then
+            begin
+                Result := False;
+                Exit;
+            end;
+end;
+
+// Does the object's shape touch the box? Regions and tracks are tested by
+// shape, the rest by bounds (the spatial iterator's own test).
+function GeoTouchesBox(Prim: IPCB_Primitive; X1, Y1, X2, Y2: Integer): Boolean;
+var
+    Track : IPCB_Track;
+    H     : Integer;
+begin
+    Result := True;
+    if Prim.ObjectId = eRegionObject then
+        Result := GeoRegionTouchesBox(Prim, X1, Y1, X2, Y2)
+    else if Prim.ObjectId = eTrackObject then
+    begin
+        Track := Prim;
+        H := Track.Width div 2;
+        Result := GeoSegmentHitsBox(Track.x1, Track.y1, Track.x2, Track.y2, X1 - H, Y1 - H, X2 + H, Y2 + H);
+    end;
+end;
+
+function GeoOwner(Prim: IPCB_Primitive): String;
+begin
+    Result := '';
+    if Prim.InComponent then
+        if Prim.Component <> nil then Result := Prim.Component.Name.Text;
+end;
+
+function GeoFlag(B: Boolean): String;
+begin
+    if B then Result := '1' else Result := '0';
+end;
+
+// A component's comment or designator switched off is still an object on
+// the board, just not shown
+function GeoHidden(Prim: IPCB_Primitive): Boolean;
+begin
+    Result := False;
+    if (Prim.ObjectId = eTextObject) and Prim.InComponent and (Prim.Component <> nil) then
+    begin
+        if Prim.IsComment and not Prim.Component.CommentOn then Result := True;
+        if Prim.IsDesignator and not Prim.Component.NameOn then Result := True;
+    end;
+end;
+
+// One object as kind|layer|net|owner|fields...
+function GeoRecord(Prim: IPCB_Primitive): String;
+var
+    Track : IPCB_Track;
+    Arc   : IPCB_Arc;
+    Via   : IPCB_Via;
+    Pad   : IPCB_Pad;
+    Fill  : IPCB_Fill;
+    Txt   : IPCB_Text;
+    Comp  : IPCB_Component;
+    R     : TCoordRect;
+    Head  : String;
+begin
+    Result := '';
+    Head := Layer2String(GeoLayer(Prim)) + '|' + GeoNet(Prim) + '|' + GeoOwner(Prim) + '|';
+    R := Prim.BoundingRectangle;
+    case Prim.ObjectId of
+        eTrackObject:
+        begin
+            Track := Prim;
+            Result := 'track|' + Head + IntToStr(Track.x1) + '|' + IntToStr(Track.y1) + '|' + IntToStr(Track.x2) +
+                      '|' + IntToStr(Track.y2) + '|' + IntToStr(Track.Width) + '|' + GeoFlag(Prim.InPolygon);
+        end;
+        eArcObject:
+        begin
+            Arc := Prim;
+            Result := 'arc|' + Head + IntToStr(Arc.XCenter) + '|' + IntToStr(Arc.YCenter) + '|' + IntToStr(Arc.Radius) +
+                      '|' + IntToStr(Round(Arc.StartAngle * 1000)) + '|' + IntToStr(Round(Arc.EndAngle * 1000)) +
+                      '|' + IntToStr(Arc.LineWidth) + '|' + GeoFlag(Prim.InPolygon);
+        end;
+        eViaObject:
+        begin
+            Via := Prim;
+            Result := 'via|' + Layer2String(Via.LowLayer) + ':' + Layer2String(Via.HighLayer) + '|' + GeoNet(Prim) +
+                      '||' + IntToStr(Via.x) + '|' + IntToStr(Via.y) + '|' + IntToStr(Via.Size) + '|' + IntToStr(Via.HoleSize);
+        end;
+        ePadObject:
+        begin
+            Pad := Prim;
+            Result := 'pad|' + Head + IntToStr(Pad.x) + '|' + IntToStr(Pad.y) + '|' + IntToStr(Pad.TopXSize) + '|' +
+                      IntToStr(Pad.TopYSize) + '|' + IntToStr(Pad.TopShape) + '|' + IntToStr(Pad.HoleSize) + '|' +
+                      IntToStr(Round(Pad.Rotation * 1000)) + '|' + Pad.Name;
+        end;
+        eFillObject:
+        begin
+            Fill := Prim;
+            Result := 'fill|' + Head + IntToStr(Fill.X1Location) + '|' + IntToStr(Fill.Y1Location) + '|' +
+                      IntToStr(Fill.X2Location) + '|' + IntToStr(Fill.Y2Location) + '|' + IntToStr(Round(Fill.Rotation * 1000));
+        end;
+        eRegionObject:
+            Result := 'region|' + Head + IntToStr(R.Left) + '|' + IntToStr(R.Bottom) + '|' + IntToStr(R.Right) + '|' +
+                      IntToStr(R.Top) + '|' + GeoFlag(Prim.InPolygon) + '|' + GeoPolygonName(Prim);
+        ePolyObject:
+            Result := 'polygon|' + Head + IntToStr(R.Left) + '|' + IntToStr(R.Bottom) + '|' + IntToStr(R.Right) + '|' +
+                      IntToStr(R.Top);
+        eTextObject:
+        begin
+            Txt := Prim;
+            Result := 'text|' + Head + IntToStr(Txt.XLocation) + '|' + IntToStr(Txt.YLocation) + '|' + IntToStr(Txt.Size) +
+                      '|' + IntToStr(Round(Txt.Rotation * 1000)) + '|' + GeoFlag(GeoHidden(Prim)) + '|' + Txt.Text;
+        end;
+        eComponentObject:
+        begin
+            Comp := Prim;
+            Result := 'component|' + Layer2String(Comp.Layer) + '||' + Comp.Name.Text + '|' + IntToStr(Comp.x) + '|' +
+                      IntToStr(Comp.y) + '|' + IntToStr(Round(Comp.Rotation * 1000)) + '|' + IntToStr(R.Left) + '|' +
+                      IntToStr(R.Bottom) + '|' + IntToStr(R.Right) + '|' + IntToStr(R.Top) + '|' + Comp.Pattern;
+        end;
+    end;
+end;
+
+function GeoKindSet(Kinds: String): TObjectSet;
+begin
+    Result := MkSet();
+    if (Kinds = '') or (Pos('|track|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eTrackObject));
+    if (Kinds = '') or (Pos('|arc|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eArcObject));
+    if (Kinds = '') or (Pos('|via|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eViaObject));
+    if (Kinds = '') or (Pos('|pad|', Kinds) > 0) then Result := SetUnion(Result, MkSet(ePadObject));
+    if (Kinds = '') or (Pos('|fill|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eFillObject));
+    if (Kinds = '') or (Pos('|region|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eRegionObject));
+    if (Kinds = '') or (Pos('|polygon|', Kinds) > 0) then Result := SetUnion(Result, MkSet(ePolyObject));
+    if (Kinds = '') or (Pos('|text|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eTextObject));
+    if (Kinds = '') or (Pos('|component|', Kinds) > 0) then Result := SetUnion(Result, MkSet(eComponentObject));
+end;
+
+// Does a polygon's outline (its vertices; an arc edge counts as its chord)
+// touch the box: an edge crossing it, or the box inside?
+function GeoOutlineTouchesBox(Poly: IPCB_Polygon; X1, Y1, X2, Y2: Integer): Boolean;
+var
+    I, J, N : Integer;
+    CX, CY, AX, AY, BX, BY : Double;
+    Inside : Boolean;
+begin
+    Result := False;
+    N := Poly.PointCount;
+    CX := (X1 + X2) / 2;
+    CY := (Y1 + Y2) / 2;
+    Inside := False;
+    J := N - 1;
+    for I := 0 to N - 1 do
+    begin
+        AX := Poly.Segments[J].vx; AY := Poly.Segments[J].vy;
+        BX := Poly.Segments[I].vx; BY := Poly.Segments[I].vy;
+        if GeoSegmentHitsBox(AX, AY, BX, BY, X1, Y1, X2, Y2) then
+        begin
+            Result := True;
+            Exit;
+        end;
+        if (BY > CY) <> (AY > CY) then
+            // 1.0 *: in integers the product of two coordinate spans overflows
+            if CX < 1.0 * (AX - BX) * (CY - BY) / (AY - BY) + BX then Inside := not Inside;
+        J := I;
+    end;
+    Result := Inside;
+end;
+
+// Does a polygon reach the box by its shape? Where it poured regions, one of
+// them must reach it (a board-sized pour's bounds touch every box); with no
+// regions (shelved, not poured or hatched) its outline must.
+function GeoPolygonTouchesBox(Poly: IPCB_Polygon; X1, Y1, X2, Y2: Integer): Boolean;
+var
+    GroupIt : IPCB_GroupIterator;
+    Region  : IPCB_Region;
+    HasRegions : Boolean;
+begin
+    Result := False;
+    HasRegions := False;
+    GroupIt := Poly.GroupIterator_Create;
+    GroupIt.AddFilter_ObjectSet(MkSet(eRegionObject));
+    Region := GroupIt.FirstPCBObject;
+    while (Region <> nil) and not Result do
+    begin
+        HasRegions := True;
+        if GeoRegionTouchesBox(Region, X1, Y1, X2, Y2) then Result := True;
+        Region := GroupIt.NextPCBObject;
+    end;
+    Poly.GroupIterator_Destroy(GroupIt);
+    if not HasRegions then Result := GeoOutlineTouchesBox(Poly, X1, Y1, X2, Y2);
+end;
+
+// Adds Prim's record Rec to Items unless Prim is listed already (by its
+// handle: the spatial iterator can return an object twice, while two
+// identical objects are two). Complete goes False once Items holds Limit
+// records, and the search stops there.
+procedure GeoCollect(Prim: IPCB_Primitive; Rec: String; Items, Seen: TStringList; Limit: Integer;
+                     var Total: Integer; var Complete: Boolean);
+var
+    Key : String;
+begin
+    if Rec = '' then Exit;
+    Key := IntToStr(Prim.I_ObjectAddress);
+    if Seen.IndexOf(Key) >= 0 then Exit;
+    Seen.Add(Key);
+    Total := Total + 1;
+    Items.Add('"' + JSONEscapeString(Rec) + '"');
+    if Items.Count >= Limit then Complete := False;
+end;
+
+// Components whose bounds touch the box and polygons whose shape does, of
+// the kinds in Kinds: the spatial iterator never returns these two kinds
+procedure GeoAddGroups(Board: IPCB_Board; X1, Y1, X2, Y2: Integer; Kinds: String; Limit: Integer;
+                       Items, Seen: TStringList; var Total: Integer; var Complete: Boolean);
+var
+    It   : IPCB_BoardIterator;
+    Prim : IPCB_Primitive;
+    R    : TCoordRect;
+    Wanted : TObjectSet;
+begin
+    Wanted := MkSet();
+    if (Kinds = '') or (Pos('|component|', Kinds) > 0) then Wanted := SetUnion(Wanted, MkSet(eComponentObject));
+    if (Kinds = '') or (Pos('|polygon|', Kinds) > 0) then Wanted := SetUnion(Wanted, MkSet(ePolyObject));
+    if Wanted = MkSet() then Exit;
+    It := Board.BoardIterator_Create;
+    It.AddFilter_ObjectSet(Wanted);
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Method(eProcessAll);
+    Prim := It.FirstPCBObject;
+    while (Prim <> nil) and Complete do
+    begin
+        R := Prim.BoundingRectangle;
+        if (R.Left <= X2) and (R.Right >= X1) and (R.Bottom <= Y2) and (R.Top >= Y1) then
+            if (Prim.ObjectId <> ePolyObject) or GeoPolygonTouchesBox(Prim, X1, Y1, X2, Y2) then
+                GeoCollect(Prim, GeoRecord(Prim), Items, Seen, Limit, Total, Complete);
+        Prim := It.NextPCBObject;
+    end;
+    Board.BoardIterator_Destroy(It);
+end;
+
+// A region's outline for drawing: its contours joined by '~', each 's:' (solid)
+// or 'h:' (hole) followed by x,y points joined by ';'
+function GeoContours(Region: IPCB_Region): String;
+var
+    GP   : IDispatch;
+    K, I : Integer;
+    Part : String;
+begin
+    Result := '';
+    GP := Region.GeometricPolygon;
+    for K := 0 to GP.Count - 1 do
+    begin
+        if GP.IsHole(K) then Part := 'h:' else Part := 's:';
+        for I := 0 to GP.Contour(K).Count - 1 do
+        begin
+            if I > 0 then Part := Part + ';';
+            Part := Part + IntToStr(GP.Contour(K).x(I)) + ',' + IntToStr(GP.Contour(K).y(I));
+        end;
+        if K > 0 then Result := Result + '~';
+        Result := Result + Part;
+    end;
+end;
+
+// The board outline: vx,vy,kind(0 line, 1 arc),cx,cy,radius,angle1,angle2
+// per segment (angles in thousandths of a degree), joined by ';'
+function GeoOutline(Board: IPCB_Board): String;
+var
+    I   : Integer;
+    Seg : TPolySegment;
+    Props : TStringList;
+    Text : String;
+begin
+    Text := '';
+    for I := 0 to Board.BoardOutline.PointCount - 1 do
+    begin
+        Seg := Board.BoardOutline.Segments[I];
+        if I > 0 then Text := Text + ';';
+        Text := Text + IntToStr(Seg.vx) + ',' + IntToStr(Seg.vy) + ',' + IntToStr(Seg.Kind) + ',' +
+                IntToStr(Seg.cx) + ',' + IntToStr(Seg.cy) + ',' + IntToStr(Seg.Radius) + ',' +
+                IntToStr(Round(Seg.Angle1 * 1000)) + ',' + IntToStr(Round(Seg.Angle2 * 1000));
+    end;
+    Props := TStringList.Create;
+    try
+        AddJSONProperty(Props, 'board_path', Board.FileName);
+        AddJSONInteger(Props, 'origin_x', Board.XOrigin);
+        AddJSONInteger(Props, 'origin_y', Board.YOrigin);
+        AddJSONProperty(Props, 'outline', Text);
+        Result := BuildJSONObject(Props);
+    finally
+        Props.Free;
+    end;
+end;
+
+// Objects touching the box X1,Y1-X2,Y2 (internal units) of the kinds in
+// Kinds ('|track|via|', or '' for all), at most Limit: the search stops
+// there and complete is false. Switched-off designators and comments only
+// with IncludeHidden. copper_layers names the board's copper layers top to
+// bottom, so the server knows which layers a blind via spans.
+function ObjectsInArea(Board: IPCB_Board; X1, Y1, X2, Y2: Integer; Kinds: String; Limit: Integer;
+                       Shapes, IncludeHidden: Boolean): String;
+var
+    It    : IPCB_SpatialIterator;
+    Prim  : IPCB_Primitive;
+    LayerIt : IPCB_LayerObjectIterator;
+    Items, Props, Stack, Seen : TStringList;
+    Rec   : String;
+    Total : Integer;
+    Complete : Boolean;
+begin
+    Items := TStringList.Create;
+    Props := TStringList.Create;
+    Stack := TStringList.Create;
+    Seen := TStringList.Create;
+    Seen.Sorted := True;
+    try
+        LayerIt := Board.ElectricalLayerIterator;
+        while LayerIt.Next do
+            Stack.Add('"' + JSONEscapeString(Layer2String(LayerIt.LayerObject.LayerID)) + '"');
+        Total := 0;
+        Complete := Limit > 0;
+        It := Board.SpatialIterator_Create;
+        It.AddFilter_ObjectSet(GeoKindSet(Kinds));
+        It.AddFilter_LayerSet(AllLayers);
+        It.AddFilter_Area(X1, Y1, X2, Y2);
+        Prim := It.FirstPCBObject;
+        while (Prim <> nil) and Complete do
+        begin
+            Rec := '';
+            if GeoTouchesBox(Prim, X1, Y1, X2, Y2) and (IncludeHidden or not GeoHidden(Prim)) then
+                Rec := GeoRecord(Prim);
+            // For drawing: the outline of a region, not just its bounds
+            if Shapes and (Rec <> '') and (Prim.ObjectId = eRegionObject) then
+                Rec := Rec + '|' + GeoContours(Prim);
+            GeoCollect(Prim, Rec, Items, Seen, Limit, Total, Complete);
+            Prim := It.NextPCBObject;
+        end;
+        Board.SpatialIterator_Destroy(It);
+        if Complete then GeoAddGroups(Board, X1, Y1, X2, Y2, Kinds, Limit, Items, Seen, Total, Complete);
+        AddJSONProperty(Props, 'board_path', Board.FileName);
+        AddJSONInteger(Props, 'origin_x', Board.XOrigin);
+        AddJSONInteger(Props, 'origin_y', Board.YOrigin);
+        AddJSONInteger(Props, 'total', Total);
+        AddJSONBoolean(Props, 'complete', Complete);
+        Props.Add(BuildJSONArray(Stack, 'copper_layers'));
+        Props.Add(BuildJSONArray(Items, 'objects'));
+        Result := BuildJSONObject(Props);
+    finally
+        Items.Free;
+        Props.Free;
+        Stack.Free;
+        Seen.Free;
+    end;
+end;
+
+// The pad Name of the component Designator, or nil
+function GeoComponentPad(Board: IPCB_Board; Designator, Name: String): IPCB_Pad;
+var
+    Comp : IPCB_Component;
+    GI   : IPCB_GroupIterator;
+    Pad  : IPCB_Pad;
+begin
+    Result := nil;
+    Comp := Board.GetPcbComponentByRefDes(Designator);
+    if Comp = nil then Exit;
+    GI := Comp.GroupIterator_Create;
+    GI.AddFilter_ObjectSet(MkSet(ePadObject));
+    Pad := GI.FirstPCBObject;
+    while (Pad <> nil) and (Result = nil) do
+    begin
+        if SameText(Pad.Name, Name) then Result := Pad;
+        Pad := GI.NextPCBObject;
+    end;
+    Comp.GroupIterator_Destroy(GI);
+end;
+
+// Everything in S from field Index on, '|' included
+function GeoFieldsFrom(S: String; Index: Integer): String;
+var
+    I, N : Integer;
+begin
+    Result := '';
+    N := 0;
+    for I := 1 to Length(S) do
+        if S[I] = '|' then
+        begin
+            N := N + 1;
+            if N = Index then
+            begin
+                Result := Copy(S, I + 1, Length(S) - I);
+                Exit;
+            end;
+        end;
+end;
+
+// The object a reference names (see the top of this section), or nil
+function GeoFind(Board: IPCB_Board; Ref: String): IPCB_Primitive;
+var
+    Kind, LayerName : String;
+    It   : IPCB_SpatialIterator;
+    Prim : IPCB_Primitive;
+    Track : IPCB_Track;
+    Arc  : IPCB_Arc;
+    Via  : IPCB_Via;
+    Pad  : IPCB_Pad;
+    Fill : IPCB_Fill;
+    R    : TCoordRect;
+    A, B, C, D, M : Integer;
+    ObjSet : TObjectSet;
+    TextWanted : String;
+begin
+    Result := nil;
+    Kind := GetFieldFromPipeString(Ref, 0);
+    if Kind = 'component' then
+    begin
+        Result := Board.GetPcbComponentByRefDes(GetFieldFromPipeString(Ref, 1));
+        Exit;
+    end;
+    if (Kind = 'pad') and (StrToIntDef(GetFieldFromPipeString(Ref, 1), -1) = -1) then
+    begin
+        Result := GeoComponentPad(Board, GetFieldFromPipeString(Ref, 1), GetFieldFromPipeString(Ref, 2));
+        Exit;
+    end;
+    if (Kind = 'via') or (Kind = 'pad') then
+    begin
+        A := StrToInt(GetFieldFromPipeString(Ref, 1));
+        B := StrToInt(GetFieldFromPipeString(Ref, 2));
+        C := A;
+        D := B;
+        LayerName := '';
+    end
+    else
+    begin
+        LayerName := GetFieldFromPipeString(Ref, 1);
+        A := StrToInt(GetFieldFromPipeString(Ref, 2));
+        B := StrToInt(GetFieldFromPipeString(Ref, 3));
+        C := StrToIntDef(GetFieldFromPipeString(Ref, 4), A);
+        D := StrToIntDef(GetFieldFromPipeString(Ref, 5), B);
+    end;
+    // A text ref ends in the text itself (which may hold '|'): two texts at
+    // one point are told apart by it
+    TextWanted := '';
+    if Kind = 'text' then
+    begin
+        C := A;
+        D := B;
+        TextWanted := GeoFieldsFrom(Ref, 4);
+    end;
+    if Kind = 'track' then ObjSet := MkSet(eTrackObject)
+    else if Kind = 'arc' then ObjSet := MkSet(eArcObject)
+    else if Kind = 'via' then ObjSet := MkSet(eViaObject)
+    else if Kind = 'pad' then ObjSet := MkSet(ePadObject)
+    else if Kind = 'fill' then ObjSet := MkSet(eFillObject)
+    else if Kind = 'region' then ObjSet := MkSet(eRegionObject)
+    else if Kind = 'text' then ObjSet := MkSet(eTextObject)
+    else Exit;
+    M := 10;
+    It := Board.SpatialIterator_Create;
+    It.AddFilter_ObjectSet(ObjSet);
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Area(Min(A, C) - M, Min(B, D) - M, Max(A, C) + M, Max(B, D) + M);
+    Prim := It.FirstPCBObject;
+    while (Prim <> nil) and (Result = nil) do
+    begin
+        if (LayerName = '') or SameText(Layer2String(GeoLayer(Prim)), LayerName) then
+        begin
+            if Kind = 'track' then
+            begin
+                Track := Prim;
+                if ((Track.x1 = A) and (Track.y1 = B) and (Track.x2 = C) and (Track.y2 = D)) or
+                   ((Track.x1 = C) and (Track.y1 = D) and (Track.x2 = A) and (Track.y2 = B)) then Result := Prim;
+            end
+            else if Kind = 'arc' then
+            begin
+                Arc := Prim;
+                if (Arc.XCenter = A) and (Arc.YCenter = B) and (Arc.Radius = C) then Result := Prim;
+            end
+            else if Kind = 'via' then
+            begin
+                Via := Prim;
+                if (Via.x = A) and (Via.y = B) then Result := Prim;
+            end
+            else if Kind = 'pad' then
+            begin
+                Pad := Prim;
+                if (Pad.x = A) and (Pad.y = B) then Result := Prim;
+            end
+            else if Kind = 'fill' then
+            begin
+                Fill := Prim;
+                if (Fill.X1Location = A) and (Fill.Y1Location = B) and (Fill.X2Location = C) and
+                   (Fill.Y2Location = D) then Result := Prim;
+            end
+            else if Kind = 'region' then
+            begin
+                R := Prim.BoundingRectangle;
+                if (R.Left = A) and (R.Bottom = B) and (R.Right = C) and (R.Top = D) then Result := Prim;
+            end
+            else if Kind = 'text' then
+            begin
+                if (Prim.XLocation = A) and (Prim.YLocation = B) and (Prim.Text = TextWanted) then Result := Prim;
+            end;
+        end;
+        Prim := It.NextPCBObject;
+    end;
+    Board.SpatialIterator_Destroy(It);
+end;
+
+// Distance between two referenced objects, and the clearance rule between them
+function GeoClearance(Board: IPCB_Board; RefA, RefB: String): String;
+var
+    A, B  : IPCB_Primitive;
+    Rule  : IPCB_Rule;
+    Props : TStringList;
+begin
+    A := GeoFind(Board, RefA);
+    B := GeoFind(Board, RefB);
+    if A = nil then begin Result := 'ERROR: object not found: ' + RefA; Exit; end;
+    if B = nil then begin Result := 'ERROR: object not found: ' + RefB; Exit; end;
+    Props := TStringList.Create;
+    try
+        AddJSONProperty(Props, 'a', GeoRecord(A));
+        AddJSONProperty(Props, 'b', GeoRecord(B));
+        AddJSONInteger(Props, 'distance', Board.PrimPrimDistance(A, B));
+        Rule := Board.FindDominantRuleForObjectPair(A, B, eRule_Clearance);
+        if Rule <> nil then
+        begin
+            AddJSONProperty(Props, 'rule', Rule.Name);
+            AddJSONInteger(Props, 'rule_gap', Rule.Gap);
+            AddJSONBoolean(Props, 'rule_violated', Rule.ActualCheck(A, B) <> nil);
+        end;
+        Result := BuildJSONObject(Props);
+    finally
+        Props.Free;
+    end;
+end;
+
+// The copper layers Via spans, as '|id|id|' for GeoAttached
+function GeoViaLayers(Board: IPCB_Board; Via: IPCB_Primitive): String;
+var
+    LayerIt : IPCB_LayerObjectIterator;
+begin
+    Result := '|';
+    LayerIt := Board.ElectricalLayerIterator;
+    while LayerIt.Next do
+        if Via.IntersectLayer(LayerIt.LayerObject.LayerID) then
+            Result := Result + IntToStr(LayerIt.LayerObject.LayerID) + '|';
+end;
+
+// True when Prim is on one of Layers ('|id|id|', or '' for every layer): a
+// via when it spans one of them, a Multi Layer pad always
+function GeoOnLayers(Board: IPCB_Board; Prim: IPCB_Primitive; Layers: String): Boolean;
+var
+    LayerIt : IPCB_LayerObjectIterator;
+begin
+    Result := (Layers = '') or (Prim.Layer = eMultiLayer);
+    if Result then Exit;
+    if Prim.ObjectId = eViaObject then
+    begin
+        LayerIt := Board.ElectricalLayerIterator;
+        while LayerIt.Next do
+            if (Pos('|' + IntToStr(LayerIt.LayerObject.LayerID) + '|', Layers) > 0) and
+               Prim.IntersectLayer(LayerIt.LayerObject.LayerID) then Result := True;
+    end
+    else
+        Result := Pos('|' + IntToStr(Prim.Layer) + '|', Layers) > 0;
+end;
+
+function GeoListHas(List: TInterfaceList; Prim: IPCB_Primitive): Boolean;
+var
+    I : Integer;
+    Other : IPCB_Primitive;
+begin
+    Result := False;
+    for I := 0 to List.Count - 1 do
+    begin
+        Other := List[I];
+        if Other.I_ObjectAddress = Prim.I_ObjectAddress then Result := True;
+    end;
+end;
+
+// Distance from PX,PY to the segment X1,Y1-X2,Y2
+function GeoSegmentDistance(X1, Y1, X2, Y2, PX, PY: Integer): Double;
+var
+    DX, DY, L2, T : Double;
+begin
+    // + 0.0: DelphiScript keeps integer arithmetic otherwise (the declared
+    // types are not enforced), and the squares of board coordinates
+    // overflow 32 bits: every track longer than about 4.6 mil came out as
+    // a point
+    DX := X2 - X1 + 0.0;
+    DY := Y2 - Y1 + 0.0;
+    L2 := DX * DX + DY * DY;
+    T := 0;
+    if L2 > 0 then T := ((PX - X1) * DX + (PY - Y1) * DY) / L2;
+    if T < 0 then T := 0;
+    if T > 1 then T := 1;
+    Result := Sqrt(Sqr(X1 + T * DX - PX) + Sqr(Y1 + T * DY - PY));
+end;
+
+// True when PX,PY lies on the copper of the track X1,Y1-X2,Y2 of Width but
+// at neither of its ends: a T-junction
+function GeoPartway(X1, Y1, X2, Y2, Width, PX, PY, Tol: Integer): Boolean;
+begin
+    Result := (GeoSegmentDistance(X1, Y1, X2, Y2, PX, PY) <= Width / 2) and
+              not ((Abs(X1 - PX) <= Tol) and (Abs(Y1 - PY) <= Tol)) and
+              not ((Abs(X2 - PX) <= Tol) and (Abs(Y2 - PY) <= Tol));
+end;
+
+// What sits at X,Y (internal units), for a drag by DX,DY: track ends on a
+// layer in Layers ('|id|id|', or '' for every layer) go into Tracks with the
+// end in EndNos ('1' or '2'), vias not yet in Vias into Vias; an arc ending
+// there, a pad under it or a track of the same net running through it (a
+// T-junction the moved point would leave) is named in Blocker, since none of
+// them can follow. Skip is the object being moved.
+procedure GeoAttached(Board: IPCB_Board; X, Y, DX, DY: Integer; Layers: String; Skip: IPCB_Primitive;
+                      Tracks: TInterfaceList; EndNos: TStringList; Vias: TInterfaceList; var Blocker: String);
+var
+    It    : IPCB_SpatialIterator;
+    Prim  : IPCB_Primitive;
+    Track : IPCB_Track;
+    Arc   : IPCB_Arc;
+    R     : TCoordRect;
+    Tol   : Integer;
+begin
+    Tol := 100;
+    It := Board.SpatialIterator_Create;
+    It.AddFilter_ObjectSet(MkSet(eTrackObject, eArcObject, eViaObject, ePadObject));
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Area(X - Tol, Y - Tol, X + Tol, Y + Tol);
+    Prim := It.FirstPCBObject;
+    while Prim <> nil do
+    begin
+        if (Prim.I_ObjectAddress <> Skip.I_ObjectAddress) and not Prim.InPolygon and
+           GeoOnLayers(Board, Prim, Layers) then
+        begin
+            if Prim.ObjectId = eTrackObject then
+            begin
+                Track := Prim;
+                if (Abs(Track.x1 - X) <= Tol) and (Abs(Track.y1 - Y) <= Tol) then
+                begin
+                    Tracks.Add(Track);
+                    EndNos.Add('1');
+                end
+                else if (Abs(Track.x2 - X) <= Tol) and (Abs(Track.y2 - Y) <= Tol) then
+                begin
+                    Tracks.Add(Track);
+                    EndNos.Add('2');
+                end
+                // A point sliding along the track stays on it
+                else if (GeoNet(Track) = GeoNet(Skip)) and
+                        GeoPartway(Track.x1, Track.y1, Track.x2, Track.y2, Track.Width, X, Y, Tol) and
+                        (GeoSegmentDistance(Track.x1, Track.y1, Track.x2, Track.y2, X + DX, Y + DY) > Track.Width / 2) then
+                    Blocker := 'a track (' + Layer2String(Track.Layer) + ', ' + GeoNet(Track) +
+                               ') runs through a moved point and would be left behind';
+            end
+            else if Prim.ObjectId = eViaObject then
+            begin
+                if (Abs(Prim.x - X) <= Tol) and (Abs(Prim.y - Y) <= Tol) and not GeoListHas(Vias, Prim) then
+                    Vias.Add(Prim);
+            end
+            else if Prim.ObjectId = eArcObject then
+            begin
+                Arc := Prim;
+                if ((Abs(Arc.StartX - X) <= Tol) and (Abs(Arc.StartY - Y) <= Tol)) or
+                   ((Abs(Arc.EndX - X) <= Tol) and (Abs(Arc.EndY - Y) <= Tol)) then
+                    Blocker := 'an arc (' + Layer2String(Prim.Layer) + ') ends at a moved point and cannot follow';
+            end
+            else if Prim.ObjectId = ePadObject then
+            begin
+                R := Prim.BoundingRectangle;
+                if (X >= R.Left) and (X <= R.Right) and (Y >= R.Bottom) and (Y <= R.Top) then
+                    Blocker := 'pad ' + GeoOwner(Prim) + '-' + Prim.Name + ' lies under a moved point and cannot follow';
+            end;
+        end;
+        Prim := It.NextPCBObject;
+    end;
+    Board.SpatialIterator_Destroy(It);
+end;
+
+// Blocker names Prim when it is locked: a drag would move it anyway
+procedure GeoCheckLocked(Prim: IPCB_Primitive; var Blocker: String);
+begin
+    if not Prim.Moveable then
+    begin
+        if Prim.ObjectId = eViaObject then
+            Blocker := 'a locked via (' + GeoNet(Prim) + ') would move'
+        else
+            Blocker := 'a locked track (' + Layer2String(Prim.Layer) + ', ' + GeoNet(Prim) + ') would move';
+    end;
+end;
+
+// True when PX,PY lies partway along Track and is off it once Track runs
+// NX1,NY1-NX2,NY2 (a point the move slides along the track stays on it)
+function GeoTeeBreaks(Track: IPCB_Track; NX1, NY1, NX2, NY2, PX, PY: Integer): Boolean;
+begin
+    Result := GeoPartway(Track.x1, Track.y1, Track.x2, Track.y2, Track.Width, PX, PY, 100) and
+              (GeoSegmentDistance(NX1, NY1, NX2, NY2, PX, PY) > Track.Width / 2);
+end;
+
+// Blocker names copper of Track's net whose end (or centre, for a via or a
+// pad) lies partway along Track and is off it once Track runs NX1,NY1-NX2,NY2:
+// a T-junction the drag would break. Copper in Tracks and Vias moves anyway.
+procedure GeoCheckTees(Board: IPCB_Board; Track: IPCB_Track; NX1, NY1, NX2, NY2: Integer;
+                       Tracks, Vias: TInterfaceList; var Blocker: String);
+var
+    It    : IPCB_SpatialIterator;
+    Prim  : IPCB_Primitive;
+    Other : IPCB_Track;
+    Arc   : IPCB_Arc;
+    R     : TCoordRect;
+    Kind  : String;
+begin
+    R := Track.BoundingRectangle;
+    It := Board.SpatialIterator_Create;
+    It.AddFilter_ObjectSet(MkSet(eTrackObject, eArcObject, eViaObject, ePadObject));
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Area(R.Left, R.Bottom, R.Right, R.Top);
+    Prim := It.FirstPCBObject;
+    while Prim <> nil do
+    begin
+        Kind := '';
+        if (Prim.I_ObjectAddress <> Track.I_ObjectAddress) and not Prim.InPolygon and
+           (GeoNet(Prim) = GeoNet(Track)) and not GeoListHas(Tracks, Prim) and not GeoListHas(Vias, Prim) then
+        begin
+            if Prim.ObjectId = eTrackObject then
+            begin
+                Other := Prim;
+                if (Other.Layer = Track.Layer) and (GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Other.x1, Other.y1) or
+                                                GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Other.x2, Other.y2)) then
+                    Kind := 'a track (' + Layer2String(Other.Layer) + ', ' + GeoNet(Other) + ') ends';
+            end
+            else if Prim.ObjectId = eArcObject then
+            begin
+                Arc := Prim;
+                if (Arc.Layer = Track.Layer) and (GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Arc.StartX, Arc.StartY) or
+                                              GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Arc.EndX, Arc.EndY)) then
+                    Kind := 'an arc (' + Layer2String(Arc.Layer) + ', ' + GeoNet(Arc) + ') ends';
+            end
+            else if Prim.ObjectId = eViaObject then
+            begin
+                if Prim.IntersectLayer(Track.Layer) and GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Prim.x, Prim.y) then
+                    Kind := 'a via (' + GeoNet(Prim) + ') sits';
+            end
+            else if Prim.ObjectId = ePadObject then
+            begin
+                if ((Prim.Layer = Track.Layer) or (Prim.Layer = eMultiLayer)) and GeoTeeBreaks(Track, NX1, NY1, NX2, NY2, Prim.x, Prim.y) then
+                    Kind := 'pad ' + GeoOwner(Prim) + '-' + Prim.Name + ' sits';
+            end;
+        end;
+        if Kind <> '' then
+            Blocker := Kind + ' partway along a moved track (' + Layer2String(Track.Layer) + ', ' + GeoNet(Track) +
+                       ') and would be left behind';
+        Prim := It.NextPCBObject;
+    end;
+    Board.SpatialIterator_Destroy(It);
+end;
+
+procedure GeoBeginModify(Prim: IPCB_Primitive);
+begin
+    PCBServer.SendMessageToRobots(Prim.I_ObjectAddress, c_Broadcast, PCBM_BeginModify, c_NoEventData);
+end;
+
+procedure GeoEndModify(Prim: IPCB_Primitive);
+begin
+    PCBServer.SendMessageToRobots(Prim.I_ObjectAddress, c_Broadcast, PCBM_EndModify, c_NoEventData);
+    Prim.GraphicallyInvalidate;
+end;
+
+// Drag a via, or a track segment, by DX,DY and keep its copper connected:
+// track ends at a moved point follow, and a via at a moved end of a track
+// moves too, with the tracks on the other layers it spans. Refused when an
+// arc ends at a moved point, a pad lies under one, copper of the same net
+// meets a moving track partway along it (a T-junction) or any of that copper
+// is locked. With DryRun nothing changes.
+function DragCopper(Board: IPCB_Board; Ref: String; DX, DY: Integer; DryRun: Boolean): String;
+var
+    Obj    : IPCB_Primitive;
+    Track, OtherTrack : IPCB_Track;
+    Via, OtherVia : IPCB_Via;
+    Tracks, Vias, PointVias : TInterfaceList;
+    EndNos, Moved, Stretched, Props : TStringList;
+    Blocker : String;
+    I, J, K, PX, PY : Integer;
+    NX1, NY1, NX2, NY2 : Integer;
+begin
+    Obj := GeoFind(Board, Ref);
+    if Obj = nil then begin Result := 'ERROR: object not found: ' + Ref; Exit; end;
+    if (Obj.ObjectId <> eViaObject) and (Obj.ObjectId <> eTrackObject) then
+    begin
+        Result := 'ERROR: only a via or a track can be dragged';
+        Exit;
+    end;
+    if Obj.InPolygon then begin Result := 'ERROR: that is part of a polygon pour'; Exit; end;
+    Tracks := TInterfaceList.Create;
+    Vias := TInterfaceList.Create;
+    PointVias := TInterfaceList.Create;
+    EndNos := TStringList.Create;
+    Moved := TStringList.Create;
+    Stretched := TStringList.Create;
+    Props := TStringList.Create;
+    try
+        Blocker := '';
+        if Obj.ObjectId = eViaObject then
+        begin
+            // A via stacked at the same point moves along, with the tracks
+            // on the layers each of them spans (a blind via only its own)
+            Vias.Add(Obj);
+            I := 0;
+            while I < Vias.Count do
+            begin
+                GeoAttached(Board, Obj.x, Obj.y, DX, DY, GeoViaLayers(Board, Vias[I]), Vias[I], Tracks, EndNos,
+                            Vias, Blocker);
+                I := I + 1;
+            end;
+        end
+        else
+        begin
+            Track := Obj;
+            for K := 1 to 2 do
+            begin
+                if K = 1 then begin PX := Track.x1; PY := Track.y1; end
+                else begin PX := Track.x2; PY := Track.y2; end;
+                // A via at this end moves along, so its tracks on the layers
+                // it spans follow
+                PointVias.Clear;
+                GeoAttached(Board, PX, PY, DX, DY, '|' + IntToStr(Track.Layer) + '|', Obj, Tracks, EndNos, PointVias,
+                            Blocker);
+                I := 0;
+                while I < PointVias.Count do
+                begin
+                    if not GeoListHas(Vias, PointVias[I]) then Vias.Add(PointVias[I]);
+                    GeoAttached(Board, PX, PY, DX, DY, GeoViaLayers(Board, PointVias[I]), PointVias[I], Tracks, EndNos,
+                                PointVias, Blocker);
+                    I := I + 1;
+                end;
+            end;
+        end;
+        // The dragged track, and anything found twice, counts once. By
+        // I_ObjectAddress: a track counted twice would move twice as far.
+        for I := Tracks.Count - 1 downto 0 do
+        begin
+            Track := Tracks[I];
+            if Track.I_ObjectAddress = Obj.I_ObjectAddress then
+            begin
+                Tracks.Delete(I);
+                EndNos.Delete(I);
+                Continue;
+            end;
+            for J := 0 to I - 1 do
+            begin
+                OtherTrack := Tracks[J];
+                if (Track.I_ObjectAddress = OtherTrack.I_ObjectAddress) and (EndNos[I] = EndNos[J]) then
+                begin
+                    Tracks.Delete(I);
+                    EndNos.Delete(I);
+                    Break;
+                end;
+            end;
+        end;
+        for I := Vias.Count - 1 downto 1 do
+        begin
+            Via := Vias[I];
+            for J := 0 to I - 1 do
+            begin
+                OtherVia := Vias[J];
+                if Via.I_ObjectAddress = OtherVia.I_ObjectAddress then
+                begin
+                    Vias.Delete(I);
+                    Break;
+                end;
+            end;
+        end;
+        // Copper of the same net joined partway along a track that moves
+        // stays put: refuse rather than leave it unconnected
+        if Obj.ObjectId = eTrackObject then
+        begin
+            Track := Obj;
+            GeoCheckTees(Board, Track, Track.x1 + DX, Track.y1 + DY, Track.x2 + DX, Track.y2 + DY, Tracks, Vias,
+                         Blocker);
+        end;
+        for I := 0 to Tracks.Count - 1 do
+        begin
+            Track := Tracks[I];
+            NX1 := Track.x1;
+            NY1 := Track.y1;
+            NX2 := Track.x2;
+            NY2 := Track.y2;
+            // A track between two moved points moves whole
+            for J := 0 to Tracks.Count - 1 do
+            begin
+                OtherTrack := Tracks[J];
+                if OtherTrack.I_ObjectAddress = Track.I_ObjectAddress then
+                begin
+                    if EndNos[J] = '1' then begin NX1 := NX1 + DX; NY1 := NY1 + DY; end
+                    else begin NX2 := NX2 + DX; NY2 := NY2 + DY; end;
+                end;
+            end;
+            GeoCheckTees(Board, Track, NX1, NY1, NX2, NY2, Tracks, Vias, Blocker);
+        end;
+        // Locked copper stays put: refuse rather than move it
+        GeoCheckLocked(Obj, Blocker);
+        for I := 0 to Vias.Count - 1 do
+            GeoCheckLocked(Vias[I], Blocker);
+        for I := 0 to Tracks.Count - 1 do
+            GeoCheckLocked(Tracks[I], Blocker);
+        if (Blocker <> '') and not DryRun then
+        begin
+            Result := 'ERROR: not dragged: ' + Blocker;
+            Exit;
+        end;
+        if not DryRun then PCBServer.PreProcess;
+        try
+            if Obj.ObjectId = eTrackObject then
+            begin
+                Track := Obj;
+                if not DryRun then
+                begin
+                    GeoBeginModify(Track);
+                    Track.x1 := Track.x1 + DX;
+                    Track.y1 := Track.y1 + DY;
+                    Track.x2 := Track.x2 + DX;
+                    Track.y2 := Track.y2 + DY;
+                    GeoEndModify(Track);
+                end;
+                Moved.Add('"' + JSONEscapeString(GeoRecord(Track)) + '"');
+            end;
+            for I := 0 to Vias.Count - 1 do
+            begin
+                Via := Vias[I];
+                if not DryRun then
+                begin
+                    GeoBeginModify(Via);
+                    Via.x := Via.x + DX;
+                    Via.y := Via.y + DY;
+                    GeoEndModify(Via);
+                end;
+                Moved.Add('"' + JSONEscapeString(GeoRecord(Via)) + '"');
+            end;
+            for I := 0 to Tracks.Count - 1 do
+            begin
+                Track := Tracks[I];
+                if not DryRun then
+                begin
+                    GeoBeginModify(Track);
+                    if EndNos[I] = '1' then
+                    begin
+                        Track.x1 := Track.x1 + DX;
+                        Track.y1 := Track.y1 + DY;
+                    end
+                    else
+                    begin
+                        Track.x2 := Track.x2 + DX;
+                        Track.y2 := Track.y2 + DY;
+                    end;
+                    GeoEndModify(Track);
+                end;
+                Stretched.Add('"' + JSONEscapeString(EndNos[I] + '|' + GeoRecord(Track)) + '"');
+            end;
+        finally
+            if not DryRun then PCBServer.PostProcess;
+        end;
+        if not DryRun then Board.ViewManager_FullUpdate;
+        AddJSONBoolean(Props, 'dry_run', DryRun);
+        AddJSONProperty(Props, 'blocker', Blocker);
+        AddJSONInteger(Props, 'origin_x', Board.XOrigin);
+        AddJSONInteger(Props, 'origin_y', Board.YOrigin);
+        Props.Add(BuildJSONArray(Moved, 'moved'));
+        Props.Add(BuildJSONArray(Stretched, 'stretched'));
+        Result := BuildJSONObject(Props);
+    finally
+        Tracks.Free;
+        Vias.Free;
+        PointVias.Free;
+        EndNos.Free;
+        Moved.Free;
+        Stretched.Free;
+        Props.Free;
+    end;
+end;
+
+// ---------------------------------------------------------------- object DRC
+// The board's own rules run on chosen objects only: each object's
+// width / hole rule, and the clearance, short-circuit and hole-to-hole
+// rules against every object near it. Rule.ActualCheck is the test the
+// batch DRC uses for one object or pair; it returns nil when they comply.
+
+function GeoRuleKindName(Kind: Integer): String;
+begin
+    case Kind of
+        eRule_Clearance:            Result := 'clearance';
+        eRule_ShortCircuit:         Result := 'short_circuit';
+        eRule_HoleToHoleClearance:  Result := 'hole_to_hole';
+        eRule_MaxMinWidth:          Result := 'width';
+        eRule_MaxMinHoleSize:       Result := 'hole_size';
+    else
+        Result := IntToStr(Kind);
+    end;
+end;
+
+// How far to look for neighbours by default: twice the largest Gap of the
+// board's enabled clearance and hole-to-hole rules, plus 10 mil. A rule's
+// per-object table (track to pad, ...) can exceed its Gap and is not read
+// here; the caller's margin covers a larger entry.
+function GeoLargestGap(Board: IPCB_Board): Integer;
+var
+    It   : IPCB_BoardIterator;
+    Rule : IPCB_Rule;
+    Gap  : Integer;
+begin
+    Gap := 0;
+    It := Board.BoardIterator_Create;
+    It.AddFilter_ObjectSet(MkSet(eRuleObject));
+    It.AddFilter_LayerSet(AllLayers);
+    It.AddFilter_Method(eProcessAll);
+    Rule := It.FirstPCBObject;
+    while Rule <> nil do
+    begin
+        if Rule.Enabled and ((Rule.RuleKind = eRule_Clearance) or (Rule.RuleKind = eRule_HoleToHoleClearance)) then
+            if Rule.Gap > Gap then Gap := Rule.Gap;
+        Rule := It.NextPCBObject;
+    end;
+    Board.BoardIterator_Destroy(It);
+    Result := 2 * Gap + MilsToCoord(10);
+end;
+
+// Copper: a via, a Multi Layer pad, or an object on a signal layer or
+// internal plane (pour copper by its polygon's layer). Overlay, mask and
+// mechanical objects are not checked.
+function GeoOnCopper(Prim: IPCB_Primitive): Boolean;
+var
+    L : Integer;
+begin
+    L := GeoLayer(Prim);
+    Result := (Prim.ObjectId = eViaObject) or (L = eMultiLayer) or ((L >= eTopLayer) and (L <= eBottomLayer)) or
+              ((L >= eInternalPlane1) and (L <= eInternalPlane16));
+end;
+
+function GeoHasHole(Prim: IPCB_Primitive): Boolean;
+begin
+    Result := False;
+    if Prim.ObjectId = eViaObject then Result := True
+    else if Prim.ObjectId = ePadObject then Result := Prim.HoleSize > 0;
+end;
+
+// Pour copper with no net of its own, on the net of Other: a pair the rule
+// may judge as two nets (to be confirmed in Altium), so it is flagged
+function GeoSameNetPour(Pour, Other: IPCB_Primitive): Boolean;
+begin
+    Result := False;
+    if Pour.InPolygon then
+        if Pour.Net = nil then
+            if GeoNet(Pour) <> '' then
+                Result := SameText(GeoNet(Pour), GeoNet(Other));
+end;
+
+// Copper a polygon poured: its regions, or a hatched pour's tracks and arcs
+function GeoIsPourCopper(Prim: IPCB_Primitive): Boolean;
+begin
+    Result := False;
+    if Prim <> nil then
+        Result := Prim.InPolygon and ((Prim.ObjectId = eRegionObject) or (Prim.ObjectId = eTrackObject) or
+                                      (Prim.ObjectId = eArcObject));
+end;
+
+procedure GeoAddViolation(Board: IPCB_Board; Items: TStringList; Rule: IPCB_Rule; A, B: IPCB_Primitive;
+                          var Hard: Integer);
+var
+    Item : TStringList;
+begin
+    // a hit on pour copper goes away with a repour; the rest are hard
+    if not (GeoIsPourCopper(A) or GeoIsPourCopper(B)) then Hard := Hard + 1;
+    Item := TStringList.Create;
+    try
+        AddJSONProperty(Item, 'rule', Rule.Name);
+        AddJSONProperty(Item, 'kind', GeoRuleKindName(Rule.RuleKind));
+        AddJSONProperty(Item, 'a', GeoRecord(A));
+        if B <> nil then
+        begin
+            AddJSONProperty(Item, 'b', GeoRecord(B));
+            AddJSONInteger(Item, 'distance', Board.PrimPrimDistance(A, B));
+            if GeoSameNetPour(A, B) or GeoSameNetPour(B, A) then AddJSONBoolean(Item, 'same_net_pour', True);
+        end;
+        if Rule.RuleKind = eRule_Clearance then AddJSONInteger(Item, 'gap', Rule.Gap);
+        AddJSONProperty(Item, 'descriptor', Rule.Descriptor);
+        Items.Add(BuildJSONObject(Item, 1));
+    finally
+        Item.Free;
+    end;
+end;
+
+// Checks Objects against what lies within Margin of them; Items gets one
+// JSON object per violation, Hard counts those not against pour copper
+procedure GeoCheckObjects(Board: IPCB_Board; Objects: TInterfaceList; Items: TStringList; Margin: Integer;
+                          var Pairs: Integer; var Hard: Integer);
+var
+    A, B  : IPCB_Primitive;
+    Rule  : IPCB_Rule;
+    It    : IPCB_SpatialIterator;
+    R     : TCoordRect;
+    i, k, Kind : Integer;
+    Seen  : TStringList;
+    Key   : String;
+begin
+    Seen := TStringList.Create;
+    try
+        Seen.Sorted := True;
+        for i := 0 to Objects.Count - 1 do
+        begin
+            A := Objects.Items[i];
+            // the object's own rules
+            for k := 0 to 1 do
+            begin
+                Kind := -1;
+                if (k = 0) and ((A.ObjectId = eTrackObject) or (A.ObjectId = eArcObject)) and GeoOnCopper(A) then
+                    Kind := eRule_MaxMinWidth;
+                if (k = 1) and GeoHasHole(A) then Kind := eRule_MaxMinHoleSize;
+                if Kind >= 0 then
+                begin
+                    Rule := Board.FindDominantRuleForObject(A, Kind);
+                    if (Rule <> nil) and Rule.Enabled then
+                        if Rule.ActualCheck(A, nil) <> nil then GeoAddViolation(Board, Items, Rule, A, nil, Hard);
+                end;
+            end;
+            // against what is near it
+            R := A.BoundingRectangle;
+            It := Board.SpatialIterator_Create;
+            It.AddFilter_ObjectSet(MkSet(eTrackObject, eArcObject, eViaObject, ePadObject, eFillObject, eRegionObject));
+            It.AddFilter_LayerSet(AllLayers);
+            It.AddFilter_Area(R.Left - Margin, R.Bottom - Margin, R.Right + Margin, R.Top + Margin);
+            B := It.FirstPCBObject;
+            while B <> nil do
+            begin
+                if (B.I_ObjectAddress <> A.I_ObjectAddress) and GeoOnCopper(B) then
+                begin
+                    // each pair once, also when both objects were asked for
+                    if A.I_ObjectAddress < B.I_ObjectAddress then
+                        Key := IntToStr(A.I_ObjectAddress) + '-' + IntToStr(B.I_ObjectAddress)
+                    else
+                        Key := IntToStr(B.I_ObjectAddress) + '-' + IntToStr(A.I_ObjectAddress);
+                    if Seen.IndexOf(Key) < 0 then
+                    begin
+                        Seen.Add(Key);
+                        Pairs := Pairs + 1;
+                        for k := 0 to 2 do
+                        begin
+                            if k = 0 then Kind := eRule_Clearance
+                            else if k = 1 then Kind := eRule_ShortCircuit
+                            else Kind := eRule_HoleToHoleClearance;
+                            if (Kind <> eRule_HoleToHoleClearance) or (GeoHasHole(A) and GeoHasHole(B)) then
+                            begin
+                                Rule := Board.FindDominantRuleForObjectPair(A, B, Kind);
+                                if (Rule <> nil) and Rule.Enabled then
+                                    if Rule.ActualCheck(A, B) <> nil then GeoAddViolation(Board, Items, Rule, A, B, Hard);
+                            end;
+                        end;
+                    end;
+                end;
+                B := It.NextPCBObject;
+            end;
+            Board.SpatialIterator_Destroy(It);
+        end;
+    finally
+        Seen.Free;
+    end;
+end;
+
+// check: Refs ('~'-separated refs) and/or the box X1..Y2 (all copper in it;
+// a ref also in the box counts once); at most Limit objects from the box.
+// Neighbours are looked for within Margin, or by default (Margin < 0)
+// GeoLargestGap.
+function GeoCheck(Board: IPCB_Board; Refs: String; HasBox: Boolean; X1, Y1, X2, Y2, Limit, Margin: Integer): String;
+var
+    Objects : TInterfaceList;
+    Items, Props, Missing, RefList : TStringList;
+    Prim : IPCB_Primitive;
+    It   : IPCB_SpatialIterator;
+    Ref  : String;
+    i, Pairs, Total, FromRefs, Hard : Integer;
+begin
+    Objects := TInterfaceList.Create;
+    Items := TStringList.Create;
+    Props := TStringList.Create;
+    Missing := TStringList.Create;
+    RefList := TStringList.Create;
+    try
+        RefList.Text := StringReplace(Refs, '~', #13#10, REPLACEALL);
+        for i := 0 to RefList.Count - 1 do
+        begin
+            Ref := Trim(RefList[i]);
+            if Ref = '' then Continue;
+            Prim := GeoFind(Board, Ref);
+            if Prim = nil then Missing.Add('"' + JSONEscapeString(Ref) + '"')
+            else if not GeoListHas(Objects, Prim) then Objects.Add(Prim);
+        end;
+        Total := Objects.Count;
+        FromRefs := Objects.Count;
+        if HasBox then
+        begin
+            It := Board.SpatialIterator_Create;
+            It.AddFilter_ObjectSet(MkSet(eTrackObject, eArcObject, eViaObject, ePadObject, eFillObject));
+            It.AddFilter_LayerSet(AllLayers);
+            It.AddFilter_Area(X1, Y1, X2, Y2);
+            Prim := It.FirstPCBObject;
+            while Prim <> nil do
+            begin
+                // a ref in the box is checked once, with the refs
+                if GeoTouchesBox(Prim, X1, Y1, X2, Y2) and GeoOnCopper(Prim) and not GeoListHas(Objects, Prim) then
+                begin
+                    Total := Total + 1;
+                    if Objects.Count - FromRefs < Limit then Objects.Add(Prim);
+                end;
+                Prim := It.NextPCBObject;
+            end;
+            Board.SpatialIterator_Destroy(It);
+        end;
+        Pairs := 0;
+        Hard := 0;
+        if Objects.Count = 0 then Margin := 0
+        else
+        begin
+            if Margin < 0 then Margin := GeoLargestGap(Board) + MilsToCoord(1);
+            GeoCheckObjects(Board, Objects, Items, Margin, Pairs, Hard);
+        end;
+        AddJSONProperty(Props, 'board_path', Board.FileName);
+        AddJSONInteger(Props, 'origin_x', Board.XOrigin);
+        AddJSONInteger(Props, 'origin_y', Board.YOrigin);
+        AddJSONInteger(Props, 'objects_checked', Objects.Count);
+        AddJSONInteger(Props, 'objects_found', Total);
+        AddJSONInteger(Props, 'pairs_checked', Pairs);
+        AddJSONInteger(Props, 'search_margin', Margin);
+        Props.Add(BuildJSONArray(Missing, 'not_found'));
+        Props.Add(BuildJSONArray(Items, 'violations'));
+        Result := BuildJSONObject(Props);
+    finally
+        Objects.Free;
+        Items.Free;
+        Props.Free;
+        Missing.Free;
+        RefList.Free;
+    end;
+end;
+
+// ---------------------------------------------------------------- route
+// route_path's Altium side: where pins are, and adding a planned route's
+// tracks and vias in one undo step, sized by the rules when no size is
+// given, then checked with GeoCheckObjects.
+
+// locate: Refs ('~'-separated) as kind|x|y|layer|through_hole|net each, in
+// order ('' when not found). through_hole is 1 for a pad or via on the Multi
+// Layer (reachable on any copper layer), told by its layer id, not its name.
+// Pads, vias and components only: they have one point, and the other kinds
+// have no x and y to read.
+function GeoLocate(Board: IPCB_Board; Refs: String): String;
+var
+    List, Items, Props : TStringList;
+    Prim : IPCB_Primitive;
+    Comp : IPCB_Component;
+    i    : Integer;
+    Kind, Rec : String;
+begin
+    List := TStringList.Create;
+    Items := TStringList.Create;
+    Props := TStringList.Create;
+    try
+        List.Text := StringReplace(Refs, '~', #13#10, REPLACEALL);
+        for i := 0 to List.Count - 1 do
+        begin
+            Rec := '';
+            Kind := GetFieldFromPipeString(Trim(List[i]), 0);
+            Prim := nil;
+            if (Kind = 'pad') or (Kind = 'via') or (Kind = 'component') then
+                Prim := GeoFind(Board, Trim(List[i]));
+            if Prim <> nil then
+            begin
+                if (Prim.ObjectId = eViaObject) or (Prim.ObjectId = ePadObject) then
+                begin
+                    if Prim.ObjectId = eViaObject then Kind := 'via|' else Kind := 'pad|';
+                    Rec := Kind + IntToStr(Prim.x - Board.XOrigin) + '|' + IntToStr(Prim.y - Board.YOrigin) + '|' +
+                           Layer2String(Prim.Layer) + '|' + GeoFlag(Prim.Layer = eMultiLayer) + '|' + GeoNet(Prim);
+                end
+                else if Prim.ObjectId = eComponentObject then
+                begin
+                    Comp := Prim;
+                    Rec := 'component|' + IntToStr(Comp.x - Board.XOrigin) + '|' + IntToStr(Comp.y - Board.YOrigin) +
+                           '||0|';
+                end;
+            end;
+            Items.Add('"' + JSONEscapeString(Rec) + '"');
+        end;
+        AddJSONProperty(Props, 'board_path', Board.FileName);
+        Props.Add(BuildJSONArray(Items, 'located'));
+        Result := BuildJSONObject(Props);
+    finally
+        List.Free;
+        Items.Free;
+        Props.Free;
+    end;
+end;
+
+// route: Tracks 'layer|x1|y1|x2|y2' and Vias 'x|y|layer|layer' per
+// '~'-separated item (internal units from the origin). Width, ViaSize,
+// ViaHole 0: from the rules. The net and every layer are checked before
+// anything is added, so a bad item adds nothing. With Undo, a route that
+// breaks a rule (other than against pour copper) is taken off again before
+// the undo step closes: nothing of it is left, and Ctrl+Z cannot bring it
+// back.
+function GeoRoute(Board: IPCB_Board; NetName, Tracks, Vias, Layers: String; Width, ViaSize, ViaHole: Integer;
+                  Check, Undo: Boolean): String;
+var
+    Net    : IPCB_Net;
+    TrackList, ViaList, LayerList, Items, Made, Props : TStringList;
+    Created : TInterfaceList;
+    Track  : IPCB_Track;
+    Via    : IPCB_Via;
+    Rule   : IPCB_Rule;
+    Prim   : IPCB_Primitive;
+    i, Pairs, L, LowL, HighL, Hard : Integer;
+    Removed : Boolean;
+    Bad    : String;
+begin
+    Net := FindBoardNet(Board, NetName);
+    if Net = nil then
+    begin
+        Result := 'ERROR: no net ' + NetName + ' on the board';
+        Exit;
+    end;
+    TrackList := TStringList.Create;
+    ViaList := TStringList.Create;
+    LayerList := TStringList.Create;
+    Items := TStringList.Create;
+    Made := TStringList.Create;
+    Props := TStringList.Create;
+    Created := TInterfaceList.Create;
+    try
+        TrackList.Text := StringReplace(Tracks, '~', #13#10, REPLACEALL);
+        ViaList.Text := StringReplace(Vias, '~', #13#10, REPLACEALL);
+        // Every layer is checked before PreProcess, as in CreateVias:
+        // String2Layer alone accepts layers the board does not have
+        Bad := '';
+        // every layer the route names, also one that gets no copper
+        LayerList.Text := StringReplace(Layers, '~', #13#10, REPLACEALL);
+        for i := 0 to LayerList.Count - 1 do
+            if Trim(LayerList[i]) <> '' then
+            begin
+                L := ResolveBoardLayer(Board, Trim(LayerList[i]));
+                if (L = eNoLayer) or (L > eBottomLayer) then
+                    Bad := Trim(LayerList[i]) + ' is not a signal layer of this board';
+            end;
+        for i := 0 to TrackList.Count - 1 do
+            if Trim(TrackList[i]) <> '' then
+            begin
+                L := ResolveBoardLayer(Board, GetFieldFromPipeString(TrackList[i], 0));
+                if (L = eNoLayer) or (L > eBottomLayer) then
+                    Bad := GetFieldFromPipeString(TrackList[i], 0) + ' is not a signal layer of this board';
+            end;
+        for i := 0 to ViaList.Count - 1 do
+            if Trim(ViaList[i]) <> '' then
+            begin
+                LowL := ResolveBoardLayer(Board, GetFieldFromPipeString(ViaList[i], 2));
+                HighL := ResolveBoardLayer(Board, GetFieldFromPipeString(ViaList[i], 3));
+                if (LowL = eNoLayer) or (HighL = eNoLayer) or (LowL > eBottomLayer) or (HighL > eBottomLayer) or
+                   (LowL = HighL) then
+                    Bad := 'a via joins two different signal layers of this board; ' +
+                           GetFieldFromPipeString(ViaList[i], 2) + ' to ' + GetFieldFromPipeString(ViaList[i], 3) +
+                           ' is not that';
+            end;
+        if Bad <> '' then
+        begin
+            Result := 'ERROR: ' + Bad + '; nothing was added';
+            Exit;
+        end;
+
+        Pairs := 0;
+        Hard := 0;
+        Removed := False;
+        // PostProcess must run whatever happens, or Altium's undo stays broken
+        PCBServer.PreProcess;
+        try
+            for i := 0 to TrackList.Count - 1 do
+            begin
+                if Trim(TrackList[i]) = '' then Continue;
+                Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
+                Track.x1 := Board.XOrigin + StrToInt(GetFieldFromPipeString(TrackList[i], 1));
+                Track.y1 := Board.YOrigin + StrToInt(GetFieldFromPipeString(TrackList[i], 2));
+                Track.x2 := Board.XOrigin + StrToInt(GetFieldFromPipeString(TrackList[i], 3));
+                Track.y2 := Board.YOrigin + StrToInt(GetFieldFromPipeString(TrackList[i], 4));
+                Track.Layer := ResolveBoardLayer(Board, GetFieldFromPipeString(TrackList[i], 0));
+                Track.Net := Net;
+                if Width > 0 then Track.Width := Width else Track.Width := MilsToCoord(10);
+                Board.AddPCBObject(Track);
+                PCBServer.SendMessageToRobots(Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
+                // The width rule for this net and layer, as interactive routing
+                // uses it. A rule is found only for an object on the board, so
+                // the width changes after AddPCBObject, inside Begin/EndModify.
+                if Width <= 0 then
+                begin
+                    Rule := Board.FindDominantRuleForObject(Track, eRule_MaxMinWidth);
+                    if Rule <> nil then
+                    begin
+                        GeoBeginModify(Track);
+                        Track.Width := Rule.FavoredWidth(Track.Layer);
+                        GeoEndModify(Track);
+                    end;
+                end;
+                Created.Add(Track);
+            end;
+            for i := 0 to ViaList.Count - 1 do
+            begin
+                if Trim(ViaList[i]) = '' then Continue;
+                LowL := ResolveBoardLayer(Board, GetFieldFromPipeString(ViaList[i], 2));
+                HighL := ResolveBoardLayer(Board, GetFieldFromPipeString(ViaList[i], 3));
+                Via := PCBServer.PCBObjectFactory(eViaObject, eNoDimension, eCreate_Default);
+                Via.x := Board.XOrigin + StrToInt(GetFieldFromPipeString(ViaList[i], 0));
+                Via.y := Board.YOrigin + StrToInt(GetFieldFromPipeString(ViaList[i], 1));
+                // LowLayer and HighLayer are the lower and higher layer
+                // numbers (Top Layer is 1), whichever end came first
+                Via.LowLayer := Min(LowL, HighL);
+                Via.HighLayer := Max(LowL, HighL);
+                Via.Net := Net;
+                if ViaSize > 0 then Via.Size := ViaSize else Via.Size := MilsToCoord(20);
+                if ViaHole > 0 then Via.HoleSize := ViaHole else Via.HoleSize := MilsToCoord(10);
+                Board.AddPCBObject(Via);
+                PCBServer.SendMessageToRobots(Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Via.I_ObjectAddress);
+                if (ViaSize <= 0) or (ViaHole <= 0) then
+                begin
+                    Rule := Board.FindDominantRuleForObject(Via, eRule_RoutingViaStyle);
+                    if Rule <> nil then
+                    begin
+                        GeoBeginModify(Via);
+                        if ViaSize <= 0 then Via.Size := Rule.PreferedWidth;
+                        if ViaHole <= 0 then Via.HoleSize := Rule.PreferedHoleWidth;
+                        GeoEndModify(Via);
+                    end;
+                end;
+                Created.Add(Via);
+            end;
+            if Check then
+                GeoCheckObjects(Board, Created, Items, GeoLargestGap(Board) + MilsToCoord(1), Pairs, Hard);
+            for i := 0 to Created.Count - 1 do
+                Made.Add('"' + JSONEscapeString(GeoRecord(Created.Items[i])) + '"');
+            // Taken off inside the same undo step it was added in
+            if Undo and (Hard > 0) then
+            begin
+                for i := 0 to Created.Count - 1 do
+                begin
+                    Prim := Created.Items[i];
+                    Board.RemovePCBObject(Prim);
+                    PCBServer.SendMessageToRobots(Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration,
+                                                  Prim.I_ObjectAddress);
+                end;
+                Removed := True;
+            end;
+        finally
+            PCBServer.PostProcess;
+        end;
+        // Bring the ratsnest up to date on the net, as place_copper does, or
+        // the lines the route now connects stay drawn
+        Board.AnalyzeNet(Net);
+        Board.ViewManager_FullUpdate;
+        AddJSONProperty(Props, 'board_path', Board.FileName);
+        AddJSONInteger(Props, 'origin_x', Board.XOrigin);
+        AddJSONInteger(Props, 'origin_y', Board.YOrigin);
+        AddJSONBoolean(Props, 'removed_again', Removed);
+        AddJSONInteger(Props, 'pairs_checked', Pairs);
+        Props.Add(BuildJSONArray(Made, 'created'));
+        Props.Add(BuildJSONArray(Items, 'violations'));
+        Result := BuildJSONObject(Props);
+    finally
+        TrackList.Free;
+        ViaList.Free;
+        LayerList.Free;
+        Items.Free;
+        Made.Free;
+        Props.Free;
+        Created.Free;
+    end;
+end;
+
+// geometry requests: "geometry" names the command (area, outline, clearance,
+// check, drag)
+function ExecuteGeometry(RequestData: TStringList): String;
+var
+    Board : IPCB_Board;
+    Cmd   : String;
+begin
+    Board := GetBoardSafe(0);
+    if Board = nil then
+    begin
+        Result := 'ERROR: no PCB is focused';
+        Exit;
+    end;
+    Cmd := RequestText(RequestData, 'geometry', '');
+    if Cmd = 'area' then
+        // The box is relative to the board origin, as in the other PCB tools
+        Result := ObjectsInArea(Board, Board.XOrigin + StrToInt(RequestText(RequestData, 'x1', '0')),
+                                Board.YOrigin + StrToInt(RequestText(RequestData, 'y1', '0')),
+                                Board.XOrigin + StrToInt(RequestText(RequestData, 'x2', '0')),
+                                Board.YOrigin + StrToInt(RequestText(RequestData, 'y2', '0')),
+                                RequestText(RequestData, 'kinds', ''),
+                                StrToInt(RequestText(RequestData, 'limit', '500')),
+                                RequestText(RequestData, 'shapes', 'false') = 'true',
+                                RequestText(RequestData, 'include_hidden', 'false') = 'true')
+    else if Cmd = 'outline' then
+        Result := GeoOutline(Board)
+    else if Cmd = 'clearance' then
+        Result := GeoClearance(Board, RequestText(RequestData, 'a', ''), RequestText(RequestData, 'b', ''))
+    else if Cmd = 'locate' then
+        Result := GeoLocate(Board, RequestText(RequestData, 'refs', ''))
+    else if Cmd = 'route' then
+        Result := GeoRoute(Board, RequestText(RequestData, 'net', ''), RequestText(RequestData, 'tracks', ''),
+                           RequestText(RequestData, 'vias', ''), RequestText(RequestData, 'layers', ''),
+                           StrToInt(RequestText(RequestData, 'width', '0')),
+                           StrToInt(RequestText(RequestData, 'via_size', '0')),
+                           StrToInt(RequestText(RequestData, 'via_hole', '0')),
+                           RequestText(RequestData, 'check', 'true') = 'true',
+                           RequestText(RequestData, 'undo_on_violation', 'false') = 'true')
+    else if Cmd = 'check' then
+        Result := GeoCheck(Board, RequestText(RequestData, 'refs', ''), RequestText(RequestData, 'x1', '') <> '',
+                           Board.XOrigin + StrToIntDef(RequestText(RequestData, 'x1', '0'), 0),
+                           Board.YOrigin + StrToIntDef(RequestText(RequestData, 'y1', '0'), 0),
+                           Board.XOrigin + StrToIntDef(RequestText(RequestData, 'x2', '0'), 0),
+                           Board.YOrigin + StrToIntDef(RequestText(RequestData, 'y2', '0'), 0),
+                           StrToInt(RequestText(RequestData, 'limit', '300')),
+                           StrToIntDef(RequestText(RequestData, 'margin', '-1'), -1))
+    else if Cmd = 'drag' then
+        Result := DragCopper(Board, RequestText(RequestData, 'ref', ''),
+                             StrToInt(RequestText(RequestData, 'dx', '0')),
+                             StrToInt(RequestText(RequestData, 'dy', '0')),
+                             RequestText(RequestData, 'dry_run', 'false') = 'true')
+    else
+        Result := 'ERROR: unknown geometry command ' + Cmd;
 end;

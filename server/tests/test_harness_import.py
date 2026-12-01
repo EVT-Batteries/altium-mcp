@@ -449,5 +449,38 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(doc["executor_wedged"])
 
 
+class TestImportScriptsPassTheSandboxChecks(unittest.TestCase):
+    """The open / import / save scripts go through run_altium_script, whose
+    pre-run checks (declarations, routines, undeclared names, crash lint)
+    refuse a script before Altium sees it."""
+
+    def test_scripts_pass(self):
+        import sandbox
+
+        for name in ("_OPEN_SCRIPT", "_IMPORT_SCRIPT", "_SAVE_SCRIPT"):
+            script = getattr(main, name).format(
+                path=r"C:\Designs\H1.LdrDoc", process="WorkspaceManager:Import"
+            )
+            split = sandbox.split_var_block(script)
+            names = sandbox.declared_names(split.decls) + [
+                r.name for r in sandbox.routines(split)
+            ]
+            problems = (
+                sandbox.check_declarations(split, reserved_words=True)
+                + sandbox.check_routines(split)
+                + sandbox.check_script(split.body, names, split.body_offset)
+                + sandbox.lint_script(
+                    split.routines + split.body,
+                    split.routines_offset,
+                    split.decls,
+                    sandbox.routines(split),
+                )
+            )
+            self.assertEqual(problems, [], name)
+            # No design document of a snapshotted kind is named: nothing is
+            # copied aside for a rollback
+            self.assertEqual(sandbox.doc_paths(script), [], name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -122,6 +122,35 @@ class TestBridgeExclusive(unittest.IsolatedAsyncioTestCase):
         finally:
             other.release()
 
+    async def test_leave_altium_in_front_holds_for_the_runs_and_is_reset(self):
+        bridge = self.main.altium_bridge
+        seen = []
+
+        async def run(command, params, timeout=None, picked_up=None):
+            seen.append(bridge._leave_altium_in_front)
+            return {"success": True, "result": {}}
+
+        self.mock_run.side_effect = run
+        await bridge.execute_command("take_view_screenshot", {}, leave_altium_in_front=True)
+        await bridge.execute_command("get_all_nets", {})
+        async with bridge.exclusive(leave_altium_in_front=True):
+            await bridge._execute_command_locked("a", {})
+            await bridge._execute_command_locked("b", {})
+        self.assertEqual(seen, [True, False, True, True])
+        self.assertFalse(bridge._leave_altium_in_front)
+
+    async def test_watcher_runs_through_exclusive(self):
+        bridge = self.main.altium_bridge
+        with patch.object(bridge, "_execute_watched",
+                          AsyncMock(return_value={"success": True, "result": {"w": 1}})) as watched:
+            response = await bridge.execute_command("edit_outjob", {}, watcher=AsyncMock())
+        self.assertTrue(response["success"])
+        watched.assert_awaited_once()
+        self.mock_run.assert_not_awaited()
+        other = ExchangeLock(self.lock_file)
+        self.assertTrue(await other.acquire(0.1))
+        other.release()
+
 
 if __name__ == "__main__":
     unittest.main()

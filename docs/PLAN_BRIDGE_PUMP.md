@@ -168,7 +168,7 @@ Targets, smallest first; each PR self-contained, tested with synthetic data, doc
    unit and form, the config switch, the focus measurement script, docs. Credit eda-agent for the
    design in the README / module docstring.
 2. **Harness file readers** (no Altium needed): `harness_parser.py`, `harness_layout.py` readers,
-   `harness_check.py`, `dblib.py`, with `tests/harness_fixture.py`.
+   `harness_check.py`, `csv_dblib.py`, with `tests/harness_fixture.py`.
 3. **Harness wiring tools**: `add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`,
    `get_harness_data`, with the Pascal commands in their own unit(s).
 4. **Layout drawings**, 5. **Draftsman drawings**, 6. **Multi-board**.

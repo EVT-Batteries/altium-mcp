@@ -51,7 +51,8 @@ Tools that are done, committed and verified live:
 Module map (`server/`): `main.py` (the MCP tools), `harness_parser.py` (`.WirDoc` reader),
 `harness_layout.py` (`.LdrDoc` reader, spec builder, checks), `harness_flat_layout.py`,
 `harness_check.py`, `harness_drawing.py` / `draftsman_view.py` / `drawing_render.py` (Draftsman),
-`multiboard.py` / `multiboard_edit.py`, `dblib.py`, `sandbox.py` / `script_bundle.py` /
+`multiboard.py` / `multiboard_edit.py`, `csv_dblib.py` (CSV-backed DbLib reader; upstream's
+`dblib.py` reads Excel DbLibs for `edit_schematic`), `sandbox.py` / `script_bundle.py` /
 `exchange_lock.py` / `win_processes.py` / `altium_install.py` (upstream runner and bridge),
 `AltiumScript/schematic_utils.pas` (harness wiring and layout commands), `Altium_API.pas`
 (dispatch), `other_utils.pas`; `tests/` with the synthetic project `harness_fixture.py`. Dev

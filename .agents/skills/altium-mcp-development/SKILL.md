@@ -57,7 +57,7 @@ MCP tool (server/main.py, registered with _tool() / _tool(read_only=True))
   units and no routines that call each other in a cycle. After a Pascal change, build it once:
   `script_bundle.bundle_text(script_bundle.project_units('server/AltiumScript/Altium_API.PrjScr'))`
   (from `server/`); it raises on each of those problems.
-- Pure-Python tools (`get_harness_data`, parser, router, `dblib.py`) read **saved files** with
+- Pure-Python tools (`get_harness_data`, parser, router, `csv_dblib.py`) read **saved files** with
   olefile and never touch Altium; unsaved Altium edits are invisible to them.
 - `add_harness_wiring` writes `harness_wiring_spec.txt`: one record per line, `|`-separated,
   every field percent-encoded by `_spec_line` (`%`→`%25`, `|`→`%7C`, CR/LF→`%0D`/`%0A`) and decoded
@@ -105,7 +105,7 @@ for it) using the bundled runner:
 
 It imports `server/main.py` from this checkout and prints the tool's return value. This is the
 official tool entry point, not an ad-hoc script: it gets the same validation, encoding and locking.
-Pure-Python modules (`harness_parser`, `harness_check`, `dblib`) can be imported the same way.
+Pure-Python modules (`harness_parser`, `harness_check`, `csv_dblib`) can be imported the same way.
 
 Remember the old daemon is still running: if you call the *MCP* tool `run_altium_script` before a
 restart, an old server may rewrite the tracked `server/SandboxScript/Sandbox.pas`; restore it with

@@ -35,7 +35,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from dblib import DbLib, find_dblib, load_dblib
+from csv_dblib import DbLib, find_dblib, load_dblib
 from harness_parser import get_harness_wiring_docs, parse_wirdoc
 
 CONNECTION_KINDS = {
