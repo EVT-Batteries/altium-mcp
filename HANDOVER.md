@@ -74,6 +74,16 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
 
 ## Active / Blocked
 
+- **Bug (found 2026-12-01): covering Description is not persisted.** `sync_harness_library` on a
+  `.LdrDoc` (coverings only) reports success and counts the parameters, and its description
+  says the Description column is written as a Description parameter on coverings, but the
+  saved file holds no Description for the covering (every other database parameter is there);
+  BOMs and the Manufacturing Data *Coverings* sheet show an empty Description. Same pattern as
+  cavity / associated parts, where Altium drops Description parameters on save. Only Altium's
+  Tools > Update Parameters From Databases (coverings selected) fills it today. To do: find
+  where Altium keeps a covering's description (a record property such as
+  `ComponentDescription`, as on associated parts?), write that, read it back from the saved
+  file in a test on the synthetic fixture, and correct the tool description.
 0. **Done and committed 2026-12-01: `add_harness_wiring(new_connectors=[...])`** places a harness
    connector from a CSV-backed DbLib by part number (method and dead ends:
    `references/wirdoc-format.md` "Placing a connector from a DbLib"; decision revised in
