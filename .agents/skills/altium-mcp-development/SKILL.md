@@ -134,7 +134,8 @@ detail for the designators you list. Read it against what the operation was supp
 
 Some patterns are **normal Altium serialization**, not bugs - check `references/wirdoc-format.md`
 before "fixing" them (e.g. every cavity component is written twice with the same UniqueID, so its
-parameters appear twice; text with non-ASCII exists in a plain and a `%UTF8%` field).
+parameters appear twice; text with non-ASCII exists in a plain and a `%UTF8%` field). Script API,
+bridge and layout findings that are not file format: `references/altium-api-findings.md`.
 
 Finally, for anything visual (routing, labels, graphics) take a screenshot of the scratch document
 (`get_screenshot(view_type="sch", document_path=...)`) and look at it.
@@ -228,7 +229,7 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
   `Point` are interactive. Draftsman's script API is `DraftsmanServer` (unit `RT_Draftsman`:
   pages, items, `PointToScreen`); its WPF view ignores posted wheel messages and posted
   modifier keys, so `get_screenshot` scrolls it with real wheel input, only while the user
-  is idle and with Altium raised but never activated (HANDOVER session 25). Never take the
+  is idle and with Altium raised but never activated (`HANDOVER_LOG.md` session 25). Never take the
   user's foreground or cursor while they work: their clicks and keys land in Altium.
 - An interface missing from the scripting docs: read its members and parameter names from
   the .NET metadata (`System\Altium.Edp.Interfaces.dll`, namespace `Rt_*` / `RT_*`, e.g. with a

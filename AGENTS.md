@@ -36,8 +36,9 @@ absolute paths.
 ## Working on the server
 
 - Read `.agents/skills/altium-mcp-development/SKILL.md` (how a call flows, testing on
-  scratch copies, verifying writes, DelphiScript survival) and `HANDOVER.md` (history,
-  decisions, failed approaches, open bugs) before changing anything.
+  scratch copies, verifying writes, DelphiScript survival), `HANDOVER.md` (state, open
+  work, watchouts) and `docs/DECISIONS.md` (decisions, failed approaches) before changing
+  anything. Session history is in `HANDOVER_LOG.md`: grep it, never read it whole.
 - One Altium operation at a time: every server process and agent shares one Altium and
   one exchange folder (`C:\Users\Public\altium_mcp`).
 - Never test a write on a real document: use renamed scratch copies, diff them, close

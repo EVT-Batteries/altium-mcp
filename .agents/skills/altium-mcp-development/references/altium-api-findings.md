@@ -1,0 +1,170 @@
+# Altium API and file-format findings (harness documents)
+
+Non-obvious findings from developing the harness tools, moved verbatim out of `HANDOVER.md`
+("Gotchas / non-obvious findings") on 2026-11-30. They partly overlap `wirdoc-format.md`, which
+holds the file formats in full. `§5` below is "Approaches that failed" in `docs/DECISIONS.md`;
+`§7` the module map in `HANDOVER.md`. Add new findings under the matching heading.
+
+## General
+- **One Altium operation at a time.** Recovery is automatic; if a result still says
+  `executor_wedged: true`, stop and ask the user.
+- **The bridge runs one merged script file** (since session 17, upstream's
+  `script_bundle.py`; `C:\Users\Public\altium_mcp\bridge\Altium_API_<hash>.pas`): global
+  `var` / `const` names and routine names must be unique across ALL units, routines start
+  at column 0 and end at a column-0 `end;`, no code outside routines / var / const blocks,
+  and no two routines may call each other (cycle). Check a Pascal change with
+  `script_bundle.bundle_text(script_bundle.project_units('server/AltiumScript/Altium_API.PrjScr'))`
+  before running it. The bundler orders routines callees-first, so "define a function above
+  its caller" only matters for the project fallback (used when the bundle cannot be built).
+- **Register new tools with `_tool()`** (`_tool(read_only=True)` for readers), never bare
+  `mcp.tool()`: it sets `structured_output=False` (otherwise mcp sends each result twice).
+- Upstream's sandbox lint refuses e.g. `List1 := TStringList.Create` / `List1.Free` (the
+  sandbox owns `List1..List3`: use `.Clear`).
+- **DelphiScript: define a function above its first caller in the same unit** (calling one defined
+  further down pauses at runtime). Units in `Altium_API.PrjScr` order: ... `other_utils.pas` (Doc3),
+  `schematic_utils.pas` (Doc4), `Altium_API.pas` (Doc5); later units may call earlier ones.
+- `.pas` files are CRLF in the working tree (git `i/lf w/crlf`); edit with tools that keep CRLF.
+- **Never `Client.OpenDocument` an open doc** (reloads from disk); `FindOpenDocument` first.
+- Coordinates: files in DXP units (1 = 10 mils); write tools take mils; internal coord = 10000/mil;
+  lengths (`LengthLong`, `Physical*`) are internal coords: mm = coord / 10000 * 0.0254.
+- Bash heredoc + `< /dev/null` on the same python command: stdin goes to /dev/null and python starts
+  a REPL (hangs). Write scripts to files in the scratchpad instead.
+- **Multi-part connectors (found session 9 on a two-part fuse holder, parts A = sockets
+  1-10, B = 11-20; fixed session 12).** Each placed
+  part is its own component object (own UniqueID) carrying *all 40 pins*; only the pins whose
+  `OwnerPartId` = the part's `CurrentPartId` are visible, the others sit hidden at the same
+  relative positions (a hidden pin can share a visible pin's hot end). Every lookup by
+  designator + pin must use the part showing the pin (`FindComponentWithPin`); renaming one part
+  must rename all (`SiblingParts`). Before session 12 cavity parts landed on hidden pins and sync
+  stacked them there (no rename workaround needed any more).
+- **Cavity parts, wire parameters and ERC:** what `sync_harness_library` writes is saved, but
+  Altium's compiler (`get_erc_violations`) keeps the old state ("Unspecified connector cavities -
+  no part choice for active pins", "Mismatched parameters in connected wire segments") until the
+  document is reloaded; `add_harness_wiring(relink=True)` reloads it, and sync now does so
+  itself (session 12). A connector modelled as a single part (ring lugs, PartNumber on the lug itself)
+  always gets this warning when wired: its one cavity is empty by design (adding the lug as crimp
+  would count it twice in the BOM).
+- **Checker and duplicate designators:** `check_harness_wiring` keys wires by designator, so two
+  unannotated `W?` wires merge: a twist on such a pair reports wrong hook positions and a label
+  "off its wire". Annotate the wires before trusting those warnings. Identical `X?` connectors
+  also gave a false `through_connector` error (session 13; gone once annotated).
+- **In-memory ObjectIds on a wiring diagram (probed session 13):** the document is 79 (a plain
+  schematic is 32), text label 22, rectangle 4, note 2, image 11, text frame 13, template 42,
+  document parameter 27, harness connector 81, wire 82. (File RECORD numbers differ: label 4,
+  rectangle 14, image 30, note 209.) Sheet-owned objects have `Container.ObjectId` = 79.
+- **`Replicate` keeps every UniqueId** (object, pins, parameters): a copy must renew them
+  (`RenewUniqueIds`, `SetState_UniqueId`), or pins share ids across sheets.
+- **A `.WirDoc` opened outside its harness project** (`Client.OpenDocument` on a free file) loads
+  as an empty plain schematic (ObjectId 32, only document parameters). Test on scratch copies
+  inside a scratch `.PrjHar` (copy the project file, keep `[Document*]` of the copied sheets,
+  rename their paths), and ask the user to close that project afterwards.
+
+## `.LdrDoc` format and API (verified 2026-10-21 on a scratch copy, Altium 26.7.1)
+- Open kind: `Client.OpenDocument('HarnessLayoutDrawing', path)`; `SchServer.GetSchDocumentByPath`
+  works, document `ObjectId = 80`. Open the scratch **project** first (`WorkspaceManager:OpenObject`,
+  `ObjectKind=Project`) so the LdrDoc has its wiring diagram.
+- OLE streams: `FileHeader` (records), `HarnessConnectionPointConnector` (zlib after a header:
+  int32 version, int32 CP count, per CP: pstr uid, int32 n, per object: pstr uid, int32 pin count,
+  pin ids; pstr = length byte + latin-1 text; the pin ids are not referenced anywhere else),
+  `Storage` (embedded images/models), `Additional`.
+
+| RECORD | API ObjectId | Object | Key fields |
+|---|---|---|---|
+| 106 (top-level) | 81 | connector | `Location`, `Orientation` (0-3), `IsMirrored`, `WiringDiagramOriginUniqueId`, `DesignItemId`; child 41 `LayoutDrawingSymbolModel<n>` with `IsImageParameter=T` and `Text` = `ViewName=..|ViewSide=eTopView|Rotation=eRotate0|Zoom=1|Width|Height|MainModel=True|ViewType=ePhysicalView|...` (its own `Location`) + child RECORD 30 image |
+| 113 | - | pin | `WiringDiagramOriginUniqueId`, `ConnectedWireUniqueId<n>` |
+| 110 | 85 | connection point | `Location`, `Orientation`, `Style` (0 circle, 1 square, 2 insulator), `ShowName`, `Text=CP1`, `ConnectedBundleUniqueId<n>`; designator = child 34 (`CP_J1` for a connector's own CP, `CP1` for a new one) |
+| 111 | 86 | bundle | `LocationCount`, `X1..`/`Y1..`, `LineWidth`, `Length` (DXP), `LengthLong`, `DrawnLength`, `IsLengthSetManually`, `ShowBreakSymbol`, `EndVertex1/2ConnectedObjectUniqueID` (= CP uids); children 34 Designator, 41 Comment / Description / `LengthParameter` |
+| 128 | 104 | covering | `Thickness`, `BorderWidth`, `AreaColor`, `Transparent`, `Length`, `PhysicalStartDistance`, `PhysicalEndDistance`, `PhysicalLength`, `CoveredItemsCount`, `CoveredItemType=86`, `CoveredItemId<i>` (0-based), `DesignItemId`; child 34 designator |
+| 109 | 84 | layout label | `Location`, `Text`, `Alignment`, `TextColor`, `AreaColor`, `DesignItemId`; children 34 designator (auto `L1`), 41 Comment |
+| 115 | 90 (eHarnessWireData) | wire (no geometry) | `Name`, `Comment`, `Description`, `Color`, `DesignItemId`, `EndVertex1/2ConnectedObjectUniqueID` (layout pin / splice uids), `ConnectedTwistUniqueId<n>`; when not default: `LengthType` (0 calculated, 1 user, 2 MCAD), `Length`/`LengthLong`, `UserLength`, `LengthOffset`, `BundlesToGoThroughUniqueIdsCount`/`BundleToGoThroughUniqueId<n>` |
+| 41 + `IsImageParameter=T` | 100 (eImageParameter) | connector view | child of the connector; name `LayoutDrawingSymbolModel<n>`; child RECORD 30 = rendered picture (`EmbedImage=T`, bitmap in `Storage`); no library path / model name stored (resolved from the connector's PCBLIB implementation at render time) |
+| 116 / 120 / 122 | ? | splice / no-connect / twist | `Designator`, `WiringDiagramOriginUniqueId`, `ConnectedWireUniqueId<n>`; no location (they live in connection points) |
+| 105 / 39 / 28 / 30 | - | sheet header / template (`.LdrDot`) / text frame / image | template objects are owned by the RECORD 39 |
+
+- Every imported connector gets its own connection point (CP_<designator>) holding it and all its
+  pins. **Splices are in no CP after import** -> wires to splices stay unrouted until a CP holds the
+  splice (`CP.AddConnector(spliceUid)` works, persisted in the stream).
+- **Bundle creation (works):** `SchObjectFactory(86, 1)`, `Location`, `VerticesCount`,
+  `Vertex[i] := Point(MilsToCoord(x), MilsToCoord(y))`, register + `SCHM_PrimitiveRegistration`.
+  Ends must sit exactly on CP locations. End connections + length were live for the first two
+  bundles, but one bundle (designator set via `Obj.Designator.Text` **before** registering) saved
+  unconnected with length 0 and only connected after close + reopen -> always set designators after
+  registering and reload before verifying.
+- Bundle props (work): `Obj.Designator.Text`, `Obj.Comment.Text`, `SetState_IsLengthSetManually`,
+  `SetState_Length(coord)`, `SetState_ShowBreakSymbol`, `LineWidth`, `GetState_Length`,
+  `GetState_DrawnLength`, `GetState_EndVertex1/2ConnectedConnectionPointUniqueId`.
+- **CP (works):** factory(85), `Location`, `SetState_Style(n)`, `GetState_ConnectorsCount`,
+  `GetState_Connector(i).GetState_UniqueId` / `.GetState_PinsCount`, `AddConnector(uid)`
+  (tested with a splice uid), `RemoveConnector(uid)` (call reached; result not yet read back),
+  `GetState_ConnectedBundlesCount`. A CP dropped on a bundle splits it (GUI behaviour).
+- **Covering (works):** `F := SchObjectFactory(104, 1); F.AddBundleItem(Bundle)` (also
+  `AddConnectionPointItem(CP)`, `AddComponentItem(Comp, FirstPin, LastPin)`, `RemoveAllItems`),
+  register, then `BeginUpdate; SetState_PhysicalStartPointDistance(c); SetState_PhysicalEndPointDistance(c);
+  SetState_Thickness(n); EndUpdate`; `DesignItemId`; `Designator` property works. Semantics:
+  `PhysicalLength = covered length + start + end` -> **negative offset = inset from that end,
+  positive = extends past it** (verified visually: -1000/-2000 mils inset the drawn covering).
+- **Layout label (works):** factory(84), `Location`, `Text`, register, `Designator.Text`,
+  `DesignItemId`, `Orientation`, `GetState_ShowOnlyFirstLine` / `SetState_ShowOnlyFirstLine`,
+  `SetState_Alignment`, `SetState_TextColor`, `SetState_ComponentKind`.
+- Script-facing interfaces are `Rt_Schematic.ISch_Harness*` in
+  `C:\Program Files\Altium\ADAgile\System\Altium.Edp.Interfaces.dll` (not the `SCH.*` SDK ones, not
+  `SCHInterfaces.*`). Dump members / signatures with the scratch scripts in §7
+  (`dump_meta.ps1 <dll> '<type regex>' -Members`, `sig.ps1 <dll> '<type regex>' '<method regex>'`;
+  ECMA type codes: 08 = I4, 0a = I8, 05 = U1, 02 = bool, 0e = string).
+- Session 3 probes: connector `MoveToXY` + `Orientation` move its views but put its CP somewhere
+  unrelated (dashed line) -> tool places the CP; CP `Location :=` leaves its designator behind,
+  `MoveToXY` moves it; moving a CP does NOT move bundle vertices, and on reload a bundle end off
+  its CP is disconnected (links are positional, computed on load); `RemoveConnector` and
+  `RemoveSchObject` on a bundle work; `SourceLibraryName` works on coverings and labels;
+  `TStringList.AddObject` with interfaces cannot be read back. Full list: `wirdoc-format.md`.
+- Closing a layout drawing's tab and reopening it (`WorkspaceManager:CloseObject` on the file +
+  `Client.OpenDocument`) does NOT re-import the file, but it did recompute bundle links (session
+  3 relied on that and it worked). Closing + reopening the project re-imports.
+
+## Physical views and wire lengths (session 4, from decompiling + live probes)
+Decompiled with ILSpy (`ilspycmd` 9.0 NuGet package run with the installed .NET 8 runtime:
+`dotnet <pkg>/tools/net8.0/any/ilspycmd.dll -p -o <out> <dll>`). Useful assemblies in
+`C:\Program Files\Altium\ADAgile\System\`: `Altium.Sch.DataModel` (engine objects, file format
+`FileFormatV5`, `PhysicalModelUtils`, `SchPhysicalModelsOwnerImplementation`, `FootprintRetriever`,
+`SchDataImporterDocumentV5`), `Altium.Har.Core` (wiring -> layout sync), `Altium.Har.LayoutDrawing`
+(server document: `FileSave` -> `UpdatePhysicalModels` only embeds model files),
+`InteractiveProperties.Providers.Harness.*` (Properties panel), `Altium.Edp.Interfaces`
+(`Rt_Schematic` = script interfaces, `SCHInterfaces` = internal, not scriptable).
+- **How Altium draws a physical view:** a connector shows its symbol unless it has a main image
+  parameter (`IsMainModel`); `UpdatePhysicalModel(param)` renders a bitmap of the footprint's 3D
+  model (`PcbLibraryUtils.Create3DModelBitmap`, 50 x 50 mm box, rotated with the connector) into a
+  child image and centres it on the connector. The footprint is found by `FootprintRetriever` from
+  the connector's DbLib part + its current PCBLIB implementation.
+- **Recipe that works from DelphiScript (verified on P2 of the scratch copy, picture checked):**
+  1. `P := SchServer.SchObjectFactory(100, eCreate_Default); P.Name := 'LayoutDrawingSymbolModel1';
+     P.IsHidden := False; Conn.AddSchObject(P)` + `SCHM_PrimitiveRegistration`; save.
+  2. Close the project (`WorkspaceManager:CloseObject`, `ObjectKind=Project`, `PromptToSave=False`),
+     reopen it (`WorkspaceManager:OpenObject`), open the drawing: the import
+     (`SchDataImporterDocumentV5.UpdatePhysicalModelsAfterImport`) makes the first image parameter
+     of a connector without a main one the main model.
+  3. Update the connector from its library: `PN := Conn.DesignItemId; Conn.DesignItemId :=
+     'MCP_TMP_REFRESH'; Conn.PreProcess_Import_FromUser; Conn.DesignItemId := PN;
+     Conn.PostProcess_Import_FromUser` (`SchComponent.UpdateFromLibraryIfNecessary` updates when the
+     part number changed since PreProcess; for harness components it ends in
+     `FootprintRetriever.UpdateModels()` = renders every image parameter). Save.
+  Without step 2 the picture is rendered but sits at the sheet origin and is not shown.
+  Shortcut that also works: `Replicate` an existing main image parameter of another connector,
+  add the copy, then step 3 (copies `IsMainModel=True`) - needs one physical connector already.
+- **Side effects of step 3** (= Altium's own update from library): the connector's pins and
+  symbol primitives in the layout get new UniqueIDs (pins keep `WiringDiagramOriginUniqueId` and
+  wire links; wire routes, CP assignment and the CP stream pin ids were unchanged in the diff),
+  `ComponentDescription` and DB parameters refreshed from the DbLib. If the part is not in its
+  library the update fails and leaves the placeholder part number: `RefreshFromLibrary` restores it.
+- **Symbol view:** hide every image parameter (`IsHidden := True`), as the GUI switch does;
+  never remove one by script (stale main-model cache -> .NET NullReference dialog, session 5).
+- **View options** (side top/bottom/front/..., zoom, rotation, line view `eLineView`): stored in
+  the data fields, settable only through the GUI (the text is overwritten at save). Copying a
+  parameter with `Replicate` carries them.
+- **Wire lengths:** wire data objects (ObjectId 90) are iterable from the document;
+  `SetState_Length(coord)` sets `Length` and `LengthType = eMCADCoDesigner` (2) = fixed total length
+  (`GetTotalLength`: calculated -> routed + `LengthOffset`, user -> `UserLength`, MCAD -> `Length`);
+  `SetState_Length(0)` -> calculated again. Verified live. `GetState_AutogeneratedLength` reads 0
+  from a script (computed lazily by the GUI), so routed lengths stay computed in Python.
+- **Other LdrDoc objects** placed by the GUI: notes (`eNote`) and text frames (plain schematic
+  primitives; text frame = RECORD 28, note record not checked); tables belong to the Draftsman
+  drawing (.HarDwf), not the LdrDoc. Not supported by the tool yet.
