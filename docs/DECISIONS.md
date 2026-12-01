@@ -18,6 +18,13 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   `DesignItemId` changes between `PreProcess_Import_FromUser` and `PostProcess_Import_FromUser`
   (`new_connectors`, HANDOVER item 0). Copying a whole `.WirDoc` on disk would duplicate every
   UniqueId inside one project.
+- **Stay on this fork; replace the per-call X2.EXE launch by a resident script** (user,
+  2026-12-01): Altium forces itself to the front on every `RunScriptFile` launch (measured;
+  `X2.EXE` imports `AttachThreadInput` / `SetForegroundWindow`), whatever the launcher. Restarting
+  on `salitronic/eda-agent` (resident bridge, no harness support) would mean porting and
+  re-verifying every harness tool; instead sync with upstream, port the resident-bridge idea
+  (eda-agent credited) and keep the harness code bridge-independent and PR-ready. Plan:
+  `docs/PLAN_BRIDGE_PUMP.md`.
 - **No automatic router** (session 8): the agent routes by the drawing style, `check_harness_wiring`
   proves it.
 - **Layout objects are tracked by UniqueID, designators only name them** (session 14): an

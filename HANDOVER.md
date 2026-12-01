@@ -11,6 +11,7 @@ generically, and their own state lives in the workspace that uses the server.
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Key decisions and why; approaches that failed (**don't retry them**) |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) (dev skill) | Non-obvious Altium behaviour: bridge and DelphiScript rules, multi-part connectors, ObjectIds, `.LdrDoc` records and script API, physical views, wire lengths |
 | [`references/wirdoc-format.md`](.agents/skills/altium-mcp-development/references/wirdoc-format.md) (dev skill) | File formats: wiring diagrams, layout drawings, views, connection point pins, Draftsman lengths |
+| [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) | Next run: upstream sync, resident bridge (pump), PR-ready harness code |
 | [`HANDOVER_LOG.md`](HANDOVER_LOG.md) | Session history 1-31 (archive: grep it by session number, tool name or date; never read it whole) |
 
 ## Current State
@@ -23,7 +24,7 @@ it **generic**.
 
 | Repository | Branch | HEAD | Working tree |
 |---|---|---|---|
-| `altium-mcp` | `feature/harness-support` | see `git log` | `new_connectors` work, uncommitted (item 0; the user commits) |
+| `altium-mcp` | `feature/harness-support` | see `git log` | committed by the user; plan for the next run: `docs/PLAN_BRIDGE_PUMP.md` |
 
 Unit tests on 2026-12-01: **508 passed, 7 skipped** (`uv run --with pytest python -m pytest
 server/tests -q`; no Altium, no design files).
@@ -73,7 +74,7 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
 
 ## Active / Blocked
 
-0. **Done 2026-12-01, uncommitted: `add_harness_wiring(new_connectors=[...])`** places a harness
+0. **Done and committed 2026-12-01: `add_harness_wiring(new_connectors=[...])`** places a harness
    connector from a CSV-backed DbLib by part number (method and dead ends:
    `references/wirdoc-format.md` "Placing a connector from a DbLib"; decision revised in
    `docs/DECISIONS.md`). Code: `PlaceNewHarnessConnector` / `OwnParameterText` and the
@@ -85,23 +86,12 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
    a mixed call (lookup, two-part holder, duplicate designator, crimp and wire on the new pins)
    in 6.5 s with no dialog, result read back from the file and diffed (no wire or UniqueID
    changed, no duplicate parameters), screenshot; an unknown part refused in 2 s without Altium.
-   Left: the user commits; the IDE restart loads it into the running server.
-   - **Focus (separate task)**: the user reported Altium taking the foreground while they worked. Every bridge /
-     sandbox run launches `X2.EXE -RScriptingSystem:RunScriptFile`, which activates Altium;
-     scripts call `Client.ShowDocument`. Candidate fix: remember the foreground window before the
-     launch and give it back once the script has started (`win32` `SetForegroundWindow` with the
-     `AttachThreadInput` workaround, as `_bring_to_front` does), or start `X2.EXE` with
-     `SW_SHOWNOACTIVATE`. Measure first which step takes the foreground (log
-     `GetForegroundWindow` before / after the launch and after the run). Tools that never touch
-     Altium: `check_harness_wiring`, `check_schematic`, `get_harness_drawing_data`,
-     `get_multiboard_data`, `get_outjob_settings`, `get_server_status`,
-     `get_symbol_placement_rules`, `ensure_altium_script_skill`, and `get_harness_data` /
-     `get_erc_violations` given a harness file. Every other tool runs a script; `get_screenshot`
-     raises Altium (z-order only, activates it only when minimized) and, for a `dwf` zoom, uses
-     the real mouse wheel after 2 s of user idle.
-   - **Bridge and modal boxes**: a modal Altium message box in a bridge run holds the script
-     until the 120 s watchdog (the result is then written just after). The sandbox's dialog
-     answering does not cover the bridge; consider answering Error boxes there too.
+   - **Next: [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md)** (user decision
+     2026-12-01, planned as an unattended run): sync with upstream `coffeenmusic` main, then a
+     resident Altium script woken by a window message instead of one X2.EXE launch per call
+     (Altium forces itself to the front on every launch: measured, `dev/focus_probe.py`), then
+     PR-ready encapsulation of the pump and the harness tools. Also covers the modal-box watch
+     (a modal Altium box holds a bridge run until the 120 s watchdog).
 
 Other open work, none of it blocking the tools above:
 
@@ -129,7 +119,7 @@ Other open work, none of it blocking the tools above:
 
 ## Next Steps
 
-0. Item 0 focus fix (measure first), as its own task.
+0. Run [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) (kickoff checklist with the user first).
 1. Item 1 on a scratch copy of a design with a multi-part connector.
 2. Item 6 (small, removes a recurring mistake when building a zoom from read data).
 3. Item 4 probe, then decide whether the stored projections can go.
