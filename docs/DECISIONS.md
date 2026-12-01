@@ -25,6 +25,18 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   re-verifying every harness tool; instead sync with upstream, port the resident-bridge idea
   (eda-agent credited) and keep the harness code bridge-independent and PR-ready. Plan:
   `docs/PLAN_BRIDGE_PUMP.md`.
+- **Two DbLib readers, two modules** (upstream sync, 2026-12-01): upstream added its own
+  `server/dblib.py` (Excel-backed libraries, `edit_schematic` part placement). It keeps that
+  name unchanged; the fork's CSV reader is `server/csv_dblib.py`. Upstream changes to
+  `dblib.py` then merge without conflicts; upstream's `read_dblib` does not return the CSV
+  connection string, so its helpers are not reused. Review:
+  `docs/UPSTREAM_SYNC_2026-12-01.md`.
+- **Screenshots raise Altium without activating it, also after the foreground guard**
+  (upstream sync, 2026-12-01): upstream's `view_type` capture lets Altium keep the foreground
+  for the focusing command and activates it for the capture. The merge keeps the fork's way:
+  the focusing command runs with the guard, the capture raises Altium above the other windows
+  without activation (`altium_wanted()` first, so a running guard does not cover it), then
+  lowers it or hands the foreground back. Minimized Altium: restored and activated.
 - **No automatic router** (session 8): the agent routes by the drawing style, `check_harness_wiring`
   proves it.
 - **Layout objects are tracked by UniqueID, designators only name them** (session 14): an

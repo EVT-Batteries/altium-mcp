@@ -17,7 +17,7 @@ generically, and their own state lives in the workspace that uses the server.
 ## Current State
 
 **Goal**: make the `altium-mcp` server (branch `feature/harness-support`, fork of
-coffeenmusic/altium-mcp, upstream merged up to v0.7.0) reliably create, edit, sync and verify
+coffeenmusic/altium-mcp, upstream merged up to v0.8.0 on branch `sync/upstream-2026-12-01`) reliably create, edit, sync and verify
 **Altium Designer 26.7.1 harness projects** (`.PrjHar`, `.WirDoc`, `.LdrDoc`, `.HarDwf`) and
 multi-board schematics using a **fully local CSV-backed DbLib** (`*-db.csv` + `.DbLib`), and keep
 it **generic**.
@@ -26,8 +26,18 @@ it **generic**.
 |---|---|---|---|
 | `altium-mcp` | `feature/harness-support` | see `git log` | committed by the user; plan for the next run: `docs/PLAN_BRIDGE_PUMP.md` |
 
-Unit tests on 2026-12-01: **508 passed, 7 skipped** (`uv run --with pytest python -m pytest
+Unit tests on 2026-12-01: **508 passed, 7 skipped** on `feature/harness-support`; **797 passed,
+7 skipped** after the upstream v0.8.0 merge (`uv run --with pytest python -m pytest
 server/tests -q`; no Altium, no design files).
+
+**Upstream sync (Phase 1 of the plan), 2026-12-01**: merge `b912487` on
+`sync/upstream-2026-12-01` (worktree; not yet on `feature/harness-support`), done without
+Altium. Review, conflict resolutions, behaviour changes and the **live checks still to run**:
+[`docs/UPSTREAM_SYNC_2026-12-01.md`](docs/UPSTREAM_SYNC_2026-12-01.md). In short: the CSV DbLib
+reader is now `server/csv_dblib.py` (upstream owns `dblib.py`, an Excel reader); every launch
+hands the foreground back (`foreground_guard.py`), deliberate raises call
+`foreground_guard.altium_wanted()`; `get_screenshot` has upstream's `target=` form beside the
+fork's `view_type` + `document_path` / `zoom` form.
 
 Tools that are done, committed and verified live:
 
@@ -126,11 +136,15 @@ Other open work, none of it blocking the tools above:
    tool and `get_screenshot(zoom)` take mils. Report mils (or both, labelled).
 7. Optional: move the open / import / save of `import_harness_changes` into the bridge (the
    sandbox flow works).
-8. `main.py` has about 50 pre-existing ruff findings: compare counts before and after a change.
+8. `main.py` has pre-existing ruff findings (221 from the repository root after the v0.8.0
+   merge, most in upstream code): compare counts before and after a change.
 
 ## Next Steps
 
 0. Run [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) (kickoff checklist with the user first).
+   Phase 1: the merge is done; run the live checks of
+   [`docs/UPSTREAM_SYNC_2026-12-01.md`](docs/UPSTREAM_SYNC_2026-12-01.md), then the user merges
+   `sync/upstream-2026-12-01` into `feature/harness-support`.
 1. Item 1 on a scratch copy of a design with a multi-part connector.
 2. Item 6 (small, removes a recurring mistake when building a zoom from read data).
 3. Item 4 probe, then decide whether the stored projections can go.
