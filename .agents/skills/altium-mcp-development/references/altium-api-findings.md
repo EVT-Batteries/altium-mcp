@@ -98,7 +98,13 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
    watchdog sent `EditScript:Stop`, which cleared it **and ended the pump** (its window was
    gone). The next command in `auto` started a new pump (4.6 s) and succeeded. So the server
    takes the pump out of use after every Stop, and a launched X2.EXE does not keep the pump
-   alive across a Stop. Altium closing with the pump resident: not tested (needs the user).
+   alive across a Stop. A command that **hung** while running in the pump
+   (`create_footprints_batch`, which also hangs by launch) behaved worse: the watchdog's Stop
+   raised "Access violation ... in module 'ScriptingSystem.DLL'" (an "Error" box of class
+   `TShowException`, "Send and Close"); Altium survived, launches kept working, but every new
+   pump start (`RunScript` of the pump project) was refused with "Another script executing
+   now" for the rest of that Altium session. Altium closing with the pump resident: not
+   tested (needs the user).
 9. **Other scripts**: a launched `RunScriptFile` still runs while the pump is resident, and
    the pump survives it. Stop + restart in the same Altium session works (new token);
    negligible handle cost.

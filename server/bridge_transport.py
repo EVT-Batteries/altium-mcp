@@ -4,7 +4,7 @@ Every bridge command is a request.json in the exchange folder that the bridge
 script (`Altium_API.pas` `Run`) reads, deletes and answers in response.json.
 This module only decides how Altium is told to run `Run`:
 
-* launch (`LaunchTransport` in `AltiumBridge`, the only way before the pump): one
+* launch (`LaunchTransport` in `AltiumBridge`, the default): one
   `X2.EXE -RScriptingSystem:RunScriptFile(<bundle>|Run)` per request. Altium
   takes the foreground for every launch (foreground_guard.py gives it back)
   and a busy Altium picks the request up after one to five seconds.
@@ -20,7 +20,7 @@ handler defined in the form's own unit. The code here and in
 `AltiumScript/pump/` is our own.
 
 Selection (`resolve_mode`): config.json `bridge_transport` or the environment
-variable ALTIUM_MCP_TRANSPORT = "launch" | "pump" | "auto"; DEFAULT_MODE (auto)
+variable ALTIUM_MCP_TRANSPORT = "launch" | "pump" | "auto"; DEFAULT_MODE (launch)
 when neither is set. Everything else about a request (exchange lock, request ids,
 progress file, response watchdog, stuck-script recovery) is the bridge's and
 the same for both transports.
@@ -52,7 +52,7 @@ LAUNCH, PUMP, AUTO = "launch", "pump", "auto"
 MODES = (LAUNCH, PUMP, AUTO)
 # The transport used when neither config.json nor the environment names one.
 # Becomes AUTO once the pump has been verified live.
-DEFAULT_MODE = AUTO
+DEFAULT_MODE = LAUNCH
 ENV_VAR = "ALTIUM_MCP_TRANSPORT"
 CONFIG_KEY = "bridge_transport"
 

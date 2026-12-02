@@ -198,8 +198,10 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
     sandbox recovery and refused-launch Error boxes are closed first. Otherwise ask the user
     to answer the named dialog.
   - Pump (`bridge_transport.py`): every `EditScript:Stop` (watchdog or sandbox recovery)
-    takes it out of use (`pump_ready.json` deleted), since the Stop may end its script while
-    its form lives on; a pump that does not pick a request up within 3 s too. `auto` starts it
+    takes it out of use (`pump_ready.json` deleted), since the Stop ends its script (measured:
+    its window is gone afterwards; a Stop of a command still running in the pump can raise an
+    access violation in ScriptingSystem.DLL, which the server closes, and block new pump
+    starts until Altium restarts); a pump that does not pick a request up within 3 s too. `auto` starts it
     again on a later command (at most 5 times per server, not within 120 s of a failed
     start); `bridge_pump(action="start")` resets both limits. A failed start that left a
     script-error box or "Select Item To Run" is cleaned up by the server. Its script project

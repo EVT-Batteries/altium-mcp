@@ -25,19 +25,25 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   re-verifying every harness tool; instead sync with upstream, port the resident-bridge idea
   (eda-agent credited) and keep the harness code bridge-independent and PR-ready. Plan:
   `docs/PLAN_BRIDGE_PUMP.md`.
-- **Pump transport: a generated script project, `auto` by default** (plan Phase 3,
-  2026-12-01, taken by the agent without the user: unreviewed; default flipped from `launch`
-  to `auto` the same night after the live regression suite passed through the pump: 175 of
-  175 steps, no launch, 0 of 45 wakes took the foreground, suite a third faster; Q8 measured:
-  `EditScript:Stop` ends the pump's script, `auto` restarts it on the next command). The pump is
+- **Pump transport: a generated script project, opt-in, `launch` stays the default** (plan
+  Phase 3, 2026-12-01/02, taken by the agent without the user: unreviewed). Live: the
+  regression suite passed through the pump (175 of 175 steps, no launch, 0 of 45 wakes took
+  the foreground, suite a third faster) and `auto` was the default for a while; set back to
+  `launch` because a command that **hung** while running in the pump, once stopped by the
+  watchdog, raised an access violation in `ScriptingSystem.DLL` and left the scripting engine
+  refusing every new pump start ("Another script executing now") until Altium restarts.
+  The server now closes that report and the refused start's box itself (unit-tested; closing
+  the report not verified live, the session could not start a pump to reproduce it), so
+  `auto` degrades to launching instead of blocking. Flip to `auto` once that is verified with
+  the user present (`DEFAULT_MODE` in `bridge_transport.py`). The pump is
   variant A of the prototype: a script project [bridge bundle, `amcp_pump_core.pas`,
   `AmcpPumpForm.pas` + `.dfm`] generated in the exchange folder and named after the hash of
   all four, started once with `RunScript`; the pump units live in `AltiumScript/pump/`, never
   in `Altium_API.PrjScr` (the launched bundle must not contain a form unit). Config
-  `bridge_transport` / `ALTIUM_MCP_TRANSPORT`: `launch` (one launch per command, as before;
-  set it to go back), `auto` is `DEFAULT_MODE` in `bridge_transport.py`, `pump` (pump only, a command
-  fails rather than launch) and `auto` (pump when its ready file, window, token and hash
-  match; else start it; else launch). Trade-offs: the project costs ~100 window handles per
+  `bridge_transport` / `ALTIUM_MCP_TRANSPORT`: `launch` (the default, `DEFAULT_MODE` in
+  `bridge_transport.py`: one launch per command), `auto` (pump when its ready file, window,
+  token and hash match; else start it; else launch) and `pump` (pump only, a command fails
+  rather than launch). Trade-offs: the project costs ~100 window handles per
   start and stays in the Projects panel until the user closes it (never by script); a
   Pascal change means one more start (new hash). Auto starts at most 5 times per server
   process and not within 120 s of a failed start, so two servers with different code (two

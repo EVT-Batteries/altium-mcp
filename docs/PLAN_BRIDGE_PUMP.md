@@ -146,7 +146,8 @@ in front before the launch).
 
 Status 2026-12-01: run live with a prototype (variant A, script project); gate passed (1: a
 project, not a file; 2: start shown, then hide; 3: 0 of 25 wakes took the foreground). Answers
-in `references/altium-api-findings.md` ("Resident bridge (pump)"); question 8 still open.
+in `references/altium-api-findings.md` ("Resident bridge (pump)"); question 8 answered the
+same night with the production pump (a Stop ends the pump; `auto` restarts it).
 
 ## Phase 3: integrate the pump (opt-in first)
 
@@ -166,8 +167,10 @@ in `references/altium-api-findings.md` ("Resident bridge (pump)"); question 8 st
 - Status 2026-12-01: implemented on branch `feature/bridge-pump` (`server/bridge_transport.py`,
   `server/AltiumScript/pump/`, tool `bridge_pump`, dialog pre-check for both transports,
   `dev/focus_probe.py pump`), unit-tested, verified live the same night (regression suite
-  through the pump, focus probe, hash restart, stop, Q8); default `auto`. Open: the checks
-  that need the user (script editor / click placement with the pump resident, Altium close).
+  through the pump, focus probe, hash restart, stop, Q8); default kept at `launch` after a hung
+  command through the pump blocked further pump starts (DECISIONS). Open: verify the
+  automatic close of the scripting engine's access-violation report, then flip to `auto`;
+  the checks that need the user (script editor / click placement, Altium close).
 
 ## Phase 4: make it PR-ready (encapsulation and docs)
 
@@ -193,8 +196,8 @@ reorganisation):
   where its tests are; README sections per tool family.
 - Status 2026-12-01: the three items above are done on branch `refactor/harness-modules`
   (`harness_tools.py`, `harness_drawing_tools.py`, `multiboard_tools.py`; `harness_wiring.pas`,
-  `harness_layout.pas`, `multiboard_document.pas`; decision in `docs/DECISIONS.md`), not yet
-  run live.
+  `harness_layout.pas`, `multiboard_document.pas`; decision in `docs/DECISIONS.md`), verified
+  live with the regression suite (results identical to the merged branch).
 - Before opening anything upstream: open an issue with the maintainer describing the pump and the
   harness support, and agree on the split.
 

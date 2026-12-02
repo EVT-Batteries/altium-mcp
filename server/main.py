@@ -784,6 +784,8 @@ class AltiumBridge:
             if not self._altium_running():
                 return ""
             if STUCK_MARKER.exists():
+                if _close_script_crash_boxes():
+                    time.sleep(0.5)
                 script_error = any(d.is_script_error for d in sandbox.altium_dialogs())
                 if script_error and _sandbox().recover().get("recovered"):
                     _clear_script_stuck()
@@ -854,7 +856,13 @@ class AltiumBridge:
                 if any(d.is_script_error for d in found):
                     _sandbox().recover()
                 for d in found:
-                    if d.cls == "TForm_RunScriptParameters":
+                    # The OK-only Error / Information box of a refused start
+                    # ("Another script executing now": seen after a stopped
+                    # pump command had ended in an access violation) is ours:
+                    # no dialog was open before the start (checked first), and
+                    # left open it would hold every later command.
+                    if d.cls == "TForm_RunScriptParameters" or (
+                            d.cls == "TMessageForm" and d.title in ("Error", "Information")):
                         win32gui.PostMessage(d.hwnd, win32con.WM_CLOSE, 0, 0)
             await asyncio.to_thread(clean_up)
         return window, why
@@ -2072,6 +2080,68 @@ def _window_process_name(hwnd) -> str:
         return ""
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _is_script_crash_box(cls: str, title: str, text: str) -> bool:
+    """Altium's access-violation report raised in its scripting engine.
+
+    When the watchdog stops a script that is still running inside the
+    resident bridge's click handler (a command that hung through the pump),
+    Altium can report an access violation in ScriptingSystem.DLL in an
+    "Error" box of class TShowException ("Send and Close"). It is the stopped
+    script's, not the user's; it holds Altium modal, so every later command
+    would be refused until someone closes it. Only that box qualifies: any
+    other exception report is left for the user.
+    """
+    return (cls == "TShowException" and title == "Error"
+            and "access violation" in text.lower() and "scriptingsystem" in text.lower())
+
+
+def _close_script_crash_boxes() -> list[str]:
+    """Close (its close box, no button) every _is_script_crash_box window of
+    Altium. Called only while a script of ours is marked stuck. Returns what
+    was closed."""
+    closed: list[str] = []
+    try:
+        pids = set(win_processes.pids_by_name("X2.EXE"))
+    except Exception:  # noqa: BLE001 - no Altium, nothing to close
+        return closed
+
+    def texts(hwnd: int) -> str:
+        parts: list[str] = []
+
+        def child(h: int, _: object) -> bool:
+            n = win32gui.SendMessage(h, win32con.WM_GETTEXTLENGTH, 0, 0)
+            if 0 < n < 4096:
+                buf = win32gui.PyMakeBuffer((n + 1) * 2)
+                got = win32gui.SendMessage(h, win32con.WM_GETTEXT, n + 1, buf)
+                parts.append(bytes(buf[: got * 2]).decode("utf-16-le", "replace"))
+            return True
+
+        try:
+            win32gui.EnumChildWindows(hwnd, child, None)
+        except Exception as e:  # noqa: BLE001 - a window that went away meanwhile
+            logger.debug(f"Reading a dialog's text failed: {e}")
+        return "\n".join(parts)
+
+    def top(hwnd: int, _: object) -> bool:
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        if win32process.GetWindowThreadProcessId(hwnd)[1] not in pids:
+            return True
+        cls, title = win32gui.GetClassName(hwnd), win32gui.GetWindowText(hwnd)
+        if cls == "TShowException" and _is_script_crash_box(cls, title, texts(hwnd)):
+            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            closed.append(f"{cls} '{title}'")
+        return True
+
+    try:
+        win32gui.EnumWindows(top, None)
+    except Exception as e:  # noqa: BLE001 - the check must never stop a command
+        logger.debug(f"Script crash box check failed: {e}")
+    if closed:
+        logger.warning(f"Closed Altium's script access-violation report(s) of a stopped command: {closed}")
+    return closed
 
 
 def _dismiss_altium_dialogs(message_boxes_only: bool = False):

@@ -144,7 +144,7 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(bt.resolve_mode("resident", {}), (bt.DEFAULT_MODE, "default"))
 
     def test_default_is_launch_until_verified(self):
-        self.assertEqual(bt.DEFAULT_MODE, bt.AUTO)
+        self.assertEqual(bt.DEFAULT_MODE, bt.LAUNCH)
 
     def test_blocking_reason(self):
         self.assertEqual(bt.blocking_reason([], None), "")
