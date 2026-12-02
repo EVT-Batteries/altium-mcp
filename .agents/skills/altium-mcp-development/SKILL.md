@@ -44,11 +44,18 @@ MCP tool (server/main.py or a tool module it imports, registered with _tool() /
                                      C:\Users\Public\altium_mcp\bridge.lock (shared by every
                                      server process), hung-Altium check; raises
                                      BridgeUnavailable (a TimeoutError) before anything is sent
+  -> _execute_command_locked         dialog pre-check (_altium_dialog_block: a known box, or the
+                                     main window disabled) refuses before anything is sent
   -> request.json (+ spec files)     in C:\Users\Public\altium_mcp\
-  -> X2.EXE -RScriptingSystem:RunScriptFile(bridge\Altium_API_<hash>.pas | Run)
+  -> transport (bridge_transport.py, config "bridge_transport" / ALTIUM_MCP_TRANSPORT):
+     launch: X2.EXE -RScriptingSystem:RunScriptFile(bridge\Altium_API_<hash>.pas | Run)
                                      every unit of Altium_API.PrjScr merged into one file by
                                      script_bundle.py (the project itself is only the fallback)
-  -> ExecuteCommand (Altium_API.pas) EnsureDocumentFocused (skip-list!) then `case CommandName of`
+     pump:   PostMessage WM_COMMAND to the resident form (bridge\pump\<hash>\AmcpPump_<hash>
+             .PrjScr: the bundle + AltiumScript/pump/ units, started once with RunScript);
+             its click handler calls the same Run. Not picked up in 3 s: request withdrawn,
+             pump forgotten, `auto` relaunches with a new request id (`pump` mode fails)
+  -> Run -> ExecuteCommand           EnsureDocumentFocused (skip-list!) then `case CommandName of`
   -> response.json                   polled by Python (120 s without progress, up to 30 min
                                      while the script reports progress); a command's own
                                      "success": false becomes the failure (_lift_failed_result)
@@ -57,7 +64,10 @@ MCP tool (server/main.py or a tool module it imports, registered with _tool() /
 - The single-file bundle needs unique routine and global `var` / `const` names across all
   units and no routines that call each other in a cycle. After a Pascal change, build it once:
   `script_bundle.bundle_text(script_bundle.project_units('server/AltiumScript/Altium_API.PrjScr'))`
-  (from `server/`); it raises on each of those problems.
+  (from `server/`); it raises on each of those problems. The pump units
+  (`AltiumScript/pump/`, every name `Amcp*`) are never in `Altium_API.PrjScr`: a form unit
+  does not compile in a file run. `bridge_transport.build_pump` checks them against the
+  bundle; after a change to either, the pump restarts on its next use (new hash).
 - Where the code lives: upstream's tools and the shared machinery (`AltiumBridge`,
   `_tool`, `_bridge_json`, `_get_active_harness_path`, screenshots) are in `main.py`; the
   harness tools in `harness_tools.py` (wiring diagrams, layout drawings, import),
@@ -181,6 +191,19 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
     stopped and the launch retried only while that marker exists; otherwise the result is
     "Altium did not start the command (not executed)" and nothing was stopped. Pass that on to
     the user rather than retrying.
+  - Dialog pre-check (both transports and the sandbox): a visible Altium dialog, or Altium's
+    main window disabled by one, refuses the command before anything is sent ("Altium shows
+    a dialog (...)"). A launch into a modal Altium starts a second X2.EXE stuck at "another
+    instance ... is busy". With the stuck marker set, a script-error box is answered by the
+    sandbox recovery and refused-launch Error boxes are closed first. Otherwise ask the user
+    to answer the named dialog.
+  - Pump (`bridge_transport.py`): every `EditScript:Stop` (watchdog or sandbox recovery)
+    takes it out of use (`pump_ready.json` deleted), since the Stop may end its script while
+    its form lives on; a pump that does not pick a request up within 3 s too. `auto` starts it
+    again on a later command (at most 5 times per server, not within 120 s of a failed
+    start); `bridge_pump(action="start")` resets both limits. A failed start that left a
+    script-error box or "Select Item To Run" is cleaned up by the server. Its script project
+    stays in Altium's Projects panel: the user closes it there.
 - Sandbox scripts are checked before they run: assigning an undeclared plain name is refused.
   Declare your own `var` block or use the scratch variables listed in the
   `run_altium_script` description (`S1..S9`, `I1..I9`, `B1..B3`, `F1..F4`, `Obj1..Obj9`,
@@ -312,7 +335,9 @@ Tests must never reach the live bridge. Follow the existing fixtures in
   `(command, params, timeout)` from `execute_command`, so compare `await_args.args[:2]`.
   `exclusive()` also calls `ensure_paths` and `sandbox.altium_hung` (real checks of the
   machine): patch them, as `tests/test_bridge_exclusive.py` does, when a test must not
-  depend on an installed or running Altium;
+  depend on an installed or running Altium; to run `_execute_command_locked` itself (transport
+  changes), follow `tests/test_bridge_transport.py`: exchange files patched into a temp folder,
+  a fake `Win32` for the pump window and a `serve()` that answers as `Run` does;
 - patch a name where the code under test looks it up: a tool module binds what it imports
   (`from main import EXCHANGE_DIR`, `from harness_layout import parse_ldrdoc`), so a
   `main.X` patch does not reach `harness_tools` / `harness_drawing_tools` /

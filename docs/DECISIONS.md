@@ -25,6 +25,37 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   re-verifying every harness tool; instead sync with upstream, port the resident-bridge idea
   (eda-agent credited) and keep the harness code bridge-independent and PR-ready. Plan:
   `docs/PLAN_BRIDGE_PUMP.md`.
+- **Pump transport: a generated script project, opt-in, launch stays the default** (plan
+  Phase 3, 2026-12-01, taken by the agent without the user: unreviewed). The pump is
+  variant A of the prototype: a script project [bridge bundle, `amcp_pump_core.pas`,
+  `AmcpPumpForm.pas` + `.dfm`] generated in the exchange folder and named after the hash of
+  all four, started once with `RunScript`; the pump units live in `AltiumScript/pump/`, never
+  in `Altium_API.PrjScr` (the launched bundle must not contain a form unit). Config
+  `bridge_transport` / `ALTIUM_MCP_TRANSPORT`: `launch` (default until verified live; the
+  flip to `auto` is `DEFAULT_MODE` in `bridge_transport.py`), `pump` (pump only, a command
+  fails rather than launch) and `auto` (pump when its ready file, window, token and hash
+  match; else start it; else launch). Trade-offs: the project costs ~100 window handles per
+  start and stays in the Projects panel until the user closes it (never by script); a
+  Pascal change means one more start (new hash). Auto starts at most 5 times per server
+  process and not within 120 s of a failed start, so two servers with different code (two
+  hashes) cannot restart it back and forth forever. The form starts shown and is hidden by
+  the server with `ShowWindow(SW_HIDE)` (a form hidden at start has no window to post to);
+  `offscreen` placement at start would avoid the flash but was not measured. The pickup
+  limit is 3 s (pump median 25 ms) and a missed pickup withdraws the request before any
+  fallback (single consumer of `request.json`, plus a 1 s grace watching `progress.txt`),
+  so a command never runs twice. Every `EditScript:Stop` forgets the pump (question 8 not yet
+  measured). Wakes are not posted while Altium's UI thread is in a menu, a move/size loop or
+  a mouse capture (waits up to 5 s; `auto` then launches, as before). `run_altium_script`
+  keeps launching (its recovery assumes a launched run; a nested run inside the pump's
+  handler worked but a paused one was not tested).
+- **Refuse before sending when Altium shows a dialog; launch without inherited handles**
+  (2026-12-01, after a live incident; unreviewed). A launch into an Altium with a modal
+  dialog open starts a second X2.EXE stuck at "another instance ... is busy", and a posted
+  wake would run in the dialog's loop: every bridge command and `run_altium_script` now
+  checks first (known dialog classes, or Altium's main window disabled, which any modal
+  dialog does) and names the dialog. With a stuck script of ours, its error boxes are
+  cleared first, as the relaunch path did. Every launch redirects stdin/stdout/stderr to
+  `DEVNULL` (an X2.EXE that became the GUI kept the server's stdio pipe open).
 - **Two DbLib readers, two modules** (upstream sync, 2026-12-01): upstream added its own
   `server/dblib.py` (Excel-backed libraries, `edit_schematic` part placement). It keeps that
   name unchanged; the fork's CSV reader is `server/csv_dblib.py`. Upstream changes to
@@ -118,4 +149,9 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   `GetState_ComponentKind` / `SetState_ComponentKind` (session 12).
 - Passing a `TList` item straight into a typed routine parameter (`Proc(List[j], ...)`) paused the
   script; assign it to a variable first (session 12).
+- **Pump as one bundled script file with a sibling `.dfm`** (`RunScriptFile`, 2026-12-01):
+  "Undeclared identifier: AmcpPumpForm"; a file run loads no form. **Pump started hidden**
+  (hidden through VCL by its start procedure): no window to post to. **Form created in
+  code** (no `.dfm`): not tried, run-time `OnClick` binding unverified and a wake into freed
+  script code may crash X2.EXE. Use the generated script project.
 - `pdftoppm` missing; render PDF pages with `uv run --with pymupdf python -I -c "..."`.

@@ -1,4 +1,4 @@
-# Altium API and file-format findings (harness documents)
+# Altium API and file-format findings (harness documents, bridge)
 
 Non-obvious findings from developing the harness tools, moved verbatim out of `HANDOVER.md`
 ("Gotchas / non-obvious findings") on 2026-11-30. They partly overlap `wirdoc-format.md`, which
@@ -60,6 +60,48 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   as an empty plain schematic (ObjectId 32, only document parameters). Test on scratch copies
   inside a scratch `.PrjHar` (copy the project file, keep `[Document*]` of the copied sheets,
   rename their paths), and ask the user to close that project afterwards.
+
+## Resident bridge (pump): live answers (2026-12-01, Altium 26.7, prototype of `bridge_transport.py`)
+The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitronic/eda-agent.
+1. **Form in a single-file run: no.** `RunScriptFile` on one bundled `.pas` with a sibling
+   `.dfm` of the same name fails: script error "Undeclared identifier: AmcpPumpForm" (the
+   sandbox-style recovery cleared it). A generated script **project** [bundle, core unit, form
+   unit + `.dfm`] started with
+   `X2.EXE -RScriptingSystem:RunScript(ProjectName=<prj>|ProcName=AmcpPumpForm.pas>AmcpPumpStart)`
+   works, 4.8 s per start on a loaded Altium. A form created in code (no `.dfm`) was not tried:
+   binding `OnClick` at run time is unverified and a wake into freed script code risks an
+   access violation in X2.EXE.
+2. **Visibility**: the wake works with the form shown, minimized, off-screen (`SetWindowPos`)
+   and hidden with `ShowWindow(SW_HIDE)` behind VCL's back. A form **started** hidden
+   (the prototype's `hidden` placement, hidden through VCL by the start procedure) has no window
+  to find, as if VCL never created the
+   handle, the pump is unreachable. So: start shown, hide from Python right after the ready
+   file appears (one brief flash per Altium session).
+3. **Foreground**: 0 of 20 pings and 0 of 5 `list_open_documents` through the pump took the
+   foreground; the launch path took it 6 of 6 (without the give-back guard).
+4. **Latency**: ping median 25 ms (min 18, max 34); `list_open_documents` 123 ms;
+   `get_project_info` 391 ms via the pump vs 4994 ms via a launch (pickup ~4 s on a loaded Altium).
+5. **Soak, 200 requests**: private bytes +0 MB, GDI +0, USER +0, kernel handles +5. No leak.
+6. **Whole bundle unchanged**: `get_project_info` gives the same result through pump and
+   launch, and names the design project, not the pump's script project. Commands that open,
+   close or reload documents not yet run through the pump.
+7. **Nested script run**: `ScriptingSystem:RunScriptFile` started from inside the pump's
+   handler ran (done 0.02 s after the handler returned), no dialog. `run_altium_script` still
+   launches its sandbox file: its recovery (`EditScript:Stop`, probes) assumes a launched run,
+   and a sandbox script that pauses in the debugger inside the pump's handler was not tested.
+8. **Run-time error inside a request, `EditScript:Stop`**: not yet tested. Assumed: a Stop may
+   end the pump's script while its form lives on, so the server takes the pump out of use
+   after every Stop and detects a dead pump by its window being gone or a request not picked
+   up within 3 s.
+9. **Other scripts**: a launched `RunScriptFile` still runs while the pump is resident, and
+   the pump survives it. Stop + restart in the same Altium session works (new token);
+   negligible handle cost.
+- **Modal dialog vs launch** (incident, same night): while Altium showed "Unsaved Changes",
+  an `X2.EXE -R...` launch did not reach it: a second Altium instance started and stopped at
+  "There is another instance of running, but it is busy at the moment. Cannot proceed with the
+  request." Check for a dialog before sending anything (both transports). A launched X2.EXE
+  also inherits the launcher's std handles: one that became the Altium GUI kept a pipe open;
+  launch with stdin/stdout/stderr redirected to `DEVNULL`.
 
 ## `.LdrDoc` format and API (verified 2026-10-21 on a scratch copy, Altium 26.7.1)
 - Open kind: `Client.OpenDocument('HarnessLayoutDrawing', path)`; `SchServer.GetSchDocumentByPath`

@@ -144,6 +144,10 @@ in `docs/DECISIONS.md` and implement the fallback instead: hand the foreground b
 launch (`_bring_to_front`-style `AttachThreadInput` + `SetForegroundWindow` to the window that was
 in front before the launch).
 
+Status 2026-12-01: run live with a prototype (variant A, script project); gate passed (1: a
+project, not a file; 2: start shown, then hide; 3: 0 of 25 wakes took the foreground). Answers
+in `references/altium-api-findings.md` ("Resident bridge (pump)"); question 8 still open.
+
 ## Phase 3: integrate the pump (opt-in first)
 
 - A transport interface in `AltiumBridge`: `LaunchTransport` (today's behaviour) and
@@ -159,6 +163,10 @@ in front before the launch).
   pump variant, a 200-request soak.
 - Docs: README (how it works, how to start it), dev skill §1 (call flow) and §5 (recovery),
   `references/altium-api-findings.md`, `docs/DECISIONS.md`.
+- Status 2026-12-01: implemented on branch `feature/bridge-pump` (`server/bridge_transport.py`,
+  `server/AltiumScript/pump/`, tool `bridge_pump`, dialog pre-check for both transports,
+  `dev/focus_probe.py pump`), unit-tested, not yet run live; default still `launch`. Live
+  checks: `HANDOVER.md` Next Steps.
 
 ## Phase 4: make it PR-ready (encapsulation and docs)
 

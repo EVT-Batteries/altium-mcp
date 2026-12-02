@@ -27,8 +27,9 @@ it **generic**.
 | `altium-mcp` | `feature/harness-support` | see `git log` | committed by the user; plan for the next run: `docs/PLAN_BRIDGE_PUMP.md` |
 
 Unit tests on 2026-12-01: **508 passed, 7 skipped** on `feature/harness-support`; **797 passed,
-7 skipped** after the upstream v0.8.0 merge (`uv run --with pytest python -m pytest
-server/tests -q`; no Altium, no design files).
+7 skipped** after the upstream v0.8.0 merge; **844 passed, 7 skipped** on
+`feature/bridge-pump` (`uv run --with pytest python -m pytest server/tests -q`; no Altium, no
+design files).
 
 **Upstream sync (Phase 1 of the plan), 2026-12-01**: merge `b912487` on
 `sync/upstream-2026-12-01` (worktree; not yet on `feature/harness-support`), done without
@@ -44,12 +45,23 @@ harness tools and bridge commands verbatim into modules and units of their own (
 below); same tool surface (only the tools/list order differs), bundle routines and tests.
 Not yet run live.
 
+**Bridge pump (plan Phases 2-3), 2026-12-01**: prototype run live (answers:
+`references/altium-api-findings.md` "Resident bridge (pump)"); integrated on branch
+`feature/bridge-pump` (on `refactor/harness-modules`), **opt-in, not yet run live**:
+`server/bridge_transport.py` (mode `launch` | `pump` | `auto` from config.json
+`bridge_transport` or `ALTIUM_MCP_TRANSPORT`, default `launch`; pump build, wake, start,
+withdrawal), Pascal in `server/AltiumScript/pump/` (never in `Altium_API.PrjScr`), tool
+`bridge_pump`, transport in `get_server_status`, `dev/focus_probe.py ... pump`. Also for the
+launch transport: a dialog pre-check refuses every command (and `run_altium_script`) while
+Altium shows a dialog, and launches no longer inherit the server's handles. Decisions (agent,
+unreviewed): `docs/DECISIONS.md`.
+
 Tools that are done, committed and verified live:
 
 - **Wiring diagrams** (`.WirDoc`): `add_harness_wiring` (wires, splices, no-connects, twists,
   cavity and associated parts, multi-part connectors, wire breaks; `copy_objects` copies placed
   connectors, frames, texts, notes and pictures from another sheet or project; `new_connectors`
-  places a DbLib connector by part number, item 0; `remove_objects`),
+  places a DbLib connector by part number, `references/wirdoc-format.md`; `remove_objects`),
   `sync_harness_library`, `check_harness_wiring`,
   `get_harness_data` (`region`, `fields`, `expected_lengths`).
 - **Layout drawings** (`.LdrDoc`): `edit_harness_layout` (connectors, physical views, connection
@@ -104,24 +116,11 @@ Live checks: `success: true`, `saved: true`, empty `not_found`; reread with `par
   where Altium keeps a covering's description (a record property such as
   `ComponentDescription`, as on associated parts?), write that, read it back from the saved
   file in a test on the synthetic fixture, and correct the tool description.
-0. **Done and committed 2026-12-01: `add_harness_wiring(new_connectors=[...])`** places a harness
-   connector from a CSV-backed DbLib by part number (method and dead ends:
-   `references/wirdoc-format.md` "Placing a connector from a DbLib"; decision revised in
-   `docs/DECISIONS.md`). Code: `PlaceNewHarnessConnector` / `OwnParameterText` and the
-   `NEWCONNECTOR` record in `harness_wiring.pas`; `_new_connector_lines` in `harness_tools.py` checks
-   every part in the document's DbLib first (an unknown part number opens Altium's modal "Could
-   not find component in available libraries." box, which held two bridge runs until the 120 s
-   watchdog) and defaults the comment to `=<key column>`; tests
-   `test_add_harness_wiring_new_connectors{,_refused}`. Verified live on a renamed scratch copy:
-   a mixed call (lookup, two-part holder, duplicate designator, crimp and wire on the new pins)
-   in 6.5 s with no dialog, result read back from the file and diffed (no wire or UniqueID
-   changed, no duplicate parameters), screenshot; an unknown part refused in 2 s without Altium.
-   - **Next: [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md)** (user decision
-     2026-12-01, planned as an unattended run): sync with upstream `coffeenmusic` main, then a
-     resident Altium script woken by a window message instead of one X2.EXE launch per call
-     (Altium forces itself to the front on every launch: measured, `dev/focus_probe.py`), then
-     PR-ready encapsulation of the pump and the harness tools. Also covers the modal-box watch
-     (a modal Altium box holds a bridge run until the 120 s watchdog).
+0. **Bridge pump**: the next work (`docs/PLAN_BRIDGE_PUMP.md`).
+   - **Next: [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md)**: upstream sync and
+     encapsulation done, pump integrated (Current State); open: the pump's live checks (Next
+     Steps 0), then Phase 4 PRs. Still open: a dialog a command raises *while it runs* holds
+     the bridge until the 120 s watchdog (only dialogs open before a command are refused).
 
 Other open work, none of it blocking the tools above:
 
@@ -152,16 +151,31 @@ Other open work, none of it blocking the tools above:
 
 ## Next Steps
 
-0. Run [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) (kickoff checklist with the user first).
-   Phase 1: the merge is done; run the live checks of
-   [`docs/UPSTREAM_SYNC_2026-12-01.md`](docs/UPSTREAM_SYNC_2026-12-01.md), then the user merges
-   `sync/upstream-2026-12-01` into `feature/harness-support`. Then review
-   `refactor/harness-modules` (`git diff --color-moved`), run a tool of each module live after
-   an IDE restart, and merge it.
-1. Item 1 on a scratch copy of a design with a multi-part connector.
-2. Item 6 (small, removes a recurring mistake when building a zoom from read data).
-3. Item 4 probe, then decide whether the stored projections can go.
-4. Items 3, 5 and 7 when a project needs them; item 2 after the user answers.
+0. **Pump live checks** (branch `feature/bridge-pump`, one call at a time, server restarted
+   after each config change; PowerShell `$env:ALTIUM_MCP_TRANSPORT = "pump"` before
+   `call_tool.py`, or `"bridge_transport"` in the data folder's `config.json`):
+   a. default `launch`: `get_server_status` shows `mode: launch`; one command works; with a
+      modal Altium dialog open a command is refused naming it, and no second X2.EXE appears;
+   b. `bridge_pump(action="start")`: one flash, window hidden, `AmcpPump_<hash>.PrjScr` in the
+      Projects panel, foreground given back, `status.pump.running: true`;
+   c. mode `pump`: the regression suite (includes document open / close / reload, question
+      6); `last_used: pump`; no `fallbacks`; `dev/focus_probe.py <X2> <exchange> <work> pump`
+      x20: no `altium_took_foreground`;
+   d. question 8: a `pump_crash` request (the prototype client's `crash`), then a command in
+      `auto`: watchdog Stop, pump forgotten, restarted (new token); record whether the old
+      pump survived the Stop (if so, forgetting the pump on every Stop could be relaxed);
+   e. `auto`: edit a comment in a bridge unit -> next command restarts the pump (new hash, old
+      one stopped); `bridge_pump(action="stop")` -> commands launch, no restart;
+      an open Altium menu delays a command up to 5 s, then it launches;
+   f. close Altium with the pump resident: no hang on exit; next command cold-starts by launch.
+   Then flip `DEFAULT_MODE` to `AUTO` in `bridge_transport.py` (one line) and update README.
+1. Merge order: live checks of [`docs/UPSTREAM_SYNC_2026-12-01.md`](docs/UPSTREAM_SYNC_2026-12-01.md),
+   merge `sync/upstream-2026-12-01`, review and merge `refactor/harness-modules`
+   (`git diff --color-moved`), then `feature/bridge-pump`; then plan Phase 4 (PRs).
+2. Item 1 on a scratch copy of a design with a multi-part connector.
+3. Item 6 (small, removes a recurring mistake when building a zoom from read data).
+4. Item 4 probe, then decide whether the stored projections can go.
+5. Items 3, 5 and 7 when a project needs them; item 2 after the user answers.
 
 ## Active Watchouts
 
