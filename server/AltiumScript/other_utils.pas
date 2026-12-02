@@ -723,6 +723,30 @@ begin
         RememberBoard(Board.FileName);
 end;
 
+// True when the user works in a harness project: its focused design project
+// is a .PrjHar or the active editor shows a harness document. A PCB command
+// then must not go looking for a board in some other open project (the
+// remembered board or the only one open): it would answer, or even change,
+// an unrelated design; failing lets the server answer from the harness.
+function HarnessProjectFocused(Dummy: Integer): Boolean;
+var
+    Prj     : IProject;
+    PrjPath : String;
+begin
+    Result := False;
+    if (Client <> nil) and (Client.CurrentView <> nil) and
+       (Client.CurrentView.OwnerDocument <> nil) then
+        if IsHarnessDocumentKind(Client.CurrentView.OwnerDocument.Kind) then
+        begin
+            Result := True;
+            Exit;
+        end;
+    Prj := FocusedDesignProject(0);
+    if Prj = nil then Exit;
+    PrjPath := Prj.DM_ProjectFullPath;
+    Result := UpperCase(ExtractFileExt(PrjPath)) = '.PRJHAR';
+end;
+
 // Modify the EnsureDocumentFocused function to handle all document types
 // and return more detailed information.
 // ViewTypeHint is only consulted by commands that can target more than one
@@ -874,6 +898,12 @@ begin
         begin
             RememberBoard(FocusedBoard(0).FileName);
             Result := True;
+        end
+        else if HarnessProjectFocused(0) then
+        begin
+            FocusFailure := 'The focused project is a harness project, which has no PCB; '
+                + 'no board of another open project is used.';
+            Result := False;
         end
         else
             Result := FocusBoardForCommand(CommandName);
