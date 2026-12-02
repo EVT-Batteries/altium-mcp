@@ -78,21 +78,27 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
    handle, the pump is unreachable. So: start shown, hide from Python right after the ready
    file appears (one brief flash per Altium session).
 3. **Foreground**: 0 of 20 pings and 0 of 5 `list_open_documents` through the pump took the
-   foreground; the launch path took it 6 of 6 (without the give-back guard).
+   foreground; the launch path took it 6 of 6 (without the give-back guard). Production pump
+   (`bridge_transport.py`): 0 of 20 more (`dev/focus_probe.py ... pump`), median 82 ms.
 4. **Latency**: ping median 25 ms (min 18, max 34); `list_open_documents` 123 ms;
    `get_project_info` 391 ms via the pump vs 4994 ms via a launch (pickup ~4 s on a loaded Altium).
 5. **Soak, 200 requests**: private bytes +0 MB, GDI +0, USER +0, kernel handles +5. No leak.
 6. **Whole bundle unchanged**: `get_project_info` gives the same result through pump and
-   launch, and names the design project, not the pump's script project. Commands that open,
-   close or reload documents not yet run through the pump.
+   launch, and names the design project, not the pump's script project. The whole live
+   regression suite (every tool: harness wiring / layout / drawing writes, project reloads,
+   physical-view renders, imports, PCB and schematic edits, libraries) passed through the
+   production pump in `pump` mode with no launch, results identical to the launch run; the
+   suite took about a third less time.
 7. **Nested script run**: `ScriptingSystem:RunScriptFile` started from inside the pump's
    handler ran (done 0.02 s after the handler returned), no dialog. `run_altium_script` still
    launches its sandbox file: its recovery (`EditScript:Stop`, probes) assumes a launched run,
    and a sandbox script that pauses in the debugger inside the pump's handler was not tested.
-8. **Run-time error inside a request, `EditScript:Stop`**: not yet tested. Assumed: a Stop may
-   end the pump's script while its form lives on, so the server takes the pump out of use
-   after every Stop and detects a dead pump by its window being gone or a request not picked
-   up within 3 s.
+8. **Run-time error inside a request, `EditScript:Stop`**: a request that hit a run-time
+   error in the pump (`pump_crash`, through the bridge) paused silently (no dialog); the 120 s
+   watchdog sent `EditScript:Stop`, which cleared it **and ended the pump** (its window was
+   gone). The next command in `auto` started a new pump (4.6 s) and succeeded. So the server
+   takes the pump out of use after every Stop, and a launched X2.EXE does not keep the pump
+   alive across a Stop. Altium closing with the pump resident: not tested (needs the user).
 9. **Other scripts**: a launched `RunScriptFile` still runs while the pump is resident, and
    the pump survives it. Stop + restart in the same Altium session works (new token);
    negligible handle cost.

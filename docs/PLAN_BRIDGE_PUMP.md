@@ -165,8 +165,9 @@ in `references/altium-api-findings.md` ("Resident bridge (pump)"); question 8 st
   `references/altium-api-findings.md`, `docs/DECISIONS.md`.
 - Status 2026-12-01: implemented on branch `feature/bridge-pump` (`server/bridge_transport.py`,
   `server/AltiumScript/pump/`, tool `bridge_pump`, dialog pre-check for both transports,
-  `dev/focus_probe.py pump`), unit-tested, not yet run live; default still `launch`. Live
-  checks: `HANDOVER.md` Next Steps.
+  `dev/focus_probe.py pump`), unit-tested, verified live the same night (regression suite
+  through the pump, focus probe, hash restart, stop, Q8); default `auto`. Open: the checks
+  that need the user (script editor / click placement with the pump resident, Altium close).
 
 ## Phase 4: make it PR-ready (encapsulation and docs)
 

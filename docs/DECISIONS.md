@@ -25,14 +25,17 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   re-verifying every harness tool; instead sync with upstream, port the resident-bridge idea
   (eda-agent credited) and keep the harness code bridge-independent and PR-ready. Plan:
   `docs/PLAN_BRIDGE_PUMP.md`.
-- **Pump transport: a generated script project, opt-in, launch stays the default** (plan
-  Phase 3, 2026-12-01, taken by the agent without the user: unreviewed). The pump is
+- **Pump transport: a generated script project, `auto` by default** (plan Phase 3,
+  2026-12-01, taken by the agent without the user: unreviewed; default flipped from `launch`
+  to `auto` the same night after the live regression suite passed through the pump: 175 of
+  175 steps, no launch, 0 of 45 wakes took the foreground, suite a third faster; Q8 measured:
+  `EditScript:Stop` ends the pump's script, `auto` restarts it on the next command). The pump is
   variant A of the prototype: a script project [bridge bundle, `amcp_pump_core.pas`,
   `AmcpPumpForm.pas` + `.dfm`] generated in the exchange folder and named after the hash of
   all four, started once with `RunScript`; the pump units live in `AltiumScript/pump/`, never
   in `Altium_API.PrjScr` (the launched bundle must not contain a form unit). Config
-  `bridge_transport` / `ALTIUM_MCP_TRANSPORT`: `launch` (default until verified live; the
-  flip to `auto` is `DEFAULT_MODE` in `bridge_transport.py`), `pump` (pump only, a command
+  `bridge_transport` / `ALTIUM_MCP_TRANSPORT`: `launch` (one launch per command, as before;
+  set it to go back), `auto` is `DEFAULT_MODE` in `bridge_transport.py`, `pump` (pump only, a command
   fails rather than launch) and `auto` (pump when its ready file, window, token and hash
   match; else start it; else launch). Trade-offs: the project costs ~100 window handles per
   start and stays in the Projects panel until the user closes it (never by script); a
@@ -43,8 +46,10 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   `offscreen` placement at start would avoid the flash but was not measured. The pickup
   limit is 3 s (pump median 25 ms) and a missed pickup withdraws the request before any
   fallback (single consumer of `request.json`, plus a 1 s grace watching `progress.txt`),
-  so a command never runs twice. Every `EditScript:Stop` forgets the pump (question 8 not yet
-  measured). Wakes are not posted while Altium's UI thread is in a menu, a move/size loop or
+  so a command never runs twice. Every `EditScript:Stop` forgets the pump (question 8,
+  measured: the Stop does end the pump's script, its window is gone). A
+  `bridge_pump(action="stop")` holds for every server process (marker file
+  `pump_stopped.txt`) until a start. Wakes are not posted while Altium's UI thread is in a menu, a move/size loop or
   a mouse capture (waits up to 5 s; `auto` then launches, as before). `run_altium_script`
   keeps launching (its recovery assumes a launched run; a nested run inside the pump's
   handler worked but a paused one was not tested).
