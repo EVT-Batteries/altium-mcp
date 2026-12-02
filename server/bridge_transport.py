@@ -64,6 +64,7 @@ FORM_CAPTION = "altium_mcp_pump"
 BUTTON_CAPTION = "altium_mcp_wake"
 READY_NAME = "pump_ready.json"
 CONFIG_NAME = "pump_config.txt"
+STOPPED_NAME = "pump_stopped.txt"
 # The form is shown at the start (a form never shown has no window to post
 # to) and hidden by the server right after its ready file appears.
 START_PLACEMENT = "shown"
@@ -405,7 +406,6 @@ class PumpTransport:
         self.window: PumpWindow | None = None
         self.token = ""
         self.dead_reason = ""
-        self.stopped = False
         self.auto_starts = 0
         self.last_start_failure: float | None = None
         self.counters = {"sent": 0, "fallbacks": 0, "starts": 0, "failed_starts": 0}
@@ -436,6 +436,26 @@ class PumpTransport:
     @property
     def config_file(self) -> Path:
         return self.exchange / CONFIG_NAME
+
+    @property
+    def stopped_file(self) -> Path:
+        return self.exchange / STOPPED_NAME
+
+    @property
+    def stopped(self) -> bool:
+        """bridge_pump(action='stop') holds for every server process sharing
+        the exchange folder (a marker file), until bridge_pump(action='start')."""
+        return self.stopped_file.exists()
+
+    @stopped.setter
+    def stopped(self, value: bool) -> None:
+        if value:
+            self.stopped_file.write_text("stopped with bridge_pump(action='stop')\n", encoding="utf-8")
+        else:
+            try:
+                self.stopped_file.unlink()
+            except FileNotFoundError:
+                pass
 
     @property
     def build_root(self) -> Path:

@@ -439,6 +439,17 @@ class TestStart(TempExchange):
         self.pump.stopped = True
         self.assertIn("stopped", self.pump.auto_start_refusal())
 
+    async def test_stop_holds_for_other_server_processes(self):
+        # bridge_pump stop in one server process: another one sharing the
+        # exchange folder must not start the pump again (found live).
+        self.pump.stopped = True
+        other = bt.PumpTransport(self.ex, win32=self.win)
+        self.assertTrue(other.stopped)
+        self.assertIn("stopped", other.auto_start_refusal())
+        await other.start(self.build, "X2.EXE", self.pump_comes_up, list)
+        self.assertFalse(self.pump.stopped)
+        self.assertFalse((self.ex / bt.STOPPED_NAME).exists())
+
 
 class BridgeCase(unittest.IsolatedAsyncioTestCase):
     """main.altium_bridge over a temporary exchange folder, with a fake pump
