@@ -135,6 +135,14 @@ begin
     end;
 end;
 
+// The file name of a path written with '\' or '/': ExtractFileName splits
+// only at '\' and ':', so 'C:/dir/lib.SchLib' (a form Altium holds some
+// documents under) gave '/dir/lib.SchLib'
+function FileNameOf(Path: String): String;
+begin
+    Result := ExtractFileName(StringReplace(Path, '/', '\', REPLACEALL));
+end;
+
 // A path in the form Altium reports it (DM_FullPath): backslashes, no '..'
 function NormalizePath(Path: String): String;
 begin

@@ -182,6 +182,10 @@ def read_image_stats(file_path: Path | str) -> dict[str, dict[str, Any]]:
 # model (seen when a view was re-rendered by a script run; the same part renders as a
 # shaded solid that fills 30 % or more of its box).
 OUTLINE_ONLY_FILL = 0.10
+# Grey-level difference from the background that counts as drawn for that fill. Low, so a
+# light part on the white background counts (a near-white connector differs by about 11;
+# outline-only pictures fill under 0.02 at any threshold). The extent keeps 12.
+EMPTY_CHECK_CONTRAST = 3
 
 
 def image_extents(data: bytes) -> dict[str, tuple[float, float]]:
@@ -227,11 +231,21 @@ def image_stats(data: bytes) -> dict[str, dict[str, Any]]:
         diff = ImageChops.difference(im, bg).convert("L")
         mask = diff.point(lambda v: 255 if v > 12 else 0)
         box = mask.getbbox()
-        if not box:
+        faint = diff.point(lambda v: 255 if v > EMPTY_CHECK_CONTRAST else 0)
+        faint_box = faint.getbbox()
+        if not faint_box:
             out[key] = {"extent": None, "fill": 0.0, "empty": True}
             continue
-        drawn = mask.histogram()[255]
-        fill = drawn / max(1, (box[2] - box[0]) * (box[3] - box[1]))
+        drawn = faint.histogram()[255]
+        fill = drawn / max(1, (faint_box[2] - faint_box[0]) * (faint_box[3] - faint_box[1]))
+        if not box:
+            # only faint pixels: a part, but too light for the extent mask
+            out[key] = {
+                "extent": None,
+                "fill": round(fill, 3),
+                "empty": fill < OUTLINE_ONLY_FILL,
+            }
+            continue
         out[key] = {
             "extent": (
                 max(w / 2 - box[0], box[2] - w / 2) / w,
@@ -451,6 +465,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "y1": _coord(props, "Location.Y"),
                 "x2": _coord(props, "Corner.X"),
                 "y2": _coord(props, "Corner.Y"),
+                "file_name": props.get("FileName", ""),
             }
             if image_contents is None:
                 image_contents = read_image_stats(file_path)

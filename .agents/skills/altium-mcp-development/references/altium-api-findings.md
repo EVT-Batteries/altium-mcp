@@ -167,6 +167,14 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
 - **Layout label (works):** factory(84), `Location`, `Text`, register, `Designator.Text`,
   `DesignItemId`, `Orientation`, `GetState_ShowOnlyFirstLine` / `SetState_ShowOnlyFirstLine`,
   `SetState_Alignment`, `SetState_TextColor`, `SetState_ComponentKind`.
+- **A covering's or layout label's `Description` parameter does not survive a load**
+  (2026-12-02, decompiled and live): `SchDataParameter.UpdateOwner` attaches a loaded parameter
+  named `Description` only to description owners (bundles, wires, cables, ...) and drops it
+  otherwise. Written and saved it is in the file (and in memory); after closing and reopening
+  the drawing it is gone, and the next save writes the file without it. Manufacturing Data
+  (`FlattenedDocumentAdapter.ProcessCovering` / labels) reads exactly that parameter. Whatever
+  writes it (tool or GUI Update Parameters From Databases), it lasts until the next load:
+  generate the drawing's reports in the same Altium session.
 - Script-facing interfaces are `Rt_Schematic.ISch_Harness*` in
   `C:\Program Files\Altium\ADAgile\System\Altium.Edp.Interfaces.dll` (not the `SCH.*` SDK ones, not
   `SCHInterfaces.*`). Dump members / signatures with the scratch scripts in §7
@@ -218,8 +226,13 @@ Decompiled with ILSpy (`ilspycmd` 9.0 NuGet package run with the installed .NET 
   library the update fails and leaves the placeholder part number: `RefreshFromLibrary` restores it.
 - **Empty renders:** a render can store a picture with only the 3D-body outline box (pink,
   ~4 kB zlib vs 8-60 kB) while the same part renders fine on another connector; seen after
-  script-driven library updates / imports, suspected cause Altium not on screen (unconfirmed,
-  HANDOVER item F). `parse_ldrdoc` flags it (`image.empty`, `empty_physical_views`). In the GUI,
+  script-driven library updates / imports. Not caused by Altium being in the background: a
+  `RefreshFromLibrary` of the existing view through the pump, Altium behind other windows,
+  rendered 5 of 5 empties with their part (2026-12-02); no project reload needed, the view keeps
+  side / rotation / zoom, only the connection points need their pins back (one more run).
+  `edit_harness_layout(rerender_views=...)` does that. `parse_ldrdoc` flags empties
+  (`image.empty`, `empty_physical_views`; a near-white part counts as drawn since the check
+  uses contrast > 3). In the GUI,
   toggling symbol / physical only hides / shows the stored picture; deleting the view in the
   Properties panel and adding Physical View again renders a new one (side resets to Top). A
   fresh render is drawn already turned with the connector (image `Orientation` 0, no

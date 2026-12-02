@@ -946,9 +946,11 @@ begin
                     Misses.Add('param_owner:' + SpecField(Rec, 1))
                 else
                 begin
+                    // No reload for a parameter: it changes no link, and a
+                    // load drops a Description parameter Altium keeps only
+                    // on description owners (coverings, layout labels lose it)
                     UpsertSchParameter(Obj, SpecField(Rec, 2), SpecField(Rec, 3));
                     ParamsSet := ParamsSet + 1;
-                    GeoChanged := True;
                 end;
             end
             else if (Kind = 'OBJDELPARAM') then
@@ -959,7 +961,6 @@ begin
                 else
                 begin
                     ParamsDeleted := ParamsDeleted + RemoveSchParameter(Obj, SpecField(Rec, 2));
-                    GeoChanged := True;
                 end;
             end
             else if (Kind = 'CPASSOC') then

@@ -80,7 +80,7 @@ begin
     
     try
         // Add basic component properties
-        AddJSONProperty(ComponentProps, 'library_name', ExtractFileName(CurrentLib.DocumentName));
+        AddJSONProperty(ComponentProps, 'library_name', FileNameOf(CurrentLib.DocumentName));
         AddJSONProperty(ComponentProps, 'component_name', SchComponent.LibReference);
         AddJSONProperty(ComponentProps, 'description', SchComponent.ComponentDescription);
         AddJSONProperty(ComponentProps, 'designator', SchComponent.Designator.Text);
@@ -779,7 +779,7 @@ begin
         end;
 
         AddJSONInteger(ResultProps, 'match_count', MatchCount);
-        AddJSONProperty(ResultProps, 'library_name', ExtractFileName(CurrentLib.DocumentName));
+        AddJSONProperty(ResultProps, 'library_name', FileNameOf(CurrentLib.DocumentName));
         AddJSONInteger(ResultProps, 'total_symbols', AllSymbolsArray.Count);
         ResultProps.Add('"matches": ' + BuildJSONArray(MatchesArray));
 
@@ -1175,7 +1175,7 @@ begin
     Found := False;
 
     try
-        AddJSONProperty(ResultProps, 'library_name', ExtractFileName(CurrentLib.DocumentName));
+        AddJSONProperty(ResultProps, 'library_name', FileNameOf(CurrentLib.DocumentName));
 
         LibIterator := CurrentLib.SchLibIterator_Create;
         LibIterator.AddFilter_ObjectSet(MkSet(eSchComponent));
@@ -3318,7 +3318,7 @@ begin
     Replica := ReplicateLibSymbol(Found);
     Replica.Designator.Text := GetFieldFromPipeString(Rec, 1);
     Replica.LibraryPath := LibPath;
-    Replica.SourceLibraryName := ExtractFileName(LibPath);
+    Replica.SourceLibraryName := FileNameOf(LibPath);
     Replica.Orientation := StrToInt(GetFieldFromPipeString(Rec, 6));
     SchRegister(Doc, Replica);
     if GetFieldFromPipeString(Rec, 7) = '1' then

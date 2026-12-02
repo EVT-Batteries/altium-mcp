@@ -29,8 +29,16 @@ Branch `feature/harness-support` holds the night run of 2026-12-01 (upstream v0.
 `b912487`, encapsulation `cca727a`..`ec7733b`, pump `f088229`..`b90e805`; per-branch table in
 `docs/REVIEW_2026-12-01.md`), pushed by the user on 2026-12-02.
 
-Unit tests: **855 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
-(`python -m unittest` of its module list, from `server/`) passes.
+Unit tests: **869 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
+(`python -m unittest` of its module list, from `server/`) passed before 2026-12-02 (not re-run
+since).
+
+**Branch `fix/parallel-harness-tools` (2026-12-02, unattended, not committed)**, on top of
+`bfb602e`: covering / label Description written last (D1, D2), `rerender_views` (item F, D3),
+light-part emptiness check (D4), connector Comment / Designator visibility (D5), library file
+names (item B, D6), empty-response guard and `last_fault.json` (item E6, D7); decisions in
+`docs/DECISIONS.md` (2026-12-02, unreviewed). Live-verified on scratch copies: D1-D5. Not live:
+D6, D7.
 
 **Bridge transport**: default `launch` (as before); the resident bridge ("pump") is opt-in:
 `auto` (pump when its ready file, window, token and hash match; else start it; else launch) or
@@ -80,14 +88,15 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
 - **Unreviewed decisions** of the night run (listed in `docs/REVIEW_2026-12-01.md`, recorded in
   `docs/DECISIONS.md`): the user reviews them before pushing. Added 2026-12-02 (unreviewed):
   no watchdog Stop while Altium is hung.
-- **Bug: covering Description is not persisted.** `sync_harness_library` on a `.LdrDoc`
-  (coverings) reports success and its description says Description is written on coverings,
-  but the saved file holds none (every other database parameter is there); BOMs and the
-  Manufacturing Data *Coverings* sheet show it empty. Same pattern as cavity / associated parts
-  (Altium drops Description parameters on save). Only Tools > Update Parameters From Databases
-  fills it today. To do: find where Altium keeps a covering's description (a record property
-  such as `ComponentDescription`?), write that, test it on the synthetic fixture from the saved
-  file, correct the tool description.
+- **Covering / layout label Description: written, but Altium drops it on every load** (D1,
+  `references/altium-api-findings.md`). The tool now saves it last and verifies it; it lasts
+  until the drawing is next loaded, whoever wrote it. Open: does a Draftsman import in the same
+  session keep it in the `.HarDwf` (test on a scratch project whose drawing was made there, not
+  on a renamed copy: failed approach in DECISIONS)? If not, the only lasting route is to sync,
+  import and generate the outputs in one Altium session.
+- **Live checks still owed**: `component_updates[].show_comment` (D5) on a multi-part
+  connector; `library_name` from `create_symbols_batch` on a library opened
+  by a `C:/` path (D6); a parameter-only `edit_harness_layout` followed by ERC (D2).
 - **A. Pump, open** (opt-in until then; the user runs `auto` since 2026-12-02): (e) verify,
   with the user present, a hung command through the pump: no Stop while Altium is hung, and
   after a Stop Altium's access-violation report closed by the server and commands falling
@@ -97,32 +106,14 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   pauses inside the handler was not tested). (c) Old pump builds in the exchange folder's
   `bridge/pump/` accumulate (one per bridge code hash). (d) A dialog a command raises *while it
   runs* holds the bridge until the 120 s watchdog (only dialogs open before are refused).
-- **F. Physical-view pictures stored empty (detection done 2026-12-02, repair open).** Altium
-  sometimes stores a view picture that shows only the pink 3D-body outline box (no model):
-  seen after script-driven re-renders (`import_harness_changes`, the `RENDER` step's library
-  update) on several layouts, while the same part renders fine on other connectors. Detection
-  (uncommitted): `harness_layout.image_stats` (fill of the drawn pixels' box under
-  `OUTLINE_ONLY_FILL` = 0.10; real empties 0.010-0.017, good pictures 0.31+), `image.empty` and
-  `empty_physical_views` in `parse_ldrdoc` / `get_harness_data`; `edit_harness_layout` and
-  `import_harness_changes` report `empty_physical_views` and fail on
-  `newly_empty_physical_views`, with a GUI hint. **To do: a forced re-render** (option of
-  `edit_harness_layout`, e.g. `connectors: [{..., "view": "rerender"}]` or `rerender: [...]`):
-  1. Live test first, on a scratch harness project copy holding an empty view: does the
-     `RENDER` library update (`RefreshFromLibrary` -> `UpdateModels`) give a good picture with
-     Altium raised (`altium_wanted()`), and an empty one with Altium in the background? That
-     tells whether raising Altium is the fix.
-  2. Verify from the saved file: a new picture `FileName`, `image.empty` false, the view's
-     `ViewSide` / `Rotation` / `Zoom` unchanged; report connectors still empty by name.
-  3. Optional: re-render all physical views of a layout in one call (render shading varies
-     between sessions: the same part's mean grey 215 vs 169), and flag same-part connectors
-     whose shading differs.
-  What the GUI does (observed): toggling symbol / physical does not re-render (same as the
-  tool's `view`); Properties panel delete Physical View + add again does (new view, new
-  picture already turned with the connector: no `Orientation`, no turned copy), but the new
-  view starts at Side = Top. Deleting a view by script stays forbidden (watchout below).
-- **B. Library tools (pre-existing, seen in the regression)**: `library_name` loses the drive
-  letter. A library opened by `create_symbols_batch` is held by Altium under a `C:/...`-style
-  path; `Client.GetDocumentByPath` with backslashes does not find it, so it is not closed.
+- **F. Empty physical-view pictures: repair done 2026-12-02** (`rerender_views`, D3, D4).
+  Why Altium stores them empty is still unknown (not Altium being in the background). Optional
+  next: flag same-part connectors whose shading differs (render shading varies between
+  sessions: the same part's mean grey 215 vs 169) and re-render them with `"all"`.
+- **B. Library tools (pre-existing, seen in the regression)**: `library_name` fixed in code
+  (D6, not live). Still open: a library Altium holds under a `C:/...`-style path is not found by
+  `Client.GetDocumentByPath` with backslashes, so a caller using it does not close it (the
+  bridge's `FindOpenDocument` / the sandbox's `SbxFindDoc` normalise; find the caller first).
 - **C. `CloseObject` with `PromptToSave=False`** still raised "Unsaved Changes" for an edited
   scratch `.SchLib` / `.SchDoc`: save a scratch document before closing it.
 - **D. Plan Phase 4, not done**: the upstream issue / PR split. Open an issue with the
@@ -149,8 +140,10 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
      older than 60 s: removes the shared-file races between server processes for good.
   5. **A `maintenance.json` marker** while a pump restart or recovery runs, so other server
      processes wait for it instead of launching into it.
-  6. Small: never open a zero-byte response (they saw an `EFCreateError` modal from it);
-     write the last fault to a `last_fault.json` beside the log for post-mortems.
+  6. Done 2026-12-02 (D7, not live): an empty response is never opened; the last failed
+     bridge command is in `last_fault.json` beside the log. Item 2 would have saved 180 s on
+     2026-12-02: a Draftsman error box raised during a sandbox import held the call until its
+     watchdog.
 
 Other open work, none of it blocking the tools above:
 
@@ -187,12 +180,12 @@ Other open work, none of it blocking the tools above:
 0. **User**: review the unreviewed decisions in `docs/DECISIONS.md`; the user-present check
    A e, then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
    and old `AmcpPump_<hash>.PrjScr` projects in Altium's Projects panel.
-1. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
-1b. **F (overnight run)**: the forced re-render, live test 1 first on a scratch copy, then the
-   option, unit tests, README / tool text; check every layout of the scratch project with
-   `get_harness_data` (`empty_physical_views`) afterwards.
+0b. **User**: review D1-D7 (`docs/DECISIONS.md`, 2026-12-02); restart the MCP after merging so
+   the new code runs.
+1. The live checks owed above (D5, D6, D2 + ERC, Description in a `.HarDwf` import).
+1b. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
 2. D: the upstream issue, then the PR split.
-3. A b (sandbox through the pump) and A c (prune old pump builds), if wanted; then B, C, E 4-6.
+3. A b (sandbox through the pump) and A c (prune old pump builds), if wanted; then B, C, E 4-5.
 4. Item 1 on a scratch copy of a design with a multi-part connector; item 6 (small).
 5. Item 4 probe, then decide whether the stored projections can go.
 6. Items 3, 5 and 7 when a project needs them; item 2 after the user answers.
@@ -237,7 +230,14 @@ Other open work, none of it blocking the tools above:
   NullReference dialog); hide it. Keep a new view hidden until rendered and split view creation,
   project reload and library update into separate script runs (one run crashes Altium, and a file
   saved in that state crashes it on opening). A render can be stored empty (item F): after
-  any render or import, read `empty_physical_views` from the saved file.
+  any render or import, read `empty_physical_views` from the saved file and repair with
+  `edit_harness_layout(rerender_views="empty")`.
+- **Never run a Draftsman import on a renamed `.HarDwf` copy in a project without its
+  `.BomDoc`**: on 2026-12-02 that raised endless "missing ActiveBOM document" boxes, wedged
+  the executor and Altium had to be ended (the drawing also keeps its source layout by
+  absolute path). Scratch projects with a drawing keep the ActiveBOM document.
+- **Coverings' and layout labels' `Description` lasts until the drawing is next loaded** (D1):
+  re-sync before generating reports in a new Altium session.
 - **Coverings start at the leftmost outer end of their covered chain** (smallest x, on a tie the
   upper one), whatever order the bundles were drawn in; offsets of a new covering need an empty
   update first (the tool does both).

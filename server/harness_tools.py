@@ -845,6 +845,10 @@ async def add_harness_wiring(
             names of parameters to delete from them, e.g.:
             [{"designator": "P1", "parameters": {"Max Operating Temperature": "105°C"},
               "delete_parameters": ["Old Column"]}]
+            "show_comment" / "show_designator" (True / False) show or hide the placed
+            connector's Comment / Designator text, on every part of a multi-part
+            connector, e.g. [{"designator": "X1", "show_comment": False}]
+            ("texts_shown_or_hidden" counts them).
         clear_existing (bool, optional): If True, removes existing harness wires, splices,
             and harness no-connects (only those) before adding new ones. Defaults to False.
         sheet_style (str, optional): Change the sheet size, e.g. "D" or "A3". Left unchanged
@@ -1178,6 +1182,10 @@ async def add_harness_wiring(
             lines.append(_spec_line("UPDATE_COMPPARAM", c_des, pk, pv))
         for pk in cu.get("delete_parameters") or []:
             lines.append(_spec_line("DELETE_COMPPARAM", c_des, str(pk)))
+        for key, text in (("show_comment", "Comment"), ("show_designator", "Designator")):
+            if cu.get(key) is not None:
+                hide = "0" if cu[key] else "1"
+                lines.append(_spec_line("COMP_TEXTVIS", c_des, text, hide))
 
     # Spec file and command under one hold of the bridge: another server
     # process must not replace the spec between writing and running it
@@ -1209,7 +1217,47 @@ async def add_harness_wiring(
         _check_harness_links(
             result, document_path, twists, shields, cables, wire_breaks
         )
+    vis = _text_visibility_requests(component_updates)
+    if isinstance(result, dict) and result.get("saved") and vis and document_path:
+        _check_text_visibility(result, document_path, vis)
     return json.dumps(result, indent=2)
+
+
+def _text_visibility_requests(component_updates: list | None) -> dict[str, dict[str, bool]]:
+    """{connector designator: {"comment" / "designator": hidden}} asked by
+    component_updates' show_comment / show_designator."""
+    out: dict[str, dict[str, bool]] = {}
+    for cu in component_updates or []:
+        for key, text in (("show_comment", "comment"), ("show_designator", "designator")):
+            if cu.get(key) is not None:
+                des = str(cu.get("designator", "")).strip()
+                out.setdefault(des, {})[text] = not cu[key]
+    return out
+
+
+def _check_text_visibility(
+    result: dict, document_path: str, wanted: dict[str, dict[str, bool]]
+) -> None:
+    """Compare the saved connectors' Comment / Designator visibility with what was
+    asked; a difference goes to not_found and fails the call."""
+    try:
+        data = parse_wirdoc(Path(document_path).resolve())
+    except Exception as e:  # noqa: BLE001 - report, never fail the write
+        result.setdefault("warnings", []).append(f"text visibility not verified: {e}")
+        return
+    parts: dict[str, list[dict]] = {}
+    for c in data.get("connectors", []):
+        parts.setdefault(c.get("designator", ""), []).append(c)
+    misses = result.setdefault("not_found", [])
+    for des, texts in wanted.items():
+        for text, hidden in texts.items():
+            for c in parts.get(des, []):
+                if c.get(f"{text}_hidden", False) != hidden:
+                    misses.append(
+                        f"connector_text:{des}.{text} still {'shown' if hidden else 'hidden'}"
+                    )
+                    result["success"] = False
+                    break
 
 
 def _check_harness_links(
@@ -1292,6 +1340,7 @@ async def edit_harness_layout(
     copy_region: list | None = None,
     merge_bundles: list | None = None,
     flat_layout: dict | None = None,
+    rerender_views: list | str | None = None,
 ) -> str:
     """
     Create, move, edit and delete objects on a Harness Layout Drawing (.LdrDoc): connectors
@@ -1334,6 +1383,15 @@ async def edit_harness_layout(
             its pins in the layout get new UniqueIDs, wires stay linked). Refused, with
             nothing rendered, while a document of that project has unsaved changes. A new
             view's side and zoom are Altium's defaults (change them in Altium).
+        rerender_views (list | str): Render the shown physical view of existing connectors
+            again from their library part, e.g. ["P2", "J4"], "empty" (every connector
+            whose stored picture shows no part: get_harness_data empty_physical_views) or
+            "all" (every connector showing a physical view). The view keeps its side,
+            rotation and zoom; no project reload. As a part change does, it refreshes the
+            connector's database parameters and gives its layout pins new UniqueIDs: the
+            tool then gives the connection points their pins back in a run of its own.
+            The result's "views_rerendered" lists the connectors with a new picture that
+            shows their part; one still empty fails the call ("problems").
         connection_points (list): New or existing connection points, e.g.
             [{"designator": "CP1", "x": 12000, "y": 12000, "style": "circle",
               "show_name": True, "orientation": 0, "objects": ["SP1"],
@@ -1506,6 +1564,7 @@ async def edit_harness_layout(
         return json.dumps({"success": False, "error": f"flat_layout: {e}"})
     except (KeyError, TypeError, ValueError, IndexError) as e:
         return json.dumps({"success": False, "error": f"invalid request: {e!r}"})
+    rerender = _rerender_targets(layout, rerender_views, spec["errors"])
     if spec["errors"]:
         return json.dumps(
             {"success": False, "errors": spec["errors"], "warnings": spec["warnings"]},
@@ -1514,13 +1573,26 @@ async def edit_harness_layout(
     # Every run also repairs the connection points' pin lists (Altium routes
     # wires only from pins a connection point holds), so a call without
     # changes still runs when pins are held by none
-    if not spec["records"] and not any(
-        c.get("unassigned_pins") for c in layout["connectors"]
+    if (
+        not spec["records"]
+        and not rerender
+        and not any(c.get("unassigned_pins") for c in layout["connectors"])
     ):
+        if rerender_views == "empty":
+            return json.dumps(
+                {"success": True, "views_rerendered": [], "note": "no empty physical view"}
+            )
         return json.dumps({"success": False, "error": "nothing to change"})
     lines = [_spec_line("DOCUMENT", str(doc_path))]
-    lines += [_spec_line(*rec) for rec in spec["records"]]
+    records, desc_records = _split_description_records(spec["records"])
+    if not records:
+        records, desc_records = desc_records, []
+    lines += [_spec_line(*rec) for rec in records]
+    desc_lines = [lines[0]] + [_spec_line(*rec) for rec in desc_records]
+    rerender_uids = [c["unique_id"] for c in rerender]
     if dry_run:
+        lines += [_spec_line("RENDER", uid) for uid in rerender_uids]
+        lines += desc_lines[1:]
         return json.dumps(
             {
                 "success": True,
@@ -1562,9 +1634,11 @@ async def edit_harness_layout(
                 # no records, gives them their pins back.
                 steps = [await run([lines[0], _spec_line("RELOADPROJECT")])]
                 if steps[-1].get("success"):
+                    to_render = pending + [u for u in rerender_uids if u not in pending]
+                    rerender_uids = []
                     steps.append(
                         await run(
-                            [lines[0]] + [_spec_line("RENDER", uid) for uid in pending]
+                            [lines[0]] + [_spec_line("RENDER", uid) for uid in to_render]
                         )
                     )
                     if steps[-1].get("saved"):
@@ -1584,6 +1658,50 @@ async def edit_harness_layout(
                     result["success"] = False
                     if failed.get("error"):
                         result["error"] = f"views not rendered: {failed['error']}"
+            if result.get("saved") and rerender_uids:
+                # An existing view renders from the library without a project
+                # reload; the update leaves the connector's pins out of their
+                # connection points, which a run with no records repairs
+                steps = [
+                    await run([lines[0]] + [_spec_line("RENDER", u) for u in rerender_uids])
+                ]
+                if steps[-1].get("saved"):
+                    steps.append(await run([lines[0]]))
+                result["views_rendered"] = result.get("views_rendered", 0) + sum(
+                    s.get("views_rendered", 0) for s in steps
+                )
+                result["connection_point_pins_synced"] = result.get(
+                    "connection_point_pins_synced", 0
+                ) + sum(s.get("connection_point_pins_synced", 0) for s in steps)
+                result["not_found"] = result.get("not_found", []) + [
+                    miss for s in steps for miss in s.get("not_found", [])
+                ]
+                result["reloaded"] = bool(result.get("reloaded")) or any(
+                    s.get("reloaded") for s in steps
+                )
+                failed = next((s for s in steps if not s.get("saved")), None)
+                if failed is not None:
+                    result["success"] = False
+                    result["saved"] = False
+                    result["error"] = (
+                        f"views not re-rendered: {failed.get('error', 'not saved')}"
+                    )
+            if result.get("saved") and len(desc_lines) > 1:
+                # Last, in a run that reloads nothing: loading a layout drops
+                # the Description parameter of coverings and layout labels
+                desc = await run(desc_lines)
+                result["parameters_set"] = result.get("parameters_set", 0) + desc.get(
+                    "parameters_set", 0
+                )
+                result["not_found"] = result.get("not_found", []) + list(
+                    desc.get("not_found", [])
+                )
+                if not desc.get("saved"):
+                    result["success"] = False
+                    result["saved"] = False
+                    result["error"] = (
+                        f"descriptions not saved: {desc.get('error', 'unknown error')}"
+                    )
     except TimeoutError as e:
         result = {"success": False, "error": str(e)}
     if "saved" not in result:
@@ -1617,10 +1735,121 @@ async def edit_harness_layout(
                         f"physical view rendered without its part: {d}"
                         for d in empty["newly_empty_physical_views"]
                     ]
+            if rerender:
+                done, still = _rerender_report(rerender, after)
+                result["views_rerendered"] = done
+                problems = problems + [
+                    f"physical view not re-rendered with its part: {d}" for d in still
+                ]
+            if desc_records:
+                problems = problems + [
+                    f"Description not in the saved file: {who}"
+                    for who in _missing_descriptions(after, desc_records)
+                ]
+                result.setdefault("warnings", []).append(DESCRIPTION_VOLATILE_WARNING)
             if problems:
                 result["problems"] = problems
                 result["success"] = False
     return json.dumps(result, indent=2)
+
+
+DESCRIPTION_VOLATILE_WARNING = (
+    "Altium drops the Description parameter of coverings and layout labels whenever it "
+    "loads the layout drawing (reopening it, a project reload, restarting Altium); it is "
+    "in the saved file and in the open document now. Import the changes into the "
+    "fabrication drawing and generate its BOM / Manufacturing Data in this Altium session, "
+    "and run the sync again after the layout has been reopened."
+)
+
+
+def _shown_views(connector: dict[str, Any]) -> list[dict[str, Any]]:
+    return [v for v in connector.get("views") or [] if not v.get("hidden")]
+
+
+def _view_pictures(connector: dict[str, Any]) -> list[str]:
+    return [(v.get("image") or {}).get("file_name", "") for v in _shown_views(connector)]
+
+
+def _rerender_targets(
+    layout: dict[str, Any], wanted: list | str | None, errors: list[str]
+) -> list[dict[str, Any]]:
+    """Connectors of `layout` whose shown physical view rerender_views names
+    ("empty", "all" or designators / unique ids); problems go to errors."""
+    if not wanted:
+        return []
+    conns = layout.get("connectors", [])
+    if wanted == "all":
+        return [c for c in conns if _shown_views(c)]
+    if wanted == "empty":
+        empty = set(layout.get("empty_physical_views") or [])
+        return [c for c in conns if c.get("designator") in empty and _shown_views(c)]
+    if isinstance(wanted, str):
+        wanted = [wanted]
+    targets = []
+    for name in wanted:
+        hits = [c for c in conns if name in (c.get("designator"), c.get("unique_id"))]
+        if len(hits) != 1:
+            errors.append(
+                f"rerender_views: {'no' if not hits else 'more than one'} connector {name!r}"
+            )
+        elif not _shown_views(hits[0]):
+            errors.append(
+                f"rerender_views: {name} shows no physical view (set view: physical)"
+            )
+        elif hits[0] not in targets:
+            targets.append(hits[0])
+    return targets
+
+
+def _rerender_report(
+    targets: list[dict[str, Any]], after: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """(connectors with a new picture that shows their part, the others), from the
+    saved layout."""
+    by_uid = {c["unique_id"]: c for c in after.get("connectors", [])}
+    empty = set(after.get("empty_physical_views") or [])
+    done, still = [], []
+    for c in targets:
+        now = by_uid.get(c["unique_id"], {})
+        name = c.get("designator") or c["unique_id"]
+        new_pictures = set(_view_pictures(now)) - set(_view_pictures(c))
+        if new_pictures and now.get("designator") not in empty:
+            done.append(name)
+        else:
+            still.append(name)
+    return done, still
+
+
+def _split_description_records(
+    records: list[list[Any]],
+) -> tuple[list[list[Any]], list[list[Any]]]:
+    """(other records, OBJPARAM records that set a Description parameter)."""
+    desc = [
+        r
+        for r in records
+        if r[0] == "OBJPARAM" and len(r) > 2 and str(r[2]).lower() == "description"
+    ]
+    return [r for r in records if not (r in desc)], desc
+
+
+def _missing_descriptions(
+    layout: dict[str, Any], desc_records: list[list[Any]]
+) -> list[str]:
+    """Owners of desc_records whose saved Description differs from the value set
+    (designator, else the record's reference)."""
+    owners: dict[str, dict[str, Any]] = {}
+    for obj in layout.get("coverings", []) + layout.get("layout_labels", []):
+        owners[obj["unique_id"]] = obj
+        if obj.get("designator"):
+            owners[f"DES:{obj['designator']}"] = obj
+    missing = []
+    for rec in desc_records:
+        ref, value = str(rec[1]), str(rec[3])
+        obj = owners.get(ref)
+        params = {k.lower(): v for k, v in ((obj or {}).get("parameters") or {}).items()}
+        if params.get("description") != value:
+            missing.append((obj or {}).get("designator") or ref)
+    return missing
 
 
 def _empty_views_report(
@@ -1639,8 +1868,9 @@ def _empty_views_report(
         "empty_physical_views_hint": (
             "Altium stored the view's picture without the 3D model (outline box only). "
             "It keeps it until the view is rendered again; switching between symbol "
-            "and physical view does not re-render. In Altium, with the drawing on "
-            "screen: Properties panel, delete the Physical View, add it again (it starts at "
+            "and physical view does not re-render. Render it again with "
+            "edit_harness_layout(rerender_views=[...] or \"empty\"). By hand in Altium: "
+            "Properties panel, delete the Physical View, add it again (it starts at "
             "Side = Top: set the side back), save."
         ),
     }
@@ -2440,6 +2670,8 @@ async def _sync_layout_from_library(
             res_json = {"success": False, "raw": res_str}
     else:
         res_json = {"success": True, "note": "nothing to update"}
+    if DESCRIPTION_VOLATILE_WARNING in (res_json.get("warnings") or []):
+        warnings.append(DESCRIPTION_VOLATILE_WARNING)
 
     if stale:
         warnings.append(
@@ -2499,8 +2731,11 @@ async def sync_harness_library(
     database row directly onto the document, then saves and reloads it. Running it again
     updates values in place (no duplicates). On cavity and associated parts, the Description
     column becomes the component description (Altium drops Description parameters on those
-    parts when saving); on coverings and layout labels it is written as a Description parameter
-    so BOMs and manufacturing reports pick it up.
+    parts when saving); on coverings and layout labels it is written as a Description parameter,
+    which BOMs and Manufacturing Data read, in a last save with no reload. Altium drops that
+    parameter whenever it loads the layout (reopening it, a project reload, a restart): generate
+    the fabrication drawing's BOM / Manufacturing Data in the same Altium session, and sync again
+    after the layout was reopened (the result then warns).
 
     Wires are matched by wire_designator_map, else their PartNumber / Design Item Id, else the one
     row whose gauge and Color match the wire's. Cavity slots (crimp, seal, plug, other),

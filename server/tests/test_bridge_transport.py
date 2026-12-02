@@ -486,6 +486,7 @@ class BridgeCase(unittest.IsolatedAsyncioTestCase):
             patch("main.RESPONSE_FILE", self.ex / "response.json"),
             patch("main.PROGRESS_FILE", self.ex / "progress.txt"),
             patch("main.STUCK_MARKER", self.ex / "stuck.txt"),
+            patch("main.LAST_FAULT_FILE", self.ex / "last_fault.json"),
             patch("main.altium_limit_problem", return_value=None),
             patch("main.sandbox.altium_hung", return_value=False),
             patch.object(self.bridge, "pump", self.pump),

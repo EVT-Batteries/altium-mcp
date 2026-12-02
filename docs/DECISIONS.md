@@ -126,7 +126,52 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
 - Working alongside the user: announce "using Altium now" / "Altium free" around Altium test bursts
   (scripts steal tab focus and close Error/Warning/Confirm dialogs while running).
 
+### 2026-12-02, branch `fix/parallel-harness-tools` (taken without the user: UNREVIEWED)
+
+- **D1 Covering / layout label Description stays a parameter, written last and not reloaded.**
+  Altium 26.7 drops a parameter named `Description` from an owner that is no description owner
+  (`SchDataParameter.UpdateOwner`) whenever it loads the document; coverings and layout labels
+  are none, yet Manufacturing Data reads `GetParameterByName("Description")`. No other storage
+  survives a load. So `edit_harness_layout` sends Description parameters in a last run of their
+  own (no reload after it), verifies them in the saved file, and warns that they last until the
+  layout is next loaded. Alternative not taken: a differently named parameter (survives, but no
+  report reads it).
+- **D2 Parameter-only layout edits no longer reload the drawing** (`OBJPARAM` / `OBJDELPARAM`
+  leave `GeoChanged`): parameters change no bundle or connection-point link; the reload only cost
+  time and, for Description, the value. ERC on a layout was not re-checked after this change.
+- **D3 `rerender_views` refreshes the connector from its library without a project reload**
+  (`RENDER` = `RefreshFromLibrary` on the existing view, then a run with no records repairs the
+  connection-point pins). Verified live on scratch copies, launch and pump transport (Altium in
+  the background): 6 of 6 empty views came back with their part; view side, rotation, zoom,
+  routing and connector parameters unchanged. Options `"empty"`, `"all"` or a list; a connector
+  in symbol view is refused rather than switched.
+- **D4 Emptiness check at grey-level contrast > 3** (`EMPTY_CHECK_CONTRAST`), extent mask kept
+  at > 12: a near-white part (11 levels from the background) read as empty (fill 0.091 under
+  0.10, now 0.907; real empties 0.016-0.020 at any threshold). The extent keeps its threshold so
+  flat layouts already drawn do not move.
+- **D5 Connector Comment / Designator visibility on wiring diagrams** through
+  `component_updates[].show_comment` / `show_designator` (`COMP_TEXTVIS`, every part of a
+  multi-part connector), checked against the saved file (parser `comment_hidden` /
+  `designator_hidden`). Verified live on a scratch wiring diagram (three lug / flag connectors
+  hidden, the others untouched, no other record changed); a multi-part connector not tried.
+- **D6 Library file names split at '/' too** (`FileNameOf`): `ExtractFileName` of a path Altium
+  holds as `C:/dir/lib.SchLib` returned `/dir/lib.SchLib` ("library_name loses the drive
+  letter"). The second half of item B (a library opened under a `C:/` path not closed) was not
+  reproduced; `FindOpenDocument` already compares normalised paths. Not verified live.
+- **D7 Empty `response.json` is never opened; the last failed bridge command goes to
+  `last_fault.json`** beside the log (eda-agent ideas, HANDOVER item E6; pytest keeps it in a
+  temp folder through `tests/conftest.py`). E1-E5 left for a session with the user present:
+  they change when the server stops Altium.
+
 ## Approaches that failed (don't retry)
+
+- **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its
+  ActiveBOM document** (2026-12-02): `import_harness_changes` raised "missing ActiveBOM
+  document" boxes, again and again after each was closed (Altium had to be ended in Task
+  Manager), and wedged the executor (`PcbDrawing:UpdateBoard`, no result after 180 s). The
+  drawing also stores its source layout by absolute path. A scratch project with a `.HarDwf`
+  needs its `.BomDoc` too; better, test drawing imports on a project whose drawing was made
+  there, with the user present.
 
 - WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil; `Internal_GetState_*`,
   `ShieldPinLocation`, `Obj.Designator` on twists/shields, `DatabaseTableName` on cables.

@@ -608,6 +608,57 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         spec = read_altium_text(self.spec_file)
         self.assertTrue(spec.startswith("DOCUMENT|C:\\test\\sheet.WirDoc"))
 
+    async def test_component_text_visibility(self):
+        """show_comment / show_designator write COMP_TEXTVIS records and are checked
+        against the saved file"""
+        import harness_tools
+        from altium_files import read_altium_text
+
+        self.mock_bridge.return_value = {
+            "success": True,
+            "result": json.dumps({"success": True, "saved": True, "texts_shown_or_hidden": 2}),
+        }
+        saved = {"connectors": [
+            {"designator": "X1", "comment_hidden": True, "designator_hidden": False},
+            {"designator": "X1", "comment_hidden": True, "designator_hidden": False},
+        ]}
+        with patch("harness_tools.parse_wirdoc", return_value=saved):
+            res = json.loads(await harness_tools.add_harness_wiring(
+                None,
+                document_path=r"C:\test\sheet.WirDoc",
+                component_updates=[
+                    {"designator": "X1", "show_comment": False, "show_designator": True}
+                ],
+            ))
+        self.assertTrue(res["success"], res)
+        lines = read_altium_text(self.spec_file).splitlines()
+        self.assertIn("COMP_TEXTVIS|X1|Comment|1", lines)
+        self.assertIn("COMP_TEXTVIS|X1|Designator|0", lines)
+        # a part of the connector still showing its comment fails the call
+        saved["connectors"][1]["comment_hidden"] = False
+        with patch("harness_tools.parse_wirdoc", return_value=saved):
+            res = json.loads(await harness_tools.add_harness_wiring(
+                None,
+                document_path=r"C:\test\sheet.WirDoc",
+                component_updates=[{"designator": "X1", "show_comment": False}],
+            ))
+        self.assertFalse(res["success"])
+        self.assertIn("connector_text:X1.comment still shown", res["not_found"])
+
+    def test_parser_reports_connector_text_visibility(self):
+        from harness_parser import parse_wirdoc_records
+        recs = [
+            {"HEADER": "Protel for Windows - Harness"},
+            {"RECORD": "106", "LibReference": "CONN", "Location.X": "100",
+             "Location.Y": "200", "UniqueID": "C1"},
+            {"RECORD": "34", "OwnerIndex": "0", "Name": "Designator", "Text": "X1"},
+            {"RECORD": "41", "OwnerIndex": "0", "Name": "Comment", "Text": "LUG",
+             "IsHidden": "T"},
+        ]
+        conn = parse_wirdoc_records(recs, "sheet.WirDoc")["connectors"][0]
+        self.assertTrue(conn["comment_hidden"])
+        self.assertFalse(conn["designator_hidden"])
+
     async def test_add_harness_wiring_with_splices_and_parameters(self):
         import harness_tools
         self.mock_bridge.return_value = {

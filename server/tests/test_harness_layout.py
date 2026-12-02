@@ -1275,12 +1275,14 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.before["connection_points"][1]["associated_parts"] = [
             {"part_number": "TERM-BOOT", "parameters": {}}
         ]
+        self.after["coverings"][0]["parameters"] = {"Description": "Braided Sleeve 12 mm"}
         self.parse.stop()
         self.parse = patch(
             "harness_tools.parse_ldrdoc",
             side_effect=[self.before, self.before, self.after],
         )
         self.parse.start()
+        specs = self._record_specs()
         raw = await harness_tools.sync_harness_library(
             None,
             document_path=str(self.doc),
@@ -1292,16 +1294,180 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["coverings_synced_count"], 1)
         self.assertEqual(data["associated_parts_synced_count"], 1)
         self.assertEqual(data["stale_parameters_deleted"], {"StaleCol": ["COV1"]})
-        lines = self.spec_file.read_text(encoding="utf-8-sig").splitlines()
+        self.assertIn(harness_tools.DESCRIPTION_VOLATILE_WARNING, data["warnings"])
+        self.assertEqual(len(specs), 2)
+        lines = specs[0]
         self.assertIn(
             "CPASSOC|UCP1|TERM-BOOT|my.DbLib|terminals-db.csv|Boot Terminal|"
             "PartNumber|TERM-BOOT|Manufacturer 1|Acme|Manufacturer Part Number 1|ACM-BT",
             lines,
         )
         self.assertIn("OBJPARAM|UCOV1|Comment|SLEEVE-12", lines)
-        self.assertIn("OBJPARAM|UCOV1|Description|Braided Sleeve 12 mm", lines)
         self.assertIn("OBJPARAM|UCOV1|Manufacturer 1|Acme", lines)
         self.assertIn("OBJDELPARAM|UCOV1|StaleCol", lines)
+        # the Description goes last, in a run of its own
+        self.assertEqual(
+            specs[1],
+            [
+                f"DOCUMENT|{self.doc.resolve()}",
+                "OBJPARAM|UCOV1|Description|Braided Sleeve 12 mm",
+            ],
+        )
+
+    def _record_specs(self) -> list[list[str]]:
+        specs: list[list[str]] = []
+
+        async def bridge(command, params):
+            specs.append(self.spec_file.read_text(encoding="utf-8-sig").splitlines())
+            return {
+                "success": True,
+                "result": {"success": True, "saved": True, "not_found": [], "parameters_set": 1},
+            }
+
+        self.mock_bridge.side_effect = bridge
+        return specs
+
+    async def test_description_after_render_runs(self):
+        """a Description is written after the reload / render runs, which drop it"""
+        import harness_tools
+
+        self.after = copy.deepcopy(self.before)
+        self.after["connectors"][0]["views"] = [_view()]
+        self.after["coverings"][0]["parameters"] = {"Description": "Sleeve"}
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse.start()
+        specs = []
+
+        async def bridge(command, params):
+            specs.append(self.spec_file.read_text(encoding="utf-8-sig").splitlines())
+            first = {"success": True, "saved": True, "not_found": [], "render_pending": ["UJ1"]}
+            rest = {"success": True, "saved": True, "not_found": [], "views_rendered": 1}
+            return {"success": True, "result": first if len(specs) == 1 else rest}
+
+        self.mock_bridge.side_effect = bridge
+        raw = await harness_tools.edit_harness_layout(
+            None,
+            document_path=str(self.doc),
+            connectors=[{"designator": "J1", "view": "physical"}],
+            coverings=[{"designator": "COV1", "parameters": {"Description": "Sleeve"}}],
+        )
+        data = json.loads(raw)
+        self.assertTrue(data["success"], data)
+        doc = f"DOCUMENT|{self.doc.resolve()}"
+        self.assertEqual([s[1:] for s in specs[1:3]], [["RELOADPROJECT"], ["RENDER|UJ1"]])
+        self.assertEqual(specs[-1], [doc, "OBJPARAM|UCOV1|Description|Sleeve"])
+        self.assertNotIn("OBJPARAM|UCOV1|Description|Sleeve", specs[0])
+
+    async def test_rerender_views_runs_render_then_pin_repair(self):
+        import harness_tools
+
+        self.before["connectors"][0]["views"] = [_view()]
+        self.before["connectors"][0]["views"][0]["image"] = {"file_name": "OLD"}
+        self.before["empty_physical_views"] = ["J1"]
+        self.after = copy.deepcopy(self.before)
+        self.after["connectors"][0]["views"][0]["image"] = {"file_name": "NEW"}
+        self.after["empty_physical_views"] = []
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse.start()
+        specs = self._record_specs()
+        raw = await harness_tools.edit_harness_layout(
+            None, document_path=str(self.doc), rerender_views="empty"
+        )
+        data = json.loads(raw)
+        self.assertTrue(data["success"], data)
+        self.assertEqual(data["views_rerendered"], ["J1"])
+        doc = f"DOCUMENT|{self.doc.resolve()}"
+        self.assertEqual(specs, [[doc], [doc, "RENDER|UJ1"], [doc]])
+
+    async def test_rerender_still_empty_fails(self):
+        import harness_tools
+
+        self.before["connectors"][0]["views"] = [_view()]
+        self.after = copy.deepcopy(self.before)
+        self.after["empty_physical_views"] = ["J1"]
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse.start()
+        self._record_specs()
+        raw = await harness_tools.edit_harness_layout(
+            None, document_path=str(self.doc), rerender_views=["J1"]
+        )
+        data = json.loads(raw)
+        self.assertFalse(data["success"])
+        self.assertIn("physical view not re-rendered with its part: J1", data["problems"])
+
+    async def test_rerender_refuses_unknown_and_symbol_view(self):
+        import harness_tools
+
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", return_value=self.before)
+        self.parse.start()
+        raw = await harness_tools.edit_harness_layout(
+            None, document_path=str(self.doc), rerender_views=["J1", "X9"]
+        )
+        errors = json.loads(raw)["errors"]
+        self.assertIn("rerender_views: J1 shows no physical view (set view: physical)", errors)
+        self.assertIn("rerender_views: no connector 'X9'", errors)
+        raw = await harness_tools.edit_harness_layout(
+            None, document_path=str(self.doc), rerender_views="empty"
+        )
+        self.assertEqual(json.loads(raw)["views_rerendered"], [])
+        self.mock_bridge.assert_not_awaited()
+
+    async def test_description_runs_after_the_other_records(self):
+        import harness_tools
+
+        self.after = copy.deepcopy(self.before)
+        self.after["coverings"][0]["parameters"] = {"Description": "Sleeve"}
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse.start()
+        specs = self._record_specs()
+        raw = await harness_tools.edit_harness_layout(
+            None,
+            document_path=str(self.doc),
+            coverings=[{"designator": "COV1", "parameters": {"Description": "Sleeve"}}],
+        )
+        self.assertTrue(json.loads(raw)["success"], raw)
+        doc = f"DOCUMENT|{self.doc.resolve()}"
+        self.assertEqual(
+            specs,
+            [[doc, "COVERING|UCOV1||||||"], [doc, "OBJPARAM|UCOV1|Description|Sleeve"]],
+        )
+
+    def test_split_description_records(self):
+        import harness_tools
+
+        recs = [
+            ["COVERING", "U1"],
+            ["OBJPARAM", "U1", "Description", "x"],
+            ["OBJPARAM", "U1", "DESCRIPTION 2", "y"],
+            ["OBJDELPARAM", "U1", "Description"],
+        ]
+        other, desc = harness_tools._split_description_records(recs)
+        self.assertEqual(desc, [["OBJPARAM", "U1", "Description", "x"]])
+        self.assertEqual(len(other), 3)
+
+    async def test_description_missing_from_saved_file_fails(self):
+        import harness_tools
+
+        self.after = copy.deepcopy(self.before)
+        self.parse.stop()
+        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse.start()
+        self._record_specs()
+        raw = await harness_tools.edit_harness_layout(
+            None,
+            document_path=str(self.doc),
+            coverings=[
+                {"designator": "COV1", "comment": "X", "parameters": {"Description": "Sleeve"}}
+            ],
+        )
+        data = json.loads(raw)
+        self.assertFalse(data["success"])
+        self.assertIn("Description not in the saved file: COV1", data["problems"])
 
 
 def _storage(*images):
@@ -1345,6 +1511,20 @@ class TestEmptyViewPictures(unittest.TestCase):
         # the outline still has an extent (its box); a blank picture has none
         extents = image_extents(_storage((b"OUTLINE", outline), (b"BLANK", blank)))
         self.assertEqual(set(extents), {"OUTLINE"})
+
+    def test_light_part_is_not_empty(self):
+        """a near-white part on the white background (11 grey levels apart) is a part"""
+        from harness_layout import image_stats
+        from PIL import Image, ImageDraw
+
+        light = Image.new("RGB", (200, 200), (255, 255, 255))
+        ImageDraw.Draw(light).rectangle([60, 40, 140, 160], fill=(244, 244, 244))
+        ImageDraw.Draw(light).rectangle([90, 90, 100, 96], fill=(200, 200, 200))
+        stats = image_stats(_storage((b"LIGHT", light)))
+        self.assertFalse(stats["LIGHT"]["empty"])
+        self.assertGreater(stats["LIGHT"]["fill"], 0.9)
+        # its extent still comes from the strong pixels only
+        self.assertIsNotNone(stats["LIGHT"]["extent"])
 
     def test_empty_physical_views_lists_shown_views_only(self):
         from harness_layout import empty_physical_views

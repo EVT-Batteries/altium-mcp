@@ -566,6 +566,10 @@ def parse_wirdoc_records(
             name = props.get("Name", "")
             val = props.get("Text", "")
             if owner in connectors:
+                if name in ("Designator", "Comment"):
+                    connectors[owner][f"{name.lower()}_hidden"] = (
+                        props.get("IsHidden") == "T"
+                    )
                 if name == "Designator" and val:
                     connectors[owner]["designator"] = val
                 elif name:

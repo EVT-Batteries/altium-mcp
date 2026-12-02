@@ -238,6 +238,32 @@ ALTIUM_HUNG_ERROR = (
     "stays frozen, only ending X2.EXE frees it, and unsaved work is then lost.")
 
 
+LAST_FAULT_FILE = _data_dir() / "last_fault.json"
+
+
+def record_fault(command: str, response: dict[str, Any]) -> None:
+    """Keep the last failed bridge command for a post-mortem: LAST_FAULT_FILE
+    (command, time, the response's error and recovery fields). Never raises."""
+    keep = ("error", "outcome", "still_running", "executor_wedged", "transport",
+            "aborted", "request_id")
+    try:
+        LAST_FAULT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        LAST_FAULT_FILE.write_text(
+            json.dumps(
+                {
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "command": command,
+                    **{k: response[k] for k in keep if k in response},
+                },
+                indent=2,
+                default=str,
+            )[:20000],
+            encoding="utf-8",
+        )
+    except Exception as e:  # noqa: BLE001 - a post-mortem aid, never a failure
+        logger.debug(f"last fault not written: {e}")
+
+
 def _lift_failed_result(response: Dict[str, Any]) -> Dict[str, Any]:
     """Make a command's own failure the response's failure.
 
@@ -747,6 +773,12 @@ class AltiumBridge:
         text = ""
         for _ in range(12):
             try:
+                # Not while it is empty: Altium has just created it and is
+                # writing; holding it open then can fail Altium's write with
+                # an error box (EFCreateError)
+                if RESPONSE_FILE.stat().st_size == 0:
+                    await asyncio.sleep(0.25)
+                    continue
                 text = read_altium_text(RESPONSE_FILE)
                 json.loads(text, strict=False)
                 return text
@@ -870,7 +902,15 @@ class AltiumBridge:
     async def _execute_command_locked(self, command: str, params: Dict[str, Any], timeout: float = RESPONSE_TIMEOUT,
                                       picked_up: Optional[asyncio.Event] = None) -> Dict[str, Any]:
         """Run one command with the locks held. picked_up, if given, is set
-        once the bridge script has picked the request up."""
+        once the bridge script has picked the request up. A failure is also
+        written to last_fault.json beside the log (record_fault)."""
+        response = await self._run_command_locked(command, params, timeout, picked_up)
+        if isinstance(response, dict) and not response.get("success", False):
+            record_fault(command, response)
+        return response
+
+    async def _run_command_locked(self, command: str, params: dict[str, Any], timeout: float,
+                                  picked_up: asyncio.Event | None) -> dict[str, Any]:
         try:
             problem = altium_limit_problem()
             if problem:

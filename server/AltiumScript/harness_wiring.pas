@@ -105,6 +105,27 @@ begin
     end;
 end;
 
+// Show or hide a placed component's Comment or Designator text (as the
+// Properties panel's eye does). False when the component has no such text.
+function SetComponentTextHidden(Comp: ISch_Component; TextName: String; Hide: Boolean): Boolean;
+var
+    Txt : ISch_Parameter;
+begin
+    Result := False;
+    Txt := nil;
+    if (AnsiUpperCase(TextName) = 'COMMENT') then
+        Txt := Comp.Comment
+    else if (AnsiUpperCase(TextName) = 'DESIGNATOR') then
+        Txt := Comp.Designator;
+    if (Txt = nil) then
+        Exit;
+    SchServer.RobotManager.SendMessage(Txt.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+    Txt.IsHidden := Hide;
+    SchServer.RobotManager.SendMessage(Txt.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+    Comp.GraphicallyInvalidate;
+    Result := True;
+end;
+
 // Delete every parameter named PName from Owner. Returns how many were removed.
 function RemoveSchParameter(Owner: ISch_BasicContainer; PName: String): Integer;
 var
@@ -1357,6 +1378,7 @@ var
     NewConnMsg    : String;
     ParamCount    : Integer;
     ParamDelCount : Integer;
+    TextVisCount  : Integer;
     Cleared       : TStringList;
     CavType       : Integer;
     CavPartCount  : Integer;
@@ -1490,6 +1512,7 @@ begin
         NewConnCount := 0;
         ParamCount := 0;
         ParamDelCount := 0;
+        TextVisCount := 0;
         WireCount := 0;
         SpliceCount := 0;
         NcCount := 0;
@@ -2004,6 +2027,39 @@ begin
                     end;
                     Sibs.Free;
                     ParamCount := ParamCount + 1;
+                end;
+            end
+            else if (Kind = 'COMP_TEXTVIS') then
+            begin
+                // COMP_TEXTVIS|<ComponentDesignator>|Comment or Designator|1 hide, 0 show
+                ConnDes := SpecField(Rec, 1);
+                if (CachedCompObj <> nil) and (AnsiUpperCase(CachedCompDes) = AnsiUpperCase(ConnDes)) then
+                    Obj := CachedCompObj
+                else
+                begin
+                    Obj := FindPlacedComponent(TargetDoc, ConnDes);
+                    if (Obj <> nil) then
+                    begin
+                        CachedCompDes := ConnDes;
+                        CachedCompObj := Obj;
+                        CompsUpdated := CompsUpdated + 1;
+                    end
+                    else if (Misses.IndexOf('connector:' + ConnDes) < 0) then
+                        Misses.Add('connector:' + ConnDes);
+                end;
+                if (Obj <> nil) then
+                begin
+                    if SetComponentTextHidden(Obj, SpecField(Rec, 2), SpecField(Rec, 3) = '1') then
+                        TextVisCount := TextVisCount + 1
+                    else
+                        Misses.Add('connector_text:' + ConnDes + '.' + SpecField(Rec, 2));
+                    Sibs := SiblingParts(TargetDoc, Obj, ConnDes);
+                    for j := 0 to Sibs.Count - 1 do
+                    begin
+                        Prim := Sibs[j];
+                        SetComponentTextHidden(Prim, SpecField(Rec, 2), SpecField(Rec, 3) = '1');
+                    end;
+                    Sibs.Free;
                 end;
             end
             else if (Kind = 'DELETE_COMPPARAM') then
@@ -2637,6 +2693,7 @@ begin
                   ', "wires_updated": ' + IntToStr(WiresUpdated) +
                   ', "parameters_set": ' + IntToStr(ParamCount) +
                   ', "parameters_deleted": ' + IntToStr(ParamDelCount) +
+                  ', "texts_shown_or_hidden": ' + IntToStr(TextVisCount) +
                   ', "crimps": ' + IntToStr(CrimpCount) +
                   ', "cavity_parts": ' + IntToStr(CavPartCount) +
                   ', "associated_parts": ' + IntToStr(AssocCount) +

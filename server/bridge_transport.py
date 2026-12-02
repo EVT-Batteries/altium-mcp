@@ -642,9 +642,12 @@ class PumpTransport:
         deadline = self.clock() + timeout
         while self.clock() < deadline:
             try:
-                data = json.loads(read_altium_text(self.response_file), strict=False)
-                if isinstance(data, dict) and data.get("request_id") == request_id:
-                    return data
+                # Never open it while empty: Altium is writing it (see
+                # AltiumBridge._read_response_text)
+                if self.response_file.stat().st_size > 0:
+                    data = json.loads(read_altium_text(self.response_file), strict=False)
+                    if isinstance(data, dict) and data.get("request_id") == request_id:
+                        return data
             except (OSError, ValueError):
                 pass
             await asyncio.sleep(0.02)
