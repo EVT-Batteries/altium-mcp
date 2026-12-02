@@ -32,6 +32,14 @@ The night run of 2026-12-01 (upstream sync, encapsulation, pump) is told in
   pump dead (its window gone), the first command started a new one (13.7 s cold; 5.7 s warm
   earlier), the `view_type` capture passed with the editor in front, and a scratch write
   (text rename + parameter) diffed as asked. 0 fallbacks.
+- **Check A a with the user** (a read command every 0.5 s while the user worked in Altium):
+  selecting, dragging, panning, interactive text placement, an open menu and Ctrl+Z on a
+  scratch sheet: 48 of 48 commands by pump, median 350 ms; two took 1.9 / 2.7 s, held while
+  a mouse capture or menu was open, as designed; the user saw one Ctrl+Z wait briefly (a
+  keystroke during a command waits for it, ~0.3 s) and nothing else. Script editor open and
+  typed in: 24 of 24, max 426 ms. Altium closed with the pump resident: exited normally, no
+  error box, no X2.EXE left, status "Altium is not running"; reopened: the first command
+  started a new pump. Focus never taken in any part.
 - **Watchdog**: no `EditScript:Stop` while Altium is hung (`IsHungAppWindow`): the Stop would
   queue and end the command mid-way later (suspected cause of the night run's RCW crash and
   of the `ScriptingSystem.DLL` access violation). Decision in `docs/DECISIONS.md`.

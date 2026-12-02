@@ -92,9 +92,7 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   with the user present, a hung command through the pump: no Stop while Altium is hung, and
   after a Stop Altium's access-violation report closed by the server and commands falling
   back to launch; then set `DEFAULT_MODE` to `auto`.
-  (a) user-present checks: Altium's script editor and an interactive click
-  placement while the pump is resident; closing Altium with the pump resident (no hang on exit;
-  next command cold-starts). (b) `run_altium_script` still launches its sandbox file; it could
+  (a) done 2026-12-02 with the user (log). (b) `run_altium_script` still launches its sandbox file; it could
   go through the pump (a nested `RunScriptFile` from the handler worked; a sandbox script that
   pauses inside the handler was not tested). (c) Old pump builds in the exchange folder's
   `bridge/pump/` accumulate (one per bridge code hash). (d) A dialog a command raises *while it
@@ -156,8 +154,8 @@ Other open work, none of it blocking the tools above:
 
 ## Next Steps
 
-0. **User**: review the unreviewed decisions in `docs/DECISIONS.md`; the user-present checks
-   (A a, A e), then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
+0. **User**: review the unreviewed decisions in `docs/DECISIONS.md`; the user-present check
+   A e, then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
    and old `AmcpPump_<hash>.PrjScr` projects in Altium's Projects panel.
 1. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
 2. D: the upstream issue, then the PR split.
