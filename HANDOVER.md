@@ -29,7 +29,7 @@ Branch `feature/harness-support` holds the night run of 2026-12-01 (upstream v0.
 `b912487`, encapsulation `cca727a`..`ec7733b`, pump `f088229`..`b90e805`; per-branch table in
 `docs/REVIEW_2026-12-01.md`), pushed by the user on 2026-12-02.
 
-Unit tests: **851 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
+Unit tests: **855 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
 (`python -m unittest` of its module list, from `server/`) passes.
 
 **Bridge transport**: default `launch` (as before); the resident bridge ("pump") is opt-in:
@@ -97,6 +97,29 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   pauses inside the handler was not tested). (c) Old pump builds in the exchange folder's
   `bridge/pump/` accumulate (one per bridge code hash). (d) A dialog a command raises *while it
   runs* holds the bridge until the 120 s watchdog (only dialogs open before are refused).
+- **F. Physical-view pictures stored empty (detection done 2026-12-02, repair open).** Altium
+  sometimes stores a view picture that shows only the pink 3D-body outline box (no model):
+  seen after script-driven re-renders (`import_harness_changes`, the `RENDER` step's library
+  update) on several layouts, while the same part renders fine on other connectors. Detection
+  (uncommitted): `harness_layout.image_stats` (fill of the drawn pixels' box under
+  `OUTLINE_ONLY_FILL` = 0.10; real empties 0.010-0.017, good pictures 0.31+), `image.empty` and
+  `empty_physical_views` in `parse_ldrdoc` / `get_harness_data`; `edit_harness_layout` and
+  `import_harness_changes` report `empty_physical_views` and fail on
+  `newly_empty_physical_views`, with a GUI hint. **To do: a forced re-render** (option of
+  `edit_harness_layout`, e.g. `connectors: [{..., "view": "rerender"}]` or `rerender: [...]`):
+  1. Live test first, on a scratch harness project copy holding an empty view: does the
+     `RENDER` library update (`RefreshFromLibrary` -> `UpdateModels`) give a good picture with
+     Altium raised (`altium_wanted()`), and an empty one with Altium in the background? That
+     tells whether raising Altium is the fix.
+  2. Verify from the saved file: a new picture `FileName`, `image.empty` false, the view's
+     `ViewSide` / `Rotation` / `Zoom` unchanged; report connectors still empty by name.
+  3. Optional: re-render all physical views of a layout in one call (render shading varies
+     between sessions: the same part's mean grey 215 vs 169), and flag same-part connectors
+     whose shading differs.
+  What the GUI does (observed): toggling symbol / physical does not re-render (same as the
+  tool's `view`); Properties panel delete Physical View + add again does (new view, new
+  picture already turned with the connector: no `Orientation`, no turned copy), but the new
+  view starts at Side = Top. Deleting a view by script stays forbidden (watchout below).
 - **B. Library tools (pre-existing, seen in the regression)**: `library_name` loses the drive
   letter. A library opened by `create_symbols_batch` is held by Altium under a `C:/...`-style
   path; `Client.GetDocumentByPath` with backslashes does not find it, so it is not closed.
@@ -158,6 +181,9 @@ Other open work, none of it blocking the tools above:
    A e, then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
    and old `AmcpPump_<hash>.PrjScr` projects in Altium's Projects panel.
 1. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
+1b. **F (overnight run)**: the forced re-render, live test 1 first on a scratch copy, then the
+   option, unit tests, README / tool text; check every layout of the scratch project with
+   `get_harness_data` (`empty_physical_views`) afterwards.
 2. D: the upstream issue, then the PR split.
 3. A b (sandbox through the pump) and A c (prune old pump builds), if wanted; then B, C, E 4-6.
 4. Item 1 on a scratch copy of a design with a multi-part connector; item 6 (small).
@@ -203,7 +229,8 @@ Other open work, none of it blocking the tools above:
 - **Physical views**: never remove an image parameter by script (stale main-model cache, .NET
   NullReference dialog); hide it. Keep a new view hidden until rendered and split view creation,
   project reload and library update into separate script runs (one run crashes Altium, and a file
-  saved in that state crashes it on opening).
+  saved in that state crashes it on opening). A render can be stored empty (item F): after
+  any render or import, read `empty_physical_views` from the saved file.
 - **Coverings start at the leftmost outer end of their covered chain** (smallest x, on a tie the
   upper one), whatever order the bundles were drawn in; offsets of a new covering need an empty
   update first (the tool does both).

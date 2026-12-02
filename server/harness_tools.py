@@ -1465,7 +1465,10 @@ async def edit_harness_layout(
 
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
-             warnings, bundles, problems, unrouted_wires and newly_unrouted_wires.
+             warnings, bundles, problems, unrouted_wires and newly_unrouted_wires;
+             when a shown physical view stores a picture without its part:
+             empty_physical_views, newly_empty_physical_views (a render of this call
+             came out empty: success false) and a hint how to re-render.
     """
     if not document_path:
         return json.dumps({"success": False, "error": "document_path is required"})
@@ -1606,10 +1609,41 @@ async def edit_harness_layout(
             reasons = unrouted_reasons(after)
             if reasons:
                 result["unrouted_reasons"] = reasons
+            empty = _empty_views_report(layout, after)
+            if empty:
+                result.update(empty)
+                if empty.get("newly_empty_physical_views"):
+                    problems = problems + [
+                        f"physical view rendered without its part: {d}"
+                        for d in empty["newly_empty_physical_views"]
+                    ]
             if problems:
                 result["problems"] = problems
                 result["success"] = False
     return json.dumps(result, indent=2)
+
+
+def _empty_views_report(
+    before: dict[str, Any] | None, after: dict[str, Any]
+) -> dict[str, Any]:
+    """Connectors whose shown physical view stores a picture without the part
+    (parse_ldrdoc empty_physical_views), and those that were not so before (a render
+    of this call came out empty). {} when there are none."""
+    now = after.get("empty_physical_views") or []
+    if not now:
+        return {}
+    was = set((before or {}).get("empty_physical_views") or [])
+    return {
+        "empty_physical_views": now,
+        "newly_empty_physical_views": [d for d in now if d not in was],
+        "empty_physical_views_hint": (
+            "Altium stored the view's picture without the 3D model (outline box only). "
+            "It keeps it until the view is rendered again; switching between symbol "
+            "and physical view does not re-render. In Altium, with the drawing on "
+            "screen: Properties panel, delete the Physical View, add it again (it starts at "
+            "Side = Top: set the side back), save."
+        ),
+    }
 
 
 def _merge_items(computed: list, given: list | None) -> list:
@@ -2714,7 +2748,10 @@ async def get_harness_data(
     width, colour, start_shape / end_shape). A layout drawing also gives its sheet (style,
     width / height and border margin, DXP units) and, per connector view picture,
     image.content_half: the half size of the part the picture shows (its plain background
-    left out).
+    left out), and image.empty: True when the stored picture shows no part (Altium drew
+    only an outline box or nothing; it keeps that picture until the view is rendered
+    again). empty_physical_views lists the connectors whose shown physical view has
+    such a picture.
 
     region [x1, y1, x2, y2] (mils) adds objects_in_region: the sheet objects (connectors,
     wires, splices, no-connects, wire breaks, twists, shields, cables, notes, frames,
@@ -3072,9 +3109,11 @@ async def import_harness_changes(ctx: Context, document_path: str) -> str:
         connector a point of its own, offset from it, with its name shown, so place
         both with edit_harness_layout), connectors_removed / splices_removed,
         wires_updated (part before / after), wires_added, wires_removed,
-        wires_without_part, unrouted_wires, newly_unrouted_wires, unassigned_pins and
-        pin_repair; for a drawing items_moved, items_resized, items_added,
-        items_removed, projections_emptied and the review's issues.
+        wires_without_part, unrouted_wires, newly_unrouted_wires, unassigned_pins,
+        pin_repair and, when a shown physical view stores a picture without its part,
+        empty_physical_views / newly_empty_physical_views (the import re-rendered it
+        empty: success false) with a hint; for a drawing items_moved, items_resized,
+        items_added, items_removed, projections_emptied and the review's issues.
     """
     from harness_drawing import review_drawing
 
@@ -3366,5 +3405,6 @@ async def _report_harness_import(
             entry["success"] = False
         after = parse_ldrdoc(doc)
     entry.update(_layout_import_report(before, after))
-    if entry["newly_unrouted_wires"]:
+    entry.update(_empty_views_report(before, after))
+    if entry["newly_unrouted_wires"] or entry.get("newly_empty_physical_views"):
         entry["success"] = False

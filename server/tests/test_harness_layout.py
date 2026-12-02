@@ -1074,6 +1074,25 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["success"])
         self.assertIn("not connected", data["problems"][0])
 
+    async def test_view_rendered_empty_fails(self):
+        """a picture that came out without its part is reported; one that was already
+        empty before the call is listed but does not fail it"""
+        import harness_tools
+
+        self.before["empty_physical_views"] = ["J9"]
+        self.after["empty_physical_views"] = ["J9", "P1"]
+        raw = await harness_tools.edit_harness_layout(
+            None,
+            document_path=str(self.doc),
+            bundles=[{"designator": "B2", "from": "CP1", "to": "P1"}],
+        )
+        data = json.loads(raw)
+        self.assertFalse(data["success"])
+        self.assertEqual(data["empty_physical_views"], ["J9", "P1"])
+        self.assertEqual(data["newly_empty_physical_views"], ["P1"])
+        self.assertIn("physical view rendered without its part: P1", data["problems"])
+        self.assertIn("delete the Physical View", data["empty_physical_views_hint"])
+
     async def test_new_view_renders_in_runs_of_its_own(self):
         import harness_tools
 
@@ -1283,6 +1302,79 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertIn("OBJPARAM|UCOV1|Description|Braided Sleeve 12 mm", lines)
         self.assertIn("OBJPARAM|UCOV1|Manufacturer 1|Acme", lines)
         self.assertIn("OBJDELPARAM|UCOV1|StaleCol", lines)
+
+
+def _storage(*images):
+    """A 'Storage' stream holding (name, PIL image) pairs as Altium embeds them."""
+    import io
+    import struct
+    import zlib
+
+    out = b"\x1e\x00\x00\x00|HEADER=Icon storage|Weight=1\x00"
+    for name, im in images:
+        buf = io.BytesIO()
+        im.save(buf, format="BMP")
+        blob = zlib.compress(buf.getvalue())
+        out += bytes([0xD0, len(name)]) + name + struct.pack("<i", len(blob)) + blob
+    return out
+
+
+class TestEmptyViewPictures(unittest.TestCase):
+    def _pictures(self):
+        from PIL import Image, ImageDraw
+
+        solid = Image.new("RGB", (200, 200), (255, 255, 255))
+        ImageDraw.Draw(solid).rectangle([60, 40, 140, 160], fill=(170, 170, 170))
+        outline = Image.new("RGB", (200, 200), (255, 255, 255))
+        ImageDraw.Draw(outline).rectangle([60, 40, 140, 160], outline=(255, 90, 90))
+        blank = Image.new("RGB", (200, 200), (255, 255, 255))
+        return solid, outline, blank
+
+    def test_outline_only_and_blank_pictures_are_empty(self):
+        from harness_layout import image_extents, image_stats
+
+        solid, outline, blank = self._pictures()
+        stats = image_stats(
+            _storage((b"SOLID", solid), (b"OUTLINE", outline), (b"BLANK", blank))
+        )
+        self.assertFalse(stats["SOLID"]["empty"])
+        self.assertEqual(stats["SOLID"]["fill"], 1.0)
+        self.assertTrue(stats["OUTLINE"]["empty"])
+        self.assertLess(stats["OUTLINE"]["fill"], 0.1)
+        self.assertEqual(stats["BLANK"], {"extent": None, "fill": 0.0, "empty": True})
+        # the outline still has an extent (its box); a blank picture has none
+        extents = image_extents(_storage((b"OUTLINE", outline), (b"BLANK", blank)))
+        self.assertEqual(set(extents), {"OUTLINE"})
+
+    def test_empty_physical_views_lists_shown_views_only(self):
+        from harness_layout import empty_physical_views
+
+        def conn(des, empty, hidden=False, kind="ePhysicalView"):
+            image = {"x1": 0, "y1": 0, "x2": 10, "y2": 10, "empty": empty}
+            view = {"type": kind, "hidden": hidden, "image": image}
+            return {"designator": des, "views": [view]}
+
+        conns = [
+            conn("P10", True),
+            conn("P2", True),
+            conn("P3", False),
+            conn("P4", True, hidden=True),  # shown as its symbol
+            {
+                "designator": "P5",  # not rendered yet
+                "views": [{"type": "ePhysicalView", "hidden": False, "image": None}],
+            },
+        ]
+        self.assertEqual(empty_physical_views(conns), ["P2", "P10"])
+
+    def test_report_names_only_new_empty_views(self):
+        import harness_tools
+
+        none = harness_tools._empty_views_report({}, {"empty_physical_views": []})
+        self.assertEqual(none, {})
+        r = harness_tools._empty_views_report(
+            {"empty_physical_views": ["P1"]}, {"empty_physical_views": ["P1", "J2"]}
+        )
+        self.assertEqual(r["newly_empty_physical_views"], ["J2"])
 
 
 if __name__ == "__main__":

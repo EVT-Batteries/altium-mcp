@@ -216,6 +216,14 @@ Decompiled with ILSpy (`ilspycmd` 9.0 NuGet package run with the installed .NET 
   wire links; wire routes, CP assignment and the CP stream pin ids were unchanged in the diff),
   `ComponentDescription` and DB parameters refreshed from the DbLib. If the part is not in its
   library the update fails and leaves the placeholder part number: `RefreshFromLibrary` restores it.
+- **Empty renders:** a render can store a picture with only the 3D-body outline box (pink,
+  ~4 kB zlib vs 8-60 kB) while the same part renders fine on another connector; seen after
+  script-driven library updates / imports, suspected cause Altium not on screen (unconfirmed,
+  HANDOVER item F). `parse_ldrdoc` flags it (`image.empty`, `empty_physical_views`). In the GUI,
+  toggling symbol / physical only hides / shows the stored picture; deleting the view in the
+  Properties panel and adding Physical View again renders a new one (side resets to Top). A
+  fresh render is drawn already turned with the connector (image `Orientation` 0, no
+  `|Orientation=` copy in `Storage`).
 - **Symbol view:** hide every image parameter (`IsHidden := True`), as the GUI switch does;
   never remove one by script (stale main-model cache -> .NET NullReference dialog, session 5).
 - **View options** (side top/bottom/front/..., zoom, rotation, line view `eLineView`): stored in

@@ -21,6 +21,7 @@ from __future__ import annotations
 import heapq
 import struct
 import zlib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +161,12 @@ def read_image_contents(file_path: Path | str) -> dict[str, tuple[float, float]]
     The stream is a record header, then per image: 0xD0, a length byte, the name (FileName,
     or FileName|Orientation=... for a turned copy), an int32 size and that many bytes of zlib
     holding a BMP."""
+    stats = read_image_stats(file_path)
+    return {k: v["extent"] for k, v in stats.items() if v["extent"]}
+
+
+def read_image_stats(file_path: Path | str) -> dict[str, dict[str, Any]]:
+    """image_stats of a saved document's 'Storage' stream ({} without one)."""
     try:
         with olefile.OleFileIO(str(file_path)) as ole:
             if not ole.exists("Storage"):
@@ -167,12 +174,29 @@ def read_image_contents(file_path: Path | str) -> dict[str, tuple[float, float]]
             data = ole.openstream("Storage").read()
     except OSError:
         return {}
-    return image_extents(data)
+    return image_stats(data)
+
+
+# A physical view picture whose drawn pixels cover less than this share of their own
+# bounding box is line work only: Altium rendered the 3D body's outline box without the
+# model (seen when a view was re-rendered by a script run; the same part renders as a
+# shaded solid that fills 30 % or more of its box).
+OUTLINE_ONLY_FILL = 0.10
 
 
 def image_extents(data: bytes) -> dict[str, tuple[float, float]]:
     """read_image_contents on the bytes of a 'Storage' stream"""
-    out: dict[str, tuple[float, float]] = {}
+    return {k: v["extent"] for k, v in image_stats(data).items() if v["extent"]}
+
+
+def image_stats(data: bytes) -> dict[str, dict[str, Any]]:
+    """Per embedded image of a 'Storage' stream, keyed by its FileName (turned copies
+    left out): "extent" = image_extents' (half width, half height) fractions, None when
+    the picture is blank; "fill" = drawn pixels / their bounding box area (0 when
+    blank); "empty" = True when the picture shows no part: blank, or line work only
+    (fill under OUTLINE_ONLY_FILL, the outline box Altium draws when the 3D model did
+    not render). Images that cannot be decoded are left out."""
+    out: dict[str, dict[str, Any]] = {}
     i = 0
     while True:
         i = data.find(bytes([0xD0]), i)
@@ -197,11 +221,25 @@ def image_extents(data: bytes) -> dict[str, tuple[float, float]]:
         except Exception:  # not an image we can read: no content box
             continue
         w, h = im.size
-        bg = Image.new("RGB", im.size, im.getpixel((0, 0)))
-        box = ImageChops.difference(im, bg).convert("L").point(lambda v: 255 if v > 12 else 0).getbbox()
-        if not box or w <= 0 or h <= 0:
+        if w <= 0 or h <= 0:
             continue
-        out[key] = (max(w / 2 - box[0], box[2] - w / 2) / w, max(h / 2 - box[1], box[3] - h / 2) / h)
+        bg = Image.new("RGB", im.size, im.getpixel((0, 0)))
+        diff = ImageChops.difference(im, bg).convert("L")
+        mask = diff.point(lambda v: 255 if v > 12 else 0)
+        box = mask.getbbox()
+        if not box:
+            out[key] = {"extent": None, "fill": 0.0, "empty": True}
+            continue
+        drawn = mask.histogram()[255]
+        fill = drawn / max(1, (box[2] - box[0]) * (box[3] - box[1]))
+        out[key] = {
+            "extent": (
+                max(w / 2 - box[0], box[2] - w / 2) / w,
+                max(h / 2 - box[1], box[3] - h / 2) / h,
+            ),
+            "fill": round(fill, 3),
+            "empty": fill < OUTLINE_ONLY_FILL,
+        }
     return out
 
 
@@ -244,7 +282,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     raw = extract_ole_records(file_path, "FileHeader")
     records = raw[1:]
     cp_objects = read_connection_point_streams(file_path)
-    image_contents: dict[str, tuple[float, float]] | None = None
+    image_contents: dict[str, dict[str, Any]] | None = None
 
     connectors: dict[int, dict[str, Any]] = {}
     pins: dict[str, dict[str, Any]] = {}  # pin uid -> pin
@@ -415,8 +453,12 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "y2": _coord(props, "Corner.Y"),
             }
             if image_contents is None:
-                image_contents = read_image_contents(file_path)
-            ext = image_contents.get(props.get("FileName", ""))
+                image_contents = read_image_stats(file_path)
+            stats = image_contents.get(props.get("FileName", "")) or {}
+            if stats:
+                # True: the stored picture shows no part (see image_stats)
+                image_views[int(props["OwnerIndex"])]["image"]["empty"] = stats["empty"]
+            ext = stats.get("extent")
             if ext:
                 # the visible part, about the box centre (DXP units): half width / height
                 # as drawn. Altium turns the stored picture with the connector (and the
@@ -674,6 +716,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         "layout_labels": by_des(labels.values()),
         "wires": by_des(wires.values()),
         "unrouted_wires": sorted(unrouted),
+        "empty_physical_views": empty_physical_views(connectors.values()),
         **{k: by_des(v) for k, v in synced_lists.items()},
         # Sheet graphics: notes, frames, pictures, texts and lines the sheet owns
         **graphics,
@@ -801,6 +844,23 @@ def _rendered_main_view(views: list[dict[str, Any]]) -> bool:
     """True when a connector has a rendered main physical view (shown or not)."""
     return any(
         v["type"] == "ePhysicalView" and v["main"] and v.get("image") for v in views
+    )
+
+
+def empty_physical_views(connectors: Iterable[dict[str, Any]]) -> list[str]:
+    """Designators of connectors whose shown physical view stores a picture without the
+    part (image.empty): Altium drew only an outline box or nothing. Altium keeps such a
+    picture until the view is rendered again."""
+    return sorted(
+        {
+            c.get("designator") or ""
+            for c in connectors
+            for v in c.get("views", [])
+            if v.get("type") == "ePhysicalView"
+            and not v.get("hidden")
+            and (v.get("image") or {}).get("empty")
+        },
+        key=lambda d: (len(d), d),
     )
 
 
