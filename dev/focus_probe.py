@@ -16,14 +16,17 @@ Altium is in front land in Altium):
 Variants: server (cmd /c, as the bridge launches today), direct (no cmd),
 noactivate / minnoactive (STARTUPINFO SW_SHOWNOACTIVATE / SW_SHOWMINNOACTIVE),
 wmi (started by WMI Win32_Process.Create, so it holds no foreground rights),
-script_server / script_wmi (the script also calls Client.ShowDocument).
-Add new variants (e.g. a resident-pump wake) in launch().
+script_server / script_wmi (the script also calls Client.ShowDocument),
+pump (no launch: a pump_ping request posted to the resident bridge, which must
+be running already, e.g. bridge_pump(action="start"); done = its answer).
+Add new variants in launch().
 
 Results of 2026-12-01 (Altium 26.7): see docs/PLAN_BRIDGE_PUMP.md.
 """
 
 import json
 import msvcrt
+import secrets
 import subprocess
 import sys
 import threading
@@ -36,6 +39,7 @@ import win32gui
 import win32process
 
 sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
 EXE, EXCHANGE, WORK = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 VARIANTS = sys.argv[4:]
 WORK.mkdir(parents=True, exist_ok=True)
@@ -112,6 +116,33 @@ def give_back(hwnd: int) -> bool:
     return win32gui.GetForegroundWindow() == hwnd
 
 
+def pump_wake() -> str:
+    """Post a pump_ping to the running pump; its request_id. The probe holds
+    bridge.lock, so nothing else uses request.json meanwhile."""
+    import bridge_transport
+
+    pump = bridge_transport.PumpTransport(EXCHANGE)
+    window, why = pump.locate(None)
+    if window is None:
+        raise RuntimeError(f"pump not running: {why}")
+    for name in ("response.json", "progress.txt"):
+        (EXCHANGE / name).unlink(missing_ok=True)
+    request_id = secrets.token_hex(6)
+    (EXCHANGE / "request.json").write_text(
+        json.dumps({"command": "pump_ping", "request_id": request_id}, indent=2), encoding="utf-8")
+    if not pump.win32.post_wake(window):
+        raise RuntimeError("PostMessage to the pump window failed")
+    return request_id
+
+
+def answered(request_id: str) -> bool:
+    try:
+        return json.loads((EXCHANGE / "response.json").read_text(errors="replace"),
+                          strict=False).get("request_id") == request_id
+    except (OSError, ValueError):
+        return False
+
+
 def launch(variant: str, script: Path) -> None:
     arg = f"-RScriptingSystem:RunScriptFile(FileName={script}|ProcName=Run)"
     if variant.endswith("server"):
@@ -179,11 +210,16 @@ try:
         th.start()
         idle_at_launch = round((win32api.GetTickCount() - win32api.GetLastInputInfo()) / 1000, 1)
         tl = time.perf_counter()
-        launch(variant, script)
+        if variant == "pump":
+            request_id = pump_wake()
+            finished = lambda rid=request_id: answered(rid)
+        else:
+            launch(variant, script)
+            finished = done.exists
         launch_s = round(time.perf_counter() - tl, 3)
         t_done = None
         while time.perf_counter() - t0 < 30:
-            if done.exists():
+            if finished():
                 t_done = round(time.perf_counter() - t0, 3)
                 break
             time.sleep(0.01)
