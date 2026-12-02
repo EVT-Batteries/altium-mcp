@@ -170,6 +170,13 @@ Other open work, none of it blocking the tools above:
 6. **`get_harness_data` units**: locations in DXP units (10 mils) while every write tool and
    `get_screenshot(zoom)` take mils. Report mils (or both, labelled).
 7. Optional: move the open / import / save of `import_harness_changes` into the bridge.
+7b. Seen in use 2026-12-02 (to check): `get_server_status` keeps the pump `counters` at
+   `sent: 0` and `last_used: null` right after a bridge command (`list_open_documents`)
+   answered with transport `auto` and the pump running: either the counters live in another
+   object than the one the transport updates, or the command took another path; read the
+   server log for the call's transport. And `check_harness_wiring` has no way to leave the
+   `crossings` list out (a 40-wire sheet with forced crossings answers ~200 entries on every
+   check): add `include_crossings` (default true) or return counts only when asked.
 8. Ruff (`--extend-select I`, from the repository root): the merge brought upstream's `main.py`
    findings, so older counts no longer apply (last: 215 in `main.py` after the encapsulation,
    most upstream; 6 in `harness_tools.py` / `multiboard_tools.py`). Count before and after a
