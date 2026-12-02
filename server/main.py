@@ -1033,15 +1033,35 @@ class AltiumBridge:
 
             if response_text is None:
                 logger.error("Timeout waiting for response from Altium")
-                # The script started but never finished: it is most likely
-                # paused in the debugger now. Unblock it for the next command.
                 _mark_script_stuck(f"bridge command {command}")
-                await self.stop_script_debugger()
                 # A command that changes the design may have done some or all
                 # of its work; a plain retry would then do it twice
                 outcome = (f" '{command}' changes the design and may have done some or all of "
                            f"its work, so its outcome is unknown: check the design before "
                            f"running it again." if _is_mutating(command, params) else "")
+                # Still running on Altium's UI thread: a Stop is a window
+                # message it is not reading. It would wait in the queue and
+                # end the command at whatever point it next pumps messages
+                # (seen: access violations in ScriptingSystem.DLL and .NET
+                # RCW cleanup, then a crash), or its launch would meet a busy
+                # Altium. Leave it be, as run_altium_script does: the stuck
+                # marker makes the first command after Altium answers again
+                # stop the script if it turned out paused, not running.
+                if await asyncio.to_thread(sandbox.altium_hung):
+                    logger.warning(f"'{command}' is still running in Altium: not stopped")
+                    return {"success": False,
+                            "still_running": True,
+                            "error": f"No response from Altium after "
+                                     f"{int(time.monotonic() - start_time)} s, the last "
+                                     f"{timeout:g} s without progress: command '{command}' "
+                                     f"is still running and Altium is not responding. It was "
+                                     f"not stopped (a running script cannot be stopped safely "
+                                     f"from outside) and its result will be discarded. Wait "
+                                     f"until Altium responds before the next command.{outcome}"}
+                # The script started but never finished and Altium answers:
+                # it is most likely paused in the debugger now. Unblock it
+                # for the next command.
+                await self.stop_script_debugger()
                 return {"success": False,
                         "error": f"No response from Altium after "
                                  f"{int(time.monotonic() - start_time)} s, the last "
@@ -7432,9 +7452,17 @@ _ZORDER_ONLY = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVA
 
 
 def _raise_without_activating(hwnd: int) -> None:
-    """Put a window above the others without giving it the keyboard."""
+    """Put a window above the others without giving it the keyboard.
+
+    HWND_TOP does not lift a background window over the foreground one
+    (measured: Altium stayed behind the editor, which a launch used to hide
+    by bringing Altium to the front first; the pump does not). Topmost and
+    straight back to not-topmost does, and leaves the window at the top of
+    the normal band, the foreground untouched.
+    """
     try:
-        win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, 0, 0, 0, 0, _ZORDER_ONLY)
+        win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, _ZORDER_ONLY)
+        win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, _ZORDER_ONLY)
     except win32gui.error as e:
         logger.debug(f"SetWindowPos (raise) refused: {e}")
 
@@ -9913,9 +9941,15 @@ def _transport_status() -> dict:
             bundle_hash = bridge.pump_build().bundle_hash
         except (OSError, ValueError) as e:
             build_error = str(e)
+    ignored = bridge_transport.misnamed_settings()
     return {
         "mode": bridge.transport_mode,
         "mode_source": bridge.transport_source,
+        **({"ignored_settings": {
+            "variables": ignored,
+            "hint": f"set {bridge_transport.ENV_VAR} instead (environment wins over "
+                    f"config.json key {bridge_transport.CONFIG_KEY!r})"}}
+           if ignored and bridge.transport_source == "default" else {}),
         "last_used": bridge.last_transport,
         "pump": {**bridge.pump.status(bundle_hash),
                  **({"build_error": build_error} if build_error else {})},

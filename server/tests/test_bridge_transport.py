@@ -143,6 +143,14 @@ class TestSelection(unittest.TestCase):
         )
         self.assertEqual(bt.resolve_mode("resident", {}), (bt.DEFAULT_MODE, "default"))
 
+    def test_misnamed_env_setting_is_named(self):
+        env = {"bridge_transport": "auto", "PATH": "x", "MY_TRANSPORT": "tcp"}
+        self.assertEqual(bt.misnamed_settings(env), ["bridge_transport"])
+        with self.assertLogs(bt.logger, "WARNING") as logs:
+            self.assertEqual(bt.resolve_mode(None, env), (bt.DEFAULT_MODE, "default"))
+        self.assertIn("bridge_transport", logs.output[0])
+        self.assertEqual(bt.misnamed_settings({bt.ENV_VAR: "auto"}), [])
+
     def test_default_is_launch_until_verified(self):
         self.assertEqual(bt.DEFAULT_MODE, bt.LAUNCH)
 
@@ -479,6 +487,7 @@ class BridgeCase(unittest.IsolatedAsyncioTestCase):
             patch("main.PROGRESS_FILE", self.ex / "progress.txt"),
             patch("main.STUCK_MARKER", self.ex / "stuck.txt"),
             patch("main.altium_limit_problem", return_value=None),
+            patch("main.sandbox.altium_hung", return_value=False),
             patch.object(self.bridge, "pump", self.pump),
             patch.object(self.bridge, "_blocking_dialog", AsyncMock(return_value="")),
             patch.object(self.bridge, "_altium_running", return_value=True),
@@ -653,6 +662,30 @@ class TestBridge(BridgeCase):
         self.assertIn("EditScript:Stop", launched.call_args.args[0])
         self.assertFalse((self.ex / bt.READY_NAME).exists())
         self.assertIn("EditScript:Stop", self.pump.dead_reason)
+
+    async def test_timeout_while_altium_hung_does_not_stop_the_script(self):
+        """A Stop sent to a command still running on Altium's UI thread would
+        land mid-command later; it is left running and marked instead."""
+        self.live_pump()
+
+        def picked_but_silent():
+            (self.ex / "request.json").unlink()
+
+        self.win.on_wake = picked_but_silent
+        with (
+            self.mode(bt.AUTO),
+            patch("main.sandbox.altium_hung", return_value=True),
+            patch("main._dismiss_altium_dialogs", return_value=[]),
+            patch("main._guard_foreground"),
+            patch("main._launch_altium") as launched,
+        ):
+            response = await self.run_cmd(timeout=0.3)
+        self.assertFalse(response["success"])
+        self.assertTrue(response["still_running"])
+        self.assertIn("not stopped", response["error"])
+        launched.assert_not_called()
+        self.assertTrue((self.ex / "stuck.txt").exists())
+        self.assertTrue((self.ex / bt.READY_NAME).exists())
 
 
 class TestBridgePumpTool(BridgeCase):

@@ -96,7 +96,26 @@ def resolve_mode(
         logger.warning(
             f"Ignoring {source} bridge transport {value!r}: use one of {', '.join(MODES)}"
         )
+    for name in misnamed_settings(env):
+        logger.warning(
+            f"Ignoring environment variable {name}: the bridge transport is read "
+            f"from {ENV_VAR} (or {CONFIG_KEY!r} in config.json)"
+        )
     return DEFAULT_MODE, "default"
+
+
+def misnamed_settings(env: Mapping[str, str] | None = None) -> list[str]:
+    """Environment variables that look like a transport setting but are not
+    ENV_VAR (e.g. the config.json key "bridge_transport" put into an MCP
+    client's env block), so a silent fall back to the default can be named."""
+    env = os.environ if env is None else env
+    return sorted(
+        name
+        for name, value in env.items()
+        if name.upper() != ENV_VAR
+        and "transport" in name.lower()
+        and str(value).strip().lower() in MODES
+    )
 
 
 def blocking_reason(dialogs: Iterable[str], modal_window: str | None) -> str:

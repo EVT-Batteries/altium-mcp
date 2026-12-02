@@ -9,6 +9,44 @@ that commit (`git show bc37f12:HANDOVER.md`): §4 / §5 are now `docs/DECISIONS.
 `.agents/skills/altium-mcp-development/references/altium-api-findings.md`, §8 the open work in
 `HANDOVER.md`.
 
+### 2026-12-02: pump opted in and retested live; eda-agent review (uncommitted)
+
+The night run of 2026-12-01 (upstream sync, encapsulation, pump) is told in
+`docs/REVIEW_2026-12-01.md`; the user pushed its branches, then opted in to `auto`.
+
+- **Opt-in did not take**: the MCP client's env block named the variable after the config.json
+  key (`bridge_transport`), which the server never reads; `ALTIUM_MCP_TRANSPORT` is the
+  environment name. The server now logs such variables (`misnamed_settings`) and
+  `get_server_status` lists them under `ignored_settings`.
+- **Live retest in `auto`** (user present): first command started the pump (5.7 s); reads, a
+  sandbox run, a write on a renamed scratch harness project (wire parameter + sheet text;
+  `wirdoc_diff`: exactly that), `check_harness_wiring`, `get_multiboard_data`, pump stop (next
+  command launched) / start (next by pump): all passed, 0 fallbacks. Not covered: PCB tools,
+  the hung-command path.
+- **Bug fixed: `view_type` screenshots under the pump** refused ("a window of <the user's
+  editor> lies over the area"). `SetWindowPos(HWND_TOP, SWP_NOACTIVATE)` from a background process does not
+  lift Altium over the foreground window (measured with a probe); a launch used to bring Altium
+  to the front first, hiding it. `HWND_TOPMOST` then `HWND_NOTOPMOST` raises it, foreground
+  unchanged (measured; the capture then passed through the pump).
+- **After a reboot** (Altium restarted, MCP reloaded with the fix): the status named the old
+  pump dead (its window gone), the first command started a new one (13.7 s cold; 5.7 s warm
+  earlier), the `view_type` capture passed with the editor in front, and a scratch write
+  (text rename + parameter) diffed as asked. 0 fallbacks.
+- **Watchdog**: no `EditScript:Stop` while Altium is hung (`IsHungAppWindow`): the Stop would
+  queue and end the command mid-way later (suspected cause of the night run's RCW crash and
+  of the `ScriptingSystem.DLL` access violation). Decision in `docs/DECISIONS.md`.
+- **eda-agent review** (salitronic/eda-agent at `2c416fd`): resident form woken by
+  `WM_COMMAND` on an off-screen button, per-request files, progress-extended deadlines,
+  never stops a slow handler (Stop only on a confirmed halt), in-call dialog watch (two looks
+  0.5 s apart), relaunch refused while a dialog is up, `close_fds` launches, `IsQuitting`
+  shutdown without `ProcessMessages`, `maintenance.json` during restarts. The ideas not yet
+  taken are HANDOVER item E.
+- Night-run fixes, for the record: harness read tools no longer answer from (or open) a board
+  of another open project while a harness project is focused (`HarnessProjectFocused` guard in
+  `EnsureDocumentFocused`); `bridge_pump(action="stop")` holds for every server process (marker
+  `pump_stopped.txt`); dialog pre-check and handle-free launches. The 9 PCB tools that timed
+  out on the pre-merge code pass on the merged code, by pump and by launch.
+
 ### Session 31 (2026-11-24): drawing review without the screen, placement clear of the layout (uncommitted)
 
 The user asked to check a Draftsman drawing visually without disturbing whoever works at the

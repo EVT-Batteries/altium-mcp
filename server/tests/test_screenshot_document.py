@@ -64,5 +64,16 @@ class TestScreenshotDocumentPath(unittest.IsolatedAsyncioTestCase):
         main._view_type_screenshot.assert_awaited_once_with("pcb", None, None, None)
 
 
+class TestRaiseWithoutActivating(unittest.TestCase):
+    def test_topmost_then_back_never_activates(self):
+        """HWND_TOP leaves a background window behind the foreground one."""
+        with patch.object(main.win32gui, "SetWindowPos") as swp:
+            main._raise_without_activating(42)
+        inserts = [c.args[1] for c in swp.call_args_list]
+        self.assertEqual(inserts, [main.win32con.HWND_TOPMOST, main.win32con.HWND_NOTOPMOST])
+        for c in swp.call_args_list:
+            self.assertTrue(c.args[6] & main.win32con.SWP_NOACTIVATE)
+
+
 if __name__ == "__main__":
     unittest.main()

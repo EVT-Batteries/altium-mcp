@@ -80,6 +80,11 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
 3. **Foreground**: 0 of 20 pings and 0 of 5 `list_open_documents` through the pump took the
    foreground; the launch path took it 6 of 6 (without the give-back guard). Production pump
    (`bridge_transport.py`): 0 of 20 more (`dev/focus_probe.py ... pump`), median 82 ms.
+   Consequence: Altium stays behind the user's window, and `SetWindowPos(HWND_TOP,
+   SWP_NOACTIVATE)` from the server does not lift it over the foreground window (measured
+   2026-12-02; launches had hidden this by bringing Altium up first). `HWND_TOPMOST` then
+   `HWND_NOTOPMOST` (both `SWP_NOACTIVATE`) does, foreground unchanged
+   (`_raise_without_activating`).
 4. **Latency**: ping median 25 ms (min 18, max 34); `list_open_documents` 123 ms;
    `get_project_info` 391 ms via the pump vs 4994 ms via a launch (pickup ~4 s on a loaded Altium).
 5. **Soak, 200 requests**: private bytes +0 MB, GDI +0, USER +0, kernel handles +5. No leak.

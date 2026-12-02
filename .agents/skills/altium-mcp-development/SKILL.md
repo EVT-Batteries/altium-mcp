@@ -197,6 +197,9 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
     instance ... is busy". With the stuck marker set, a script-error box is answered by the
     sandbox recovery and refused-launch Error boxes are closed first. Otherwise ask the user
     to answer the named dialog.
+  - Watchdog: at the response timeout a command is stopped only if Altium answers window
+    messages; while `sandbox.altium_hung()` it is left running (`still_running: true`, stuck
+    marker set), since a queued Stop would end it mid-command later.
   - Pump (`bridge_transport.py`): every `EditScript:Stop` (watchdog or sandbox recovery)
     takes it out of use (`pump_ready.json` deleted), since the Stop ends its script (measured:
     its window is gone afterwards; a Stop of a command still running in the pump can raise an

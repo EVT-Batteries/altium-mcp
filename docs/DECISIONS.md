@@ -59,6 +59,18 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   a mouse capture (waits up to 5 s; `auto` then launches, as before). `run_altium_script`
   keeps launching (its recovery assumes a launched run; a nested run inside the pump's
   handler worked but a paused one was not tested).
+- **The bridge watchdog never stops a command while Altium's UI thread is hung**
+  (2026-12-02, agent, unreviewed; idea from eda-agent, which never stops a slow handler and
+  sends `EditScript:Stop` only to a halted script). At the response timeout, if
+  `sandbox.altium_hung()` (`IsHungAppWindow` on an X2.EXE window), the command is still
+  running: the result is `still_running: true`, the stuck marker is set and nothing is
+  sent. A Stop is a window message the busy thread does not read: it would wait and end the
+  command wherever it next pumps messages (suspected cause of the RCW access-violation crash
+  and of the `ScriptingSystem.DLL` access violation after a pump command hung), or its
+  launch would meet a busy Altium. `run_altium_script` already behaved so. If the command
+  was in fact paused, the next command (refused by `exclusive()` until Altium answers) finds
+  the marker and runs the usual recovery on an idle or paused executor. Not covered: a
+  command that keeps pumping messages (Altium not "hung") while it overruns is still stopped.
 - **Refuse before sending when Altium shows a dialog; launch without inherited handles**
   (2026-12-01, after a live incident; unreviewed). A launch into an Altium with a modal
   dialog open starts a second X2.EXE stuck at "another instance ... is busy", and a posted
