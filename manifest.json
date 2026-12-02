@@ -378,6 +378,10 @@
       "description": "Get the current status of the Altium MCP server"
     },
     {
+      "name": "bridge_pump",
+      "description": "Start, stop or inspect the resident bridge (pump) that runs commands in Altium without one X2.EXE launch per command"
+    },
+    {
       "name": "add_harness_wiring",
       "description": "Add or update wires, splices, no-connects, text, cavity parts, associated parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc); moves existing wires in place"
     },

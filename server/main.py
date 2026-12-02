@@ -36,6 +36,7 @@ from mcp.server.mcpserver.utilities.types import Image as MCPImage
 from mcp.types import ToolAnnotations
 from PIL import Image
 
+import bridge_transport
 import foreground_guard
 import label_blocks
 import pcb_layout
@@ -257,6 +258,17 @@ def _lift_failed_result(response: Dict[str, Any]) -> Dict[str, Any]:
     return response
 
 
+def _launch_altium(command, shell: bool = False):
+    """Start X2.EXE (through cmd with shell=True) without handing it this
+    server's handles. Under the stdio transport stdin/stdout are the protocol
+    pipes; an X2.EXE that inherited them and became the Altium GUI (a cold
+    start, or a second instance when Altium was busy) kept a pipe open for as
+    long as it ran."""
+    return subprocess.Popen(command, shell=shell, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            close_fds=True)
+
+
 # Initialize the MCP server (mcp 2: MCPServer, formerly FastMCP)
 mcp = MCPServer("AltiumMCP", instructions="Altium integration through the Model Context Protocol")
 
@@ -277,6 +289,9 @@ class AltiumConfig:
     def __init__(self):
         self.altium_exe_path = ""
         self.script_path = str(DEFAULT_SCRIPT_PATH)
+        # "launch" | "pump" | "auto" as written in config.json (see
+        # bridge_transport.resolve_mode); None when the file names none
+        self.bridge_transport = None
         self.load_config()
 
     def load_config(self):
@@ -287,6 +302,7 @@ class AltiumConfig:
                 with open(source, "r") as f:
                     config = json.load(f)
                 self.altium_exe_path = config.get("altium_exe_path", "")
+                self.bridge_transport = config.get(bridge_transport.CONFIG_KEY)
                 # Only a hand-picked script project is persisted. A saved path
                 # that no longer exists (old install folder) falls back to the
                 # project shipped beside this file instead of prompting.
@@ -317,6 +333,9 @@ class AltiumConfig:
         # both share this file and must not steal each other's scripts.
         if Path(self.script_path) != DEFAULT_SCRIPT_PATH:
             config["script_path"] = self.script_path
+        # Kept only when the user wrote one, so a changed default still applies
+        if self.bridge_transport is not None:
+            config[bridge_transport.CONFIG_KEY] = self.bridge_transport
         return config
 
     def save_config(self):
@@ -537,6 +556,12 @@ class AltiumBridge:
         # Set for one hold of the bridge (under the command lock): let Altium
         # keep the foreground it takes, for a capture that needs Altium in front
         self._leave_altium_in_front = False
+        # How a request reaches Altium: a launch per request, or the resident
+        # pump (bridge_transport.py). Only the start of a request differs.
+        self.transport_mode, self.transport_source = bridge_transport.resolve_mode(
+            self.config.bridge_transport)
+        self.pump = bridge_transport.PumpTransport(EXCHANGE_DIR)
+        self.last_transport = None
 
     async def ensure_paths(self, need_script: bool = True) -> Optional[str]:
         """None when Altium (and the bridge script project) can be found,
@@ -690,17 +715,19 @@ class AltiumBridge:
         while it is open Altium turns the Stop request away as well ("another
         instance ... is busy"), so Altium's message boxes are closed first.
         Harmless when nothing is paused.
+
+        The Stop may also end the resident pump's script (its form can
+        outlive it), so the pump is taken out of use until it is started again.
         """
         _dismiss_altium_dialogs(message_boxes_only=True)
         await asyncio.sleep(1)
         logger.warning(
             "Sending -REditScript:Stop to Altium to unblock the script executor"
         )
+        self.pump.forget("EditScript:Stop was sent to Altium")
         try:
             _guard_foreground()
-            subprocess.Popen(
-                f'"{self.config.altium_exe_path}" -REditScript:Stop', shell=True
-            )
+            _launch_altium(f'"{self.config.altium_exe_path}" -REditScript:Stop', shell=True)
         except Exception as e:
             logger.error(f"Could not send -REditScript:Stop: {e}")
 
@@ -727,6 +754,111 @@ class AltiumBridge:
                 await asyncio.sleep(0.25)
         return text
 
+    @staticmethod
+    def _write_request(command: str, params: dict[str, Any]) -> str:
+        """Write request.json (one key per line: Run parses it line by line);
+        return its new request_id."""
+        request_id = uuid.uuid4().hex[:12]
+        with open(REQUEST_FILE, "w") as f:
+            json.dump(
+                {
+                    "command": command,
+                    "request_id": request_id,
+                    **params,  # Include parameters directly in the main JSON object
+                },
+                f,
+                indent=2,
+            )
+        logger.info(f"Wrote request file for command: {command} (request_id={request_id})")
+        return request_id
+
+    async def _blocking_dialog(self) -> str:
+        """Why nothing may be sent to Altium now: a dialog it shows ('' if none).
+
+        With a script of ours stuck (STUCK_MARKER), its leftovers are cleared
+        first, as before every relaunch: a script-error box is answered by the
+        sandbox's recovery (Cancel, EditScript:Stop, probe), and the OK-only
+        boxes of refused launches are closed. Anything else is the user's.
+        """
+        def look() -> str:
+            if not self._altium_running():
+                return ""
+            if STUCK_MARKER.exists():
+                script_error = any(d.is_script_error for d in sandbox.altium_dialogs())
+                if script_error and _sandbox().recover().get("recovered"):
+                    _clear_script_stuck()
+                if _dismiss_altium_dialogs(message_boxes_only=True):
+                    time.sleep(0.5)
+            return _altium_dialog_block()
+        try:
+            return await asyncio.to_thread(look)
+        except Exception as e:  # noqa: BLE001 - the check must never stop a command
+            logger.debug(f"Dialog check failed: {e}")
+            return ""
+
+    def pump_build(self) -> bridge_transport.PumpBuild:
+        """The pump project for the current bridge code (raises OSError /
+        ValueError when it cannot be built)."""
+        return bridge_transport.build_pump(
+            self._resolve_msix_path(self.config.script_path), self.pump.build_root)
+
+    async def _pump_for_request(self, cold_start: bool
+                                ) -> tuple[bridge_transport.PumpWindow | None, str]:
+        """The pump to send this request through, or (None, why not). In
+        auto and pump mode a missing, dead or stale pump is started here (one
+        launch), unless the last start failed lately or this server has
+        started it AUTO_START_LIMIT times (auto mode only)."""
+        if cold_start:
+            return None, "Altium is not running (a launch starts it; the pump starts later)"
+        try:
+            build = await asyncio.to_thread(self.pump_build)
+        except (OSError, ValueError) as e:
+            return None, f"the pump files could not be built ({e})"
+        window, why = await asyncio.to_thread(self.pump.locate, build.bundle_hash)
+        if window is not None:
+            return window, ""
+        if self.transport_mode == bridge_transport.AUTO:
+            refusal = self.pump.auto_start_refusal()
+            if refusal:
+                return None, f"{why}; not started: {refusal}"
+            self.pump.auto_starts += 1
+        elif self.pump.stopped:
+            return None, "the pump was stopped with bridge_pump(action='stop')"
+        window, start_error = await self.start_pump(build)
+        return window, (f"{why}; the start failed: {start_error}" if window is None else "")
+
+    async def start_pump(self, build: bridge_transport.PumpBuild | None = None
+                         ) -> tuple[bridge_transport.PumpWindow | None, str]:
+        """Start the pump (with the locks held): stop a stale one first, then
+        one launch of the pump project, guarded like any launch. A start that
+        failed on a script error or a "Select Item To Run" box is cleaned up."""
+        self.pump.exchange = REQUEST_FILE.parent
+        if build is None:
+            build = await asyncio.to_thread(self.pump_build)
+        old, _ = await asyncio.to_thread(self.pump.locate, None)
+        if old is not None:
+            await self.pump.call("pump_stop", timeout=5.0, window=old)
+
+        def launch(argv):
+            if not self._leave_altium_in_front:
+                _guard_foreground()
+            _launch_altium(argv)
+
+        def dialogs():
+            return [_describe_dialog(d) for d in sandbox.altium_dialogs()]
+
+        window, why = await self.pump.start(build, self.config.altium_exe_path, launch, dialogs)
+        if window is None:
+            def clean_up():
+                found = sandbox.altium_dialogs()
+                if any(d.is_script_error for d in found):
+                    _sandbox().recover()
+                for d in found:
+                    if d.cls == "TForm_RunScriptParameters":
+                        win32gui.PostMessage(d.hwnd, win32con.WM_CLOSE, 0, 0)
+            await asyncio.to_thread(clean_up)
+        return window, why
+
     async def _execute_command_locked(self, command: str, params: Dict[str, Any], timeout: float = RESPONSE_TIMEOUT,
                                       picked_up: Optional[asyncio.Event] = None) -> Dict[str, Any]:
         """Run one command with the locks held. picked_up, if given, is set
@@ -735,6 +867,27 @@ class AltiumBridge:
             problem = altium_limit_problem()
             if problem:
                 return {"success": False, "error": f"Not running '{command}': {problem}"}
+
+            # Both transports: a launch sent to an Altium showing a modal
+            # dialog starts a second, stuck Altium instance; a posted wake
+            # would run inside the dialog. Refuse before anything is sent.
+            blocked = await self._blocking_dialog()
+            if blocked:
+                return {"success": False, "error": f"Not running '{command}': {blocked}"}
+
+            cold_start = not self._altium_running()
+            # The pump (when configured) is found or started before the
+            # request is written: its start pings it through request.json
+            self.pump.exchange = REQUEST_FILE.parent
+            pump_window, pump_note = (None, "")
+            if self.transport_mode != bridge_transport.LAUNCH:
+                pump_window, pump_note = await self._pump_for_request(cold_start)
+                if pump_window is None and self.transport_mode == bridge_transport.PUMP:
+                    return {"success": False,
+                            "error": f"Altium did not start the command (not executed): the "
+                                     f"bridge transport is 'pump' and {pump_note}. Start it with "
+                                     f"bridge_pump(action='start'), or set bridge_transport to "
+                                     f"'auto' or 'launch'."}
 
             # Holding the exchange lock, any reply or progress mark still
             # here is left over from a command that timed out. A late writer
@@ -747,41 +900,53 @@ class AltiumBridge:
 
             # The script echoes request_id so a late reply to an earlier,
             # timed-out command is never mistaken for this command's result
-            request_id = uuid.uuid4().hex[:12]
-            with open(REQUEST_FILE, "w") as f:
-                json.dump(
-                    {
-                        "command": command,
-                        "request_id": request_id,
-                        **params,  # Include parameters directly in the main JSON object
-                    },
-                    f,
-                    indent=2,
+            request_id = self._write_request(command, params)
+
+            started = recovered = False
+            if pump_window is not None:
+                self.last_transport = bridge_transport.PUMP
+                wake = await self.pump.wake(pump_window)
+                started = wake.picked
+                if not started:
+                    # request.json was withdrawn: the pump never runs it, so
+                    # the launch below cannot make it run twice
+                    if wake.outcome != bridge_transport.BUSY:
+                        self.pump.forget(wake.detail)
+                    if self.transport_mode == bridge_transport.PUMP:
+                        return {"success": False,
+                                "error": f"Altium did not start the command (not executed): "
+                                         f"{wake.detail}. The pump is taken out of use; "
+                                         f"bridge_pump(action='start') starts it again."
+                                         if wake.outcome != bridge_transport.BUSY else
+                                         f"Altium did not start the command (not executed): "
+                                         f"{wake.detail}. Retry when it is done."}
+                    self.pump.counters["fallbacks"] += 1
+                    logger.warning(f"Pump did not take '{command}' ({wake.detail}); launching it")
+                    request_id = self._write_request(command, params)
+                elif wake.detail:
+                    logger.info(f"Pump: {wake.detail}")
+            elif pump_note:
+                logger.info(f"Bridge pump not used: {pump_note}")
+
+            if not started:
+                self.last_transport = bridge_transport.LAUNCH
+                if cold_start:
+                    logger.info(
+                        "Altium is not running - launching it, allowing time for startup"
+                    )
+
+                success = await self.run_altium_script()
+                if not success:
+                    return {"success": False, "error": "Failed to run Altium script"}
+
+                # A running Altium picks the request up within seconds. If it does
+                # not and a script of ours is stuck in the debugger, stop it and
+                # launch once more. The script consumes request.json, so a queued
+                # first launch cannot run it twice. Any other script is left alone:
+                # it may be one the user is running or debugging.
+                started = await self._wait_for_start(
+                    START_TIMEOUT_COLD if cold_start else START_TIMEOUT
                 )
-
-            logger.info(
-                f"Wrote request file for command: {command} (request_id={request_id})"
-            )
-
-            cold_start = not self._altium_running()
-            if cold_start:
-                logger.info(
-                    "Altium is not running - launching it, allowing time for startup"
-                )
-
-            success = await self.run_altium_script()
-            if not success:
-                return {"success": False, "error": "Failed to run Altium script"}
-
-            # A running Altium picks the request up within seconds. If it does
-            # not and a script of ours is stuck in the debugger, stop it and
-            # launch once more. The script consumes request.json, so a queued
-            # first launch cannot run it twice. Any other script is left alone:
-            # it may be one the user is running or debugging.
-            started = await self._wait_for_start(
-                START_TIMEOUT_COLD if cold_start else START_TIMEOUT
-            )
-            recovered = False
             if not started and STUCK_MARKER.exists():
                 logger.warning(
                     f"Altium did not pick up the request within {START_TIMEOUT}s "
@@ -977,7 +1142,7 @@ class AltiumBridge:
             # whoever was in front gets it back (foreground_guard.py)
             if not self._leave_altium_in_front:
                 _guard_foreground()
-            process = subprocess.Popen(command, shell=True)
+            process = _launch_altium(command, shell=True)
 
             # Don't wait for completion - Altium will run the script and generate the response
             logger.info(f"Launched Altium with script, process ID: {process.pid}")
@@ -1970,7 +2135,9 @@ def _sandbox() -> sandbox.Sandbox:
     return sandbox.Sandbox(altium_exe=altium_bridge.config.altium_exe_path,
                            template=SANDBOX_PAS, runs_dir=SANDBOX_RUNS,
                            snapshots_dir=SANDBOX_SNAPSHOTS, dialogs_dir=SANDBOX_DIALOGS,
-                           on_launch=_guard_foreground)
+                           on_launch=_guard_foreground,
+                           on_stop=lambda: altium_bridge.pump.forget(
+                               "EditScript:Stop was sent to Altium (sandbox recovery)"))
 
 
 @_tool()
@@ -2160,6 +2327,12 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
         report["recovered_before_run"] = await asyncio.to_thread(sb.recover)
         if report["recovered_before_run"]["recovered"]:
             _clear_script_stuck()
+    # Any other dialog open now is not this run's: a launch into it would
+    # start a second, stuck Altium instance instead of running the script
+    blocked = await asyncio.to_thread(_altium_dialog_block)
+    if blocked:
+        return json.dumps({"success": False, "error": f"not run: {blocked}",
+                           "executor_wedged": False, **report}, indent=2)
 
     # The loops stop early enough for the script to finish and its result to
     # arrive before this tool gives up on it
@@ -7596,6 +7769,37 @@ async def dismiss_dialog(ctx: Context, dialog: str | int) -> str:
     return json.dumps(await asyncio.to_thread(_run_dpi_aware, dismiss), indent=2)
 
 
+def _describe_dialog(d) -> str:
+    return f"{d.cls} '{d.title}'" + (f": {d.text[:120]}" if d.text else "")
+
+
+def _altium_dialog_block() -> str:
+    """Why nothing may be sent to Altium now: the dialogs it shows, or the
+    window that holds its main window disabled ('' when there is none)."""
+    return bridge_transport.blocking_reason(
+        [_describe_dialog(d) for d in sandbox.altium_dialogs()], _altium_modal_window())
+
+
+def _altium_modal_window() -> str | None:
+    """The window that disabled Altium's main frame, as "class 'title'", or
+    None. A modal dialog disables the window it belongs to, whatever kind of
+    dialog it is (also the ones sandbox.altium_dialogs does not know)."""
+    hwnd, _ = _altium_main_window()
+    if not hwnd or win32gui.IsWindowEnabled(hwnd):
+        return None
+    pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+    found = []
+
+    def collect(h, _):
+        if h != hwnd and win32gui.IsWindowVisible(h) and win32gui.IsWindowEnabled(h) \
+                and win32process.GetWindowThreadProcessId(h)[1] == pid:
+            found.append(f"{win32gui.GetClassName(h)} '{win32gui.GetWindowText(h)}'")
+        return True
+    win32gui.EnumWindows(collect, 0)
+    # EnumWindows lists top-level windows topmost first: the dialog leads
+    return found[0] if found else "a modal window (Altium's main window is disabled)"
+
+
 def _altium_main_window():
     """(hwnd, title) of Altium's main frame, or (None, None)."""
     found = []
@@ -9622,9 +9826,99 @@ async def get_server_status(ctx: Context) -> str:
         "script_path": altium_bridge.config.script_path,
         "altium_found": os.path.exists(altium_bridge.config.altium_exe_path),
         "script_found": os.path.exists(altium_bridge.config.script_path),
+        "bridge_transport": await asyncio.to_thread(_transport_status),
     }
 
     return json.dumps(status, indent=2)
+
+
+def _transport_status() -> dict:
+    """The transport setting and the pump as this server sees it (no Altium call)."""
+    bridge = altium_bridge
+    bridge.pump.exchange = REQUEST_FILE.parent
+    bundle_hash = build_error = None
+    # In launch mode with no pump around, no pump files are written for a status
+    if bridge.transport_mode != bridge_transport.LAUNCH or bridge.pump.ready_file.exists():
+        try:
+            bundle_hash = bridge.pump_build().bundle_hash
+        except (OSError, ValueError) as e:
+            build_error = str(e)
+    return {
+        "mode": bridge.transport_mode,
+        "mode_source": bridge.transport_source,
+        "last_used": bridge.last_transport,
+        "pump": {**bridge.pump.status(bundle_hash),
+                 **({"build_error": build_error} if build_error else {})},
+    }
+
+
+@_tool()
+async def bridge_pump(ctx: Context, action: str = "status") -> str:
+    """Start, stop or inspect the resident bridge ("pump").
+
+    The pump is a small script that stays resident in Altium and runs each
+    command when the server posts it a window message, instead of one X2.EXE
+    launch per command: no foreground switch, about 25 ms instead of 1-5 s.
+    It is used when the bridge transport is "pump" or "auto" (config.json
+    "bridge_transport" or the ALTIUM_MCP_TRANSPORT environment variable; the
+    default is "launch"). "auto" starts it when needed and falls back to a
+    launch when it fails.
+
+    Starting it is one X2.EXE launch (its window shows briefly, then is
+    hidden). Its script project (AmcpPump_<hash>.PrjScr) then stays in
+    Altium's Projects panel until the user closes it there: never close it by
+    script. A pump that stops answering, or any EditScript:Stop, takes it out
+    of use until it is started again.
+
+    Args:
+        action: "status" (default; no Altium call), "start" (start or
+            restart it, also when "auto" gave up on it) or "stop" (stop it;
+            "auto" then uses launches until the next "start").
+
+    Returns:
+        JSON: the transport mode, the pump's state and, for start / stop,
+        what happened.
+    """
+    action = (action or "status").strip().lower()
+    if action == "status":
+        return json.dumps(await asyncio.to_thread(_transport_status), indent=2)
+    if action not in ("start", "stop"):
+        return json.dumps({"success": False, "error": "action must be 'status', 'start' or 'stop'"})
+    bridge = altium_bridge
+    try:
+        async with bridge.exclusive():
+            bridge.pump.exchange = REQUEST_FILE.parent
+            if action == "stop":
+                blocked = await bridge._blocking_dialog()
+                if blocked:
+                    # Not posted into the dialog; out of use all the same
+                    bridge.pump.stopped = True
+                    bridge.pump.forget("stopped with bridge_pump(action='stop')")
+                    return json.dumps({"success": True, "stopped": False,
+                                       "note": f"Not asked to stop ({blocked}); it is not used "
+                                               f"until bridge_pump(action='start')."})
+                answer = await bridge.pump.stop()
+                result = {"success": True, "stopped": bool(answer.get("success")),
+                          "note": None if answer.get("success") else
+                          f"no running pump answered ({answer.get('error')}); it is not used now"}
+            else:
+                blocked = await bridge._blocking_dialog()
+                if blocked:
+                    return json.dumps({"success": False, "error": f"Pump not started: {blocked}"})
+                if not bridge._altium_running():
+                    return json.dumps({"success": False,
+                                       "error": "Altium is not running: start it first"})
+                bridge.pump.auto_starts = 0  # asked for: auto may start it again too
+                window, why = await bridge.start_pump()
+                result = {"success": window is not None}
+                if window is None:
+                    result["error"] = f"The pump did not start: {why}"
+    except BridgeUnavailable as e:
+        return json.dumps({"success": False, "error": str(e)})
+    except (OSError, ValueError) as e:
+        return json.dumps({"success": False, "error": f"The pump files could not be built: {e}"})
+    result["bridge_transport"] = await asyncio.to_thread(_transport_status)
+    return json.dumps(result, indent=2)
 
 
 if __name__ == "__main__":

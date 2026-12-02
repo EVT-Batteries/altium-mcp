@@ -1134,6 +1134,9 @@ class Sandbox:
     # called right before Altium is started (the server watches the
     # foreground then, see foreground_guard.py)
     on_launch: Optional[Callable[[], object]] = None
+    # called before EditScript:Stop is sent (a Stop may end a resident
+    # script of the server's too, see bridge_transport.py)
+    on_stop: Callable[[], object] | None = None
 
     def _launching(self) -> None:
         if self.on_launch is not None:
@@ -1141,6 +1144,13 @@ class Sandbox:
                 self.on_launch()
             except Exception:
                 pass
+
+    @staticmethod
+    def _start(cmd: str) -> None:
+        # No handles of the server's (its stdio pipes) go to X2.EXE: one that
+        # became the Altium GUI kept them open for as long as it ran
+        subprocess.Popen(cmd, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
 
     def snapshot_dir(self, run_id: str) -> Optional[Path]:
         """Copies of the documents taken before a run, with manifest.json."""
@@ -1180,11 +1190,16 @@ class Sandbox:
         cmd = (f'"{self.altium_exe}" -RScriptingSystem:RunScriptFile('
                f'FileName={files.script}^|ProcName=Run)')
         self._launching()
-        subprocess.Popen(cmd, shell=True)
+        self._start(cmd)
 
     def stop_debugger(self) -> None:
+        if self.on_stop is not None:
+            try:
+                self.on_stop()
+            except Exception:
+                pass
         self._launching()
-        subprocess.Popen(f'"{self.altium_exe}" -REditScript:Stop', shell=True)
+        self._start(f'"{self.altium_exe}" -REditScript:Stop')
 
     def _run_until_done(self, files: RunFiles, script: str, timeout: float,
                         closed_dialogs: Optional[list] = None) -> bool:

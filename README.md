@@ -311,7 +311,8 @@ Altium pitfalls the tools work around:
 - `ensure_altium_script_skill`: Check whether the [altium-script skill](https://github.com/coffeenmusic/altium-scripts-skill) (Altium DelphiScript API reference, examples, and conventions) is installed, and install it on request. Skills load at client startup, so a newly installed skill appears after a restart.
 
 ### Server Status
-- `get_server_status`: Check the status of the MCP server, including paths to Altium and script files
+- `get_server_status`: Check the status of the MCP server, including paths to Altium and script files, and the bridge transport in use (with the pump's state)
+- `bridge_pump`: `status`, `start` or `stop` the resident bridge ("pump", see [The resident bridge](#the-resident-bridge-pump)). `status` calls nothing in Altium.
 
 ## How It Works
 
@@ -331,6 +332,19 @@ Altium's script engine also leaks memory: every property read of a board object 
 As a backstop, the server checks Altium before every call and refuses when it is within 1,000 USER objects of the cap (the user's own menu scripts still leak each time they run) or using more than half of the machine's RAM, asking for a save and restart.
 
 Files exchanged with the scripts are read and written the way Altium does: in the Windows ANSI code page, or as UTF-8 when the file starts with a byte-order mark.
+
+Before anything is sent, the server checks that Altium shows no dialog (a known message box, or any window that holds Altium's main window disabled) and refuses the command, naming the dialog, if it does: a launch sent to Altium while a modal dialog is open does not reach it, but starts a second Altium instance that stops at "There is another instance of running, but it is busy". Launched processes get none of the server's handles (its stdio pipes).
+
+### The resident bridge (pump)
+
+Opt-in for now. Every launch above brings Altium to the front (the server gives the foreground back, but keys typed meanwhile land in Altium) and costs 1-5 s before a busy Altium picks the request up. The pump avoids both: a small script stays resident in Altium behind a hidden form, and each request is a window message posted to an off-screen button on that form, whose click handler runs the same `Run` as a launch. Nothing is started per command and nothing takes the foreground; a request is picked up in about 25 ms (measured on Altium 26.7: ping median 25 ms, a project query 0.4 s instead of 5 s, 0 of 25 requests took the foreground, no memory or handle growth over 200 requests).
+
+- **Enable it**: set `"bridge_transport": "auto"` in `config.json` (data folder, see above), or the environment variable `ALTIUM_MCP_TRANSPORT=auto` (it wins over the file); restart the server. `launch` (the default) keeps one launch per command; `pump` uses the pump only and never launches a command (a command fails instead); `auto` uses the pump when it is up and current, starts it when it is not (one launch, its window shows for a moment and is then hidden), and falls back to a launch for a command the pump does not take.
+- **What runs in Altium**: the server generates a script project `AmcpPump_<hash>.PrjScr` in `C:\Users\Public\altium_mcp\bridge\pump\<hash>\` from the bridge units and `server/AltiumScript/pump/` (a form needs a script project: a single script file cannot load its `.dfm`), and starts it with `ScriptingSystem:RunScript`. The project then stays in Altium's Projects panel until you close it there. A change to the bridge code gives a new hash, and the server restarts the pump from the new project.
+- **Safety**: everything else about a command (the exchange lock, request ids, progress reports, the 120 s watchdog, stuck-script recovery) is the same for both transports. A request the pump does not pick up within 3 s is withdrawn before anything else happens (whoever deletes `request.json` first owns it, and a late pickup shows in `progress.txt` within a second), so a fallback launch never runs a command twice. A wake is not posted while Altium has a menu open, a window being dragged or the mouse captured. Any `EditScript:Stop` (recovery from a stuck script) takes the pump out of use until it is started again: it may have ended the pump's script. `run_altium_script` keeps launching its sandbox file.
+- **Lifecycle**: `bridge_pump(action="status" | "start" | "stop")`; `get_server_status` reports the transport and the pump.
+
+The pump's design follows [salitronic/eda-agent](https://github.com/salitronic/eda-agent) (Apache-2.0): a resident script behind a form with an off-screen wake button woken by `WM_COMMAND`, the handler in the form's own unit, no timer. The code is this project's own.
 
 ## References
 - Get scripts' project path from Jeff Collins and William Kitchen's stripped down version
