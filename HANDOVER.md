@@ -37,8 +37,9 @@ since).
 `bfb602e`: covering / label Description written last (D1, D2), `rerender_views` (item F, D3),
 light-part emptiness check (D4), connector Comment / Designator visibility (D5), library file
 names (item B, D6), empty-response guard and `last_fault.json` (item E6, D7); decisions in
-`docs/DECISIONS.md` (2026-12-02, unreviewed). Live-verified on scratch copies: D1-D5. Not live:
-D6, D7.
+`docs/DECISIONS.md` (2026-12-02, unreviewed). Live-verified on scratch copies: D1-D5, then
+used on a real workspace (10 empty views re-rendered on 4 layouts, 44 covering descriptions,
+19 connector comments hidden). Not live: D6, D7.
 
 **Bridge transport**: default `launch` (as before); the resident bridge ("pump") is opt-in:
 `auto` (pump when its ready file, window, token and hash match; else start it; else launch) or
@@ -89,11 +90,12 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   `docs/DECISIONS.md`): the user reviews them before pushing. Added 2026-12-02 (unreviewed):
   no watchdog Stop while Altium is hung.
 - **Covering / layout label Description: written, but Altium drops it on every load** (D1,
-  `references/altium-api-findings.md`). The tool now saves it last and verifies it; it lasts
-  until the drawing is next loaded, whoever wrote it. Open: does a Draftsman import in the same
-  session keep it in the `.HarDwf` (test on a scratch project whose drawing was made there, not
-  on a renamed copy: failed approach in DECISIONS)? If not, the only lasting route is to sync,
-  import and generate the outputs in one Altium session.
+  `references/altium-api-findings.md`). The tool saves it last and verifies it. Used in a real
+  workspace 2026-12-02 (8 layouts, 44 coverings): sync, Draftsman import and Manufacturing Data
+  in one Altium session give every description in the Manufacturing Data Coverings sheet. A
+  Draftsman BOM table shows Altium's fixed "Covering" in its Description column whatever the
+  parameter (finding). Idea, not done: a tool option or note pointing a drawing's BOM at another
+  column.
 - **Live checks still owed**: `component_updates[].show_comment` (D5) on a multi-part
   connector; `library_name` from `create_symbols_batch` on a library opened
   by a `C:/` path (D6); a parameter-only `edit_harness_layout` followed by ERC (D2).

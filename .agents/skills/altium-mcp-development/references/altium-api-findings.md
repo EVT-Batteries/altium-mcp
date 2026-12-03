@@ -174,7 +174,11 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
   the drawing it is gone, and the next save writes the file without it. Manufacturing Data
   (`FlattenedDocumentAdapter.ProcessCovering` / labels) reads exactly that parameter. Whatever
   writes it (tool or GUI Update Parameters From Databases), it lasts until the next load:
-  generate the drawing's reports in the same Altium session.
+  generate the reports in the same Altium session (verified 2026-12-02: sync, Draftsman import,
+  Manufacturing Data in one session put every covering's description in the Coverings sheet).
+  A Draftsman BOM's Description column shows the component description, which Altium fixes to
+  the text "Covering" for every covering (`HarnessComponentBridgeToLayoutCovering.
+  GetComponentDescription` returns `Resources.Covering`): no parameter changes that cell.
 - Script-facing interfaces are `Rt_Schematic.ISch_Harness*` in
   `C:\Program Files\Altium\ADAgile\System\Altium.Edp.Interfaces.dll` (not the `SCH.*` SDK ones, not
   `SCHInterfaces.*`). Dump members / signatures with the scratch scripts in §7
