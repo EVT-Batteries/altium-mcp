@@ -154,10 +154,15 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   multi-part connector), checked against the saved file (parser `comment_hidden` /
   `designator_hidden`). Verified live on a scratch wiring diagram (three lug / flag connectors
   hidden, the others untouched, no other record changed); a multi-part connector not tried.
-- **D6 Library file names split at '/' too** (`FileNameOf`): `ExtractFileName` of a path Altium
-  holds as `C:/dir/lib.SchLib` returned `/dir/lib.SchLib` ("library_name loses the drive
-  letter"). The second half of item B (a library opened under a `C:/` path not closed) was not
-  reproduced; `FindOpenDocument` already compares normalised paths. Not verified live.
+- **D6 Library file names split at '/' too** (`FileNameOf`), kept as a harmless guard: live, the
+  old code already named a library opened by a `C:/...` path right, so it was not the cause.
+- **D8 Library tools pass `long_path(library_path)`** (`get_symbol_primitives`,
+  `get_footprint_primitives`, `search_library_symbol`, as `create_symbols_batch`): Altium holds
+  a library under the path form it was opened with, and `Client.GetDocumentByPath` with
+  backslashes missed one opened by `C:/...` (verified live, then fixed and re-checked).
+- **D9 `edit_harness_layout` skips the pin-repair run for connectors no connection point
+  holds**: the repair cannot give them pins, so such a connector made every call a run of its
+  own with nothing to do.
 - **D7 Empty `response.json` is never opened; the last failed bridge command goes to
   `last_fault.json`** beside the log (eda-agent ideas, HANDOVER item E6; pytest keeps it in a
   temp folder through `tests/conftest.py`). E1-E5 left for a session with the user present:

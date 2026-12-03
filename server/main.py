@@ -239,6 +239,7 @@ ALTIUM_HUNG_ERROR = (
 
 
 LAST_FAULT_FILE = _data_dir() / "last_fault.json"
+SERVER_STARTED = time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def record_fault(command: str, response: dict[str, Any]) -> None:
@@ -1523,7 +1524,7 @@ async def search_library_symbol(ctx: Context, symbol_name: str, library_path: st
     # Execute the command in Altium
     params = {"symbol_name": symbol_name}
     if library_path:
-        params["library_path"] = library_path
+        params["library_path"] = long_path(library_path)
 
     response = await altium_bridge.execute_command("search_library_symbol", params)
 
@@ -2986,7 +2987,7 @@ async def get_footprint_primitives(ctx: Context, library_path: str = "", footpri
 
     response = await altium_bridge.execute_command(
         "get_footprint_primitives",
-        {"library_path": library_path, "footprint_name": footprint_name},
+        {"library_path": long_path(library_path), "footprint_name": footprint_name},
     )
 
     if not response.get("success", False):
@@ -3784,7 +3785,7 @@ async def get_symbol_primitives(ctx: Context, library_path: str = "", symbol_nam
 
     response = await altium_bridge.execute_command(
         "get_symbol_primitives",
-        {"library_path": library_path, "symbol_name": symbol_name},
+        {"library_path": long_path(library_path), "symbol_name": symbol_name},
     )
 
     if not response.get("success", False):
@@ -9956,10 +9957,16 @@ async def create_pcb_footprint(ctx: Context, footprint_name: str, description: s
 
 @_tool(read_only=True)
 async def get_server_status(ctx: Context) -> str:
-    """Get the current status of the Altium MCP server"""
+    """Get the current status of the Altium MCP server.
+
+    "server_pid" / "server_started" name this server process: the transport counters
+    and "last_used" count only its own commands (another client's server, or a restarted
+    one, starts from zero)."""
     altium_bridge.config.discover_altium()
     status = {
         "server": "Running",
+        "server_pid": os.getpid(),
+        "server_started": SERVER_STARTED,
         "altium_exe": altium_bridge.config.altium_exe_path,
         "script_path": altium_bridge.config.script_path,
         "altium_found": os.path.exists(altium_bridge.config.altium_exe_path),

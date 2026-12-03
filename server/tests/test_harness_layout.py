@@ -1158,6 +1158,16 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         lines = self.spec_file.read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(lines, [f"DOCUMENT|{self.doc.resolve()}"])
 
+    async def test_unheld_connector_pins_need_no_run(self):
+        """pins of a connector no connection point holds cannot be repaired: no run"""
+        import harness_tools
+
+        self.before["connectors"][0]["unassigned_pins"] = ["3", "4"]
+        self.before["connectors"][0]["connection_point"] = None
+        raw = await harness_tools.edit_harness_layout(None, document_path=str(self.doc))
+        self.assertEqual(json.loads(raw)["error"], "nothing to change")
+        self.mock_bridge.assert_not_awaited()
+
     async def test_nothing_to_change(self):
         import harness_tools
 

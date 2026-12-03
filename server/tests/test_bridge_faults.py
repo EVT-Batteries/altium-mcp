@@ -56,6 +56,19 @@ class TestRecordFault(unittest.IsolatedAsyncioTestCase):
             self.main.record_fault("cmd", {"success": False, "error": "e"})
 
 
+class TestServerStatus(unittest.IsolatedAsyncioTestCase):
+    async def test_status_names_the_server_process(self):
+        import main
+
+        with patch.object(main.altium_bridge.config, "discover_altium"), patch(
+            "main._transport_status", return_value={"mode": "launch"}
+        ):
+            status = json.loads(await main.get_server_status(None))
+        self.assertEqual(status["server_pid"], os.getpid())
+        self.assertEqual(status["server_started"], main.SERVER_STARTED)
+        self.assertEqual(status["bridge_transport"], {"mode": "launch"})
+
+
 class TestEmptyResponse(unittest.IsolatedAsyncioTestCase):
     async def test_empty_response_is_not_opened(self):
         import main

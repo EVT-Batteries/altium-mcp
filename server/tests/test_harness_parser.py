@@ -1248,6 +1248,11 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["summary"]["wire_count"], 5)
         self.mock_bridge.assert_not_called()
         self.assertEqual(MAIN_WIRDOC.read_bytes(), before)
+        self.assertIn("crossings", res)
+        short = json.loads(await harness_tools.check_harness_wiring(
+            None, file_path=str(MAIN_WIRDOC), include_crossings=False))
+        self.assertNotIn("crossings", short)
+        self.assertEqual(short["summary"]["crossings"], res["summary"]["crossings"])
 
     async def test_check_harness_wiring_finds_problems_in_a_saved_file(self):
         """A diagonal wire and a wire ending on nothing, written to a file."""

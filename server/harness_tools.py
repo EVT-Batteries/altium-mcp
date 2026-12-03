@@ -1572,11 +1572,15 @@ async def edit_harness_layout(
         )
     # Every run also repairs the connection points' pin lists (Altium routes
     # wires only from pins a connection point holds), so a call without
-    # changes still runs when pins are held by none
+    # changes still runs when pins are held by none. Only for connectors a
+    # connection point holds: the repair cannot give one in none its pins
     if (
         not spec["records"]
         and not rerender
-        and not any(c.get("unassigned_pins") for c in layout["connectors"])
+        and not any(
+            c.get("unassigned_pins") and c.get("connection_point") is not None
+            for c in layout["connectors"]
+        )
     ):
         if rerender_views == "empty":
             return json.dumps(
@@ -2000,7 +2004,9 @@ async def get_sheet_style(ctx: Context, document_path: str = "") -> str:
 
 
 @_tool(read_only=True)
-async def check_harness_wiring(ctx: Context, file_path: str) -> str:
+async def check_harness_wiring(
+    ctx: Context, file_path: str, include_crossings: bool = True
+) -> str:
     """Check the drawing of an Altium Harness Wiring Diagram (.WirDoc); read-only.
 
     Run it after placing or moving wires (add_harness_wiring wires / reroutes / twists),
@@ -2021,6 +2027,8 @@ async def check_harness_wiring(ctx: Context, file_path: str) -> str:
 
     Args:
         file_path: Full path to the .WirDoc.
+        include_crossings: False leaves the crossings list out (summary.crossings still
+            counts them): a sheet with many forced crossings answers much shorter.
 
     Returns:
         JSON with clean (no problems at all), summary (wire_count, crossings, errors,
@@ -2040,6 +2048,8 @@ async def check_harness_wiring(ctx: Context, file_path: str) -> str:
         return json.dumps(
             {"success": False, "error": f"Failed to check {file_path}: {e!s}"}
         )
+    if not include_crossings:
+        result.pop("crossings", None)
     return json.dumps(
         {"success": True, "file_path": str(Path(file_path).resolve()), **result},
         indent=2,

@@ -97,8 +97,7 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   parameter (finding). Idea, not done: a tool option or note pointing a drawing's BOM at another
   column.
 - **Live checks still owed**: `component_updates[].show_comment` (D5) on a multi-part
-  connector; `library_name` from `create_symbols_batch` on a library opened
-  by a `C:/` path (D6); a parameter-only `edit_harness_layout` followed by ERC (D2).
+  connector; a parameter-only `edit_harness_layout` followed by ERC (D2).
 - **A. Pump, open** (opt-in until then; the user runs `auto` since 2026-12-02): (e) verify,
   with the user present, a hung command through the pump: no Stop while Altium is hung, and
   after a Stop Altium's access-violation report closed by the server and commands falling
@@ -112,10 +111,11 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   Why Altium stores them empty is still unknown (not Altium being in the background). Optional
   next: flag same-part connectors whose shading differs (render shading varies between
   sessions: the same part's mean grey 215 vs 169) and re-render them with `"all"`.
-- **B. Library tools (pre-existing, seen in the regression)**: `library_name` fixed in code
-  (D6, not live). Still open: a library Altium holds under a `C:/...`-style path is not found by
-  `Client.GetDocumentByPath` with backslashes, so a caller using it does not close it (the
-  bridge's `FindOpenDocument` / the sandbox's `SbxFindDoc` normalise; find the caller first).
+- **B. Library tools: done 2026-12-02** (D8, verified live): Altium holds a library under the
+  path form it was opened with, and `Client.GetDocumentByPath` with backslashes misses one
+  opened by `C:/...`; `get_symbol_primitives`, `get_footprint_primitives` and
+  `search_library_symbol` now pass `long_path(library_path)`, as `create_symbols_batch`
+  already did. `library_name` was right in the same test (D6 harmless, not the cause).
 - **C. `CloseObject` with `PromptToSave=False`** still raised "Unsaved Changes" for an edited
   scratch `.SchLib` / `.SchDoc`: save a scratch document before closing it.
 - **D. Plan Phase 4, not done**: the upstream issue / PR split. Open an issue with the
@@ -165,13 +165,11 @@ Other open work, none of it blocking the tools above:
 6. **`get_harness_data` units**: locations in DXP units (10 mils) while every write tool and
    `get_screenshot(zoom)` take mils. Report mils (or both, labelled).
 7. Optional: move the open / import / save of `import_harness_changes` into the bridge.
-7b. Seen in use 2026-12-02 (to check): `get_server_status` keeps the pump `counters` at
-   `sent: 0` and `last_used: null` right after a bridge command (`list_open_documents`)
-   answered with transport `auto` and the pump running: either the counters live in another
-   object than the one the transport updates, or the command took another path; read the
-   server log for the call's transport. And `check_harness_wiring` has no way to leave the
-   `crossings` list out (a 40-wire sheet with forced crossings answers ~200 entries on every
-   check): add `include_crossings` (default true) or return counts only when asked.
+7b. `get_server_status` showed pump `counters` `sent: 0` and `last_used: null` right after a
+   bridge command: the code updates and reads one object, and every bridge command sets
+   `last_used`, so the status most likely came from another server process (another client's,
+   or a restarted one). It now reports `server_pid` / `server_started` (2026-12-02): compare
+   them next time. `check_harness_wiring(include_crossings=False)` leaves the list out (done).
 8. Ruff (`--extend-select I`, from the repository root): the merge brought upstream's `main.py`
    findings, so older counts no longer apply (last: 215 in `main.py` after the encapsulation,
    most upstream; 6 in `harness_tools.py` / `multiboard_tools.py`). Count before and after a
@@ -182,7 +180,7 @@ Other open work, none of it blocking the tools above:
 0. **User**: review the unreviewed decisions in `docs/DECISIONS.md`; the user-present check
    A e, then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
    and old `AmcpPump_<hash>.PrjScr` projects in Altium's Projects panel.
-0b. **User**: review D1-D7 (`docs/DECISIONS.md`, 2026-12-02); restart the MCP after merging so
+0b. **User**: review D1-D9 (`docs/DECISIONS.md`, 2026-12-02); restart the MCP after merging so
    the new code runs.
 1. The live checks owed above (D5, D6, D2 + ERC, Description in a `.HarDwf` import).
 1b. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
