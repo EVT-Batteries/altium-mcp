@@ -1695,16 +1695,14 @@ async def edit_harness_layout(
                 # with routed wires raised that error too); the last run, with
                 # no records, gives them their pins back.
                 steps = [await run([lines[0], _spec_line("RELOADPROJECT")])]
+                blank: list[str] = []
                 if steps[-1].get("success"):
                     to_render = pending + [u for u in rerender_uids if u not in pending]
                     rerender_uids = []
-                    steps.append(
-                        await run(
-                            [lines[0]] + [_spec_line("RENDER", uid) for uid in to_render]
-                        )
+                    render_steps, blank = await _render_and_show(
+                        run, lines[0], doc_path, to_render
                     )
-                    if steps[-1].get("saved"):
-                        steps.append(await run([lines[0]]))
+                    steps += render_steps
                 rendered = sum(s.get("views_rendered", 0) for s in steps)
                 result["views_rendered"] = rendered
                 result["connection_point_pins_synced"] = result.get(
@@ -1713,22 +1711,24 @@ async def edit_harness_layout(
                 result["not_found"] = result.get("not_found", []) + [
                     miss for s in steps for miss in s.get("not_found", [])
                 ]
-                result["render_pending"] = [] if rendered else pending
+                result["render_pending"] = [] if rendered and not blank else pending
                 result["reloaded"] = bool(steps[-1].get("saved"))
                 failed = next((s for s in steps if not s.get("success")), None)
                 if failed is not None:
                     result["success"] = False
                     if failed.get("error"):
                         result["error"] = f"views not rendered: {failed['error']}"
+                if blank:
+                    result["success"] = False
+                    result["views_without_part"] = blank
+                    result.setdefault("error", _blank_views_error(blank))
             if result.get("saved") and rerender_uids:
                 # An existing view renders from the library without a project
                 # reload; the update leaves the connector's pins out of their
                 # connection points, which a run with no records repairs
-                steps = [
-                    await run([lines[0]] + [_spec_line("RENDER", u) for u in rerender_uids])
-                ]
-                if steps[-1].get("saved"):
-                    steps.append(await run([lines[0]]))
+                steps, blank = await _render_and_show(run, lines[0], doc_path, rerender_uids)
+                if blank:
+                    result["views_without_part"] = blank
                 result["views_rendered"] = result.get("views_rendered", 0) + sum(
                     s.get("views_rendered", 0) for s in steps
                 )
@@ -1822,6 +1822,62 @@ DESCRIPTION_VOLATILE_WARNING = (
     "fabrication drawing and generate its BOM / Manufacturing Data in this Altium session, "
     "and run the sync again after the layout has been reopened."
 )
+
+
+def _holds_part(connector: dict[str, Any]) -> bool:
+    """True when the connector's main physical view (shown or hidden) stores a
+    picture that shows its part (parse_ldrdoc image.empty False)."""
+    return any(
+        v.get("type") == "ePhysicalView"
+        and v.get("main")
+        and v.get("image")
+        and not v["image"].get("empty")
+        for v in connector.get("views") or []
+    )
+
+
+def _blank_views_error(designators: list[str]) -> str:
+    return (
+        "physical view rendered without its part, left hidden (symbol view): "
+        + ", ".join(designators)
+        + ". Altium's library gave no 3D picture: check that the part's footprint has a "
+        "3D model, and that Altium has loaded the current library (refresh it or restart "
+        "Altium after a library change), then set the view again."
+    )
+
+
+async def _render_and_show(
+    run: Any, doc_line: str, doc_path: Path, uids: list[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Render the connectors' views from the library (kept hidden), then show only
+    those whose saved picture holds the part, then repair the connection point pins.
+
+    Showing a main view without its picture makes Altium raise a .NET error
+    (SchHarnessComponent.GetState_OwnBoundingRectangle), also when the saved file is
+    opened, so a render that brought no picture (no 3D model, a stale library in
+    Altium's memory) leaves the connector in its symbol view. The pin repair runs
+    whenever the render saved, so a failed render never leaves wires unrouted.
+
+    Returns the runs' results (views_rendered counts the views shown) and the
+    designators of the connectors left hidden."""
+    steps = [await run([doc_line] + [_spec_line("RENDER", u) for u in uids])]
+    steps[0]["views_rendered"] = 0
+    if not steps[0].get("saved"):
+        return steps, []
+    try:
+        after = parse_ldrdoc(doc_path)
+    except Exception as e:  # noqa: BLE001 - nothing is shown unverified
+        after = {"connectors": []}
+        steps[0].setdefault("warnings", []).append(f"render not verified: {e}")
+    by_uid = {c["unique_id"]: c for c in after.get("connectors", [])}
+    show = [u for u in uids if _holds_part(by_uid.get(u, {}))]
+    blank = [by_uid.get(u, {}).get("designator") or u for u in uids if u not in show]
+    if show:
+        shown = await run([doc_line] + [_spec_line("SHOWVIEW", u) for u in show])
+        shown["views_rendered"] = len(show) if shown.get("saved") else 0
+        steps.append(shown)
+    steps.append(await run([doc_line]))
+    return steps, blank
 
 
 def _shown_views(connector: dict[str, Any]) -> list[dict[str, Any]]:

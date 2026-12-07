@@ -888,6 +888,30 @@ def _covered(rects: list[Rect], content: list[tuple[str, Rect]], min_mm: float) 
 # --- review ---------------------------------------------------------------
 
 
+def _stale_wiring_views(path: Path, items: list[DrawingItem]) -> list[dict]:
+    """Wiring diagram views showing a .WirDoc that does not exist or lies outside
+    the drawing's project folder (a drawing made from another project's template,
+    a renamed wiring diagram): Draftsman draws them empty."""
+    out = []
+    for i in items:
+        if i.type != "WiringDiagramViewData":
+            continue
+        src = _child_text(i.element, "SourceDocumentName") or ""
+        if src and Path(src).exists() and Path(src).parent == Path(path).parent:
+            continue
+        out.append(
+            {
+                "kind": "wiring_view_source",
+                "page": i.page,
+                "item": i.id,
+                "source": src,
+                "detail": "the view shows a wiring diagram that is missing or not this "
+                "project's; point it at the project's .WirDoc with set_view_source",
+            }
+        )
+    return out
+
+
 def review_drawing(path: Path, include_template_items: bool = False) -> dict:
     """Pages, items, component views and their projections, and issues."""
     doc = HarnessDrawing(path)
@@ -1057,6 +1081,7 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
         (s for i in items if (s := _child_text(i.element, "BoardSourceName"))), None
     )
     issues.extend(_connectors_without_table(source, items))
+    issues.extend(_stale_wiring_views(path, items))
     return {
         "document": str(path),
         "source": source,
@@ -1157,12 +1182,47 @@ def _projection_xml(designator: str, side: str, lines_mm: list) -> str:
     )
 
 
+def _step_projection(step_file: str, side: str) -> list:
+    """Visible edges of a STEP model from a view side (step_projection.py, run
+    with uv in an environment of its own: build123d stays out of the server's)."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    step = Path(step_file)
+    if not step.exists():
+        raise DrawingEditError(f"step_file {step} does not exist")
+    uv = shutil.which("uv")
+    if not uv:
+        raise DrawingEditError("step_file needs uv (https://docs.astral.sh/uv/) on PATH")
+    script = Path(__file__).with_name("step_projection.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "lines.json"
+        run = subprocess.run(
+            [uv, "run", "--script", str(script), str(step), side, str(out)],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if run.returncode != 0 or not out.exists():
+            raise DrawingEditError(
+                f"projection of {step.name} failed: {(run.stderr or run.stdout)[-800:]}"
+            )
+        lines = json.loads(out.read_text(encoding="utf-8"))
+    if not lines:
+        raise DrawingEditError(f"projection of {step.name} from {side} has no lines")
+    return lines
+
+
 def _projection_lines(op: dict, side: str) -> list:
-    """lines_mm, or lines_file: JSON [[x1, y1, x2, y2], ...] or {side: [...]}."""
+    """lines_mm, lines_file (JSON [[x1, y1, x2, y2], ...] or {side: [...]}) or
+    step_file (the model's visible edges from that side)."""
     if op.get("lines_mm"):
         return op["lines_mm"]
+    if op.get("step_file"):
+        return _step_projection(str(op["step_file"]), side)
     if not op.get("lines_file"):
-        raise DrawingEditError("lines_mm or lines_file is required")
+        raise DrawingEditError("lines_mm, lines_file or step_file is required")
     try:
         data = json.loads(Path(op["lines_file"]).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -1263,6 +1323,23 @@ def _op_set_view_scale(doc: HarnessDrawing, op: dict) -> dict:
     if op.get("scale") is None:
         raise DrawingEditError("scale is required")
     return {"item_id": item.id, "scale": _set_scale(doc, item, op["scale"])}
+
+
+def _op_set_view_source(doc: HarnessDrawing, op: dict) -> dict:
+    """The wiring diagram (.WirDoc) a wiring diagram view shows. A drawing
+    made from another project's template, or a renamed wiring diagram, leaves
+    the old path, and Draftsman then draws the view empty."""
+    item = doc.item(op.get("item_id"))
+    if item.type != "WiringDiagramViewData":
+        raise DrawingEditError(f"item {item.id} is a {item.type}, not a wiring diagram view")
+    document = str(op.get("document") or "")
+    if Path(document).suffix.lower() != ".wirdoc":
+        raise DrawingEditError("document must be a .WirDoc")
+    if not Path(document).exists():
+        raise DrawingEditError(f"{document} does not exist")
+    old = _child_text(item.element, "SourceDocumentName") or ""
+    doc._set_child(item, ["SourceDocumentName"], str(Path(document)))
+    return {"item_id": item.id, "document": str(Path(document)), "was": old}
 
 
 def _title_element(doc: HarnessDrawing, item: DrawingItem) -> tuple[int, int]:
@@ -1426,12 +1503,27 @@ def _op_move_item(doc: HarnessDrawing, op: dict) -> dict:
     return out
 
 
+def _style_ids(xml: str, list_tag: str, data_tag: str) -> set[str]:
+    """Ids of a document style list (FontStyles / FontStyleData, ...)."""
+    start = xml.find(f"<{list_tag}>")
+    if start < 0:
+        return set()
+    end = _element_end(xml, start, list_tag)
+    return set(
+        re.findall(rf"<{data_tag}>.*?<Id>(\d+)</Id>", xml[start:end], re.DOTALL)
+    )
+
+
 def _op_copy_item(doc: HarnessDrawing, op: dict) -> dict:
-    """Copy an item onto its page under a new id; optional x_mm / y_mm, for a
-    component view designator / view_side / scale, and for a connection table
-    component (the connector it lists; Draftsman fills its rows from the
-    layout, none are stored)."""
-    item = doc.item(op.get("item_id"))
+    """Copy an item under a new id: onto its own page, or from another drawing
+    (from_document, a .HarDwf) onto page (1-based, default the item's page number);
+    optional x_mm / y_mm, for a component view designator / view_side / scale, and
+    for a connection table component (the connector it lists; Draftsman fills its
+    rows from the layout, none are stored)."""
+    source_doc = doc
+    if op.get("from_document"):
+        source_doc = HarnessDrawing(Path(op["from_document"]))
+    item = source_doc.item(op.get("item_id"))
     if item.from_template:
         raise DrawingEditError(f"item {item.id} comes from the sheet template")
     if "component" in op and item.type != "ConnectionTableData":
@@ -1441,9 +1533,32 @@ def _op_copy_item(doc: HarnessDrawing, op: dict) -> dict:
         )
     ids = [int(i.id) for i in doc.items()] + [int(p["id"]) for p in doc.pages()]
     new_id = str(max(ids) + 1)
-    text = doc.xml[item.start : item.end]
+    text = source_doc.xml[item.start : item.end]
     text = text.replace(f"<Id>{item.id}</Id>", f"<Id>{new_id}</Id>", 1)
-    doc._replace(item.end, item.end, text)
+    if source_doc is doc and "page" not in op:
+        doc._replace(item.end, item.end, text)
+    else:
+        # The item names the document's font styles by id: they must mean the
+        # same here (drawings from the same template do)
+        used = set(re.findall(r"FontStyleId>(\d+)</", text))
+        missing = used - _style_ids(doc.xml, "FontStyles", "FontStyleData")
+        if missing:
+            raise DrawingEditError(
+                f"item {item.id} uses font style(s) {', '.join(sorted(missing))}, "
+                "which this drawing does not define"
+            )
+        page_no = int(op.get("page", item.page))
+        page = next((p for p in doc.pages() if p["index"] == page_no), None)
+        if page is None:
+            raise DrawingEditError(f"no page {page_no}")
+        span = _child_span(doc.xml, page["start"], page["end"], "Items")
+        if not span:
+            raise DrawingEditError(f"page {page_no} has no Items list")
+        if doc.xml[span[0] : span[1]].endswith("/>"):
+            doc._replace(span[0], span[1], f"<Items>{text}</Items>")
+        else:
+            close = span[1] - len("</Items>")
+            doc._replace(close, close, text)
     out: dict = {"item_id": item.id, "new_item_id": new_id}
     if "x_mm" in op or "y_mm" in op:
         box = doc.item(new_id).box() or (0.0, 0.0, 0.0, 0.0)
@@ -1851,6 +1966,7 @@ OPERATIONS = {
     "set_view_scale": _op_set_view_scale,
     "move_item": _op_move_item,
     "copy_item": _op_copy_item,
+    "set_view_source": _op_set_view_source,
     "add_callout": _op_add_callout,
     "add_text": _op_add_text,
     "copy_table_format": _op_copy_table_format,

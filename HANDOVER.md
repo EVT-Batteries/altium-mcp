@@ -192,6 +192,25 @@ Other open work, none of it blocking the tools above:
 
 ## Active Watchouts
 
+- **Physical views rendered without a picture** (2026-12-07): a layout render after a library
+  change on disk (a footprint added while Altium had the `.PcbLib` loaded) stored no picture;
+  `RENDER` showed it, Altium raised the `GetState_OwnBoundingRectangle` .NET error and the pin
+  repair never ran (every wire of the connector unrouted). Fixed: `RENDER` keeps views hidden,
+  `SHOWVIEW` shows only views whose saved picture holds the part, the pin repair always runs,
+  `empty_physical_views` lists shown views without any picture, `view: "symbol"` hides them.
+  Unit tests cover it; live-verified on a real layout through `call_tool.py`. Not yet tried:
+  the `rerender_views` path live.
+- **Drawings made from a template project** (2026-12-07): `edit_harness_drawing` gained
+  `set_view_source` (a wiring diagram view left on the template's `.WirDoc` is drawn empty; the
+  review reports `wiring_view_source`), `copy_item` `from_document` / `page` (refused when the
+  item uses a font style the target lacks) and `set_component_projection` `step_file`
+  (`step_projection.py`, build123d run with `uv run --script`, so `uv` must be on PATH).
+  `render_harness_drawing` read the folder from the OutJob's cached `OutputFilePath` (another
+  project's after a copy) and hung on Altium's overwrite question: it now uses the base path and
+  removes the old PDF first; `edit_outjob set_container` clears the cached paths with a new
+  folder and takes `prompt_overwrite`. Unit tests cover them; live-used on a real drawing via
+  `call_tool.py` (projections of three connector models, copies from a backup, publish without
+  prompt). `title_position` offsets run downward (y down): undocumented before, now in the skill.
 - **Sheet templates** (2026-12-07): `add_harness_wiring(sheet_style=...)` changes only the size;
   the template's graphics (title block, borders, notes) stay where they were. Change size with
   `sheet_template` (`Sch:ChangeCurrentTemplate`, parameters `FileName` + `Silent=True`, read

@@ -862,10 +862,21 @@ def _rendered_main_view(views: list[dict[str, Any]]) -> bool:
     )
 
 
+def _shows_unrendered_view(views: list[dict[str, Any]]) -> bool:
+    """True when a physical view is shown without any picture: Altium's
+    SchHarnessComponent.GetState_OwnBoundingRectangle raises a .NET error on it (once the
+    connector's wires are routed, and when the file is opened)."""
+    return any(
+        v.get("type") == "ePhysicalView" and not v.get("hidden") and not v.get("image")
+        for v in views
+    )
+
+
 def empty_physical_views(connectors: Iterable[dict[str, Any]]) -> list[str]:
     """Designators of connectors whose shown physical view stores a picture without the
-    part (image.empty): Altium drew only an outline box or nothing. Altium keeps such a
-    picture until the view is rendered again."""
+    part (image.empty: Altium drew only an outline box or nothing; it keeps such a
+    picture until the view is rendered again) or no picture at all (Altium raises a .NET
+    error on it)."""
     return sorted(
         {
             c.get("designator") or ""
@@ -873,7 +884,7 @@ def empty_physical_views(connectors: Iterable[dict[str, Any]]) -> list[str]:
             for v in c.get("views", [])
             if v.get("type") == "ePhysicalView"
             and not v.get("hidden")
-            and (v.get("image") or {}).get("empty")
+            and (not v.get("image") or v["image"].get("empty"))
         },
         key=lambda d: (len(d), d),
     )
@@ -1316,7 +1327,9 @@ def build_layout_spec(
                     f"connector '{des}': view must be one of {sorted(CONNECTOR_VIEWS)}"
                 )
                 continue
-            if (view == "physical") != _shows_physical(conn["views"]):
+            if (view == "physical") != _shows_physical(conn["views"]) or (
+                view == "symbol" and _shows_unrendered_view(conn["views"])
+            ):
                 # render: no view to show yet, Altium must render one
                 render = view == "physical" and not _rendered_main_view(conn["views"])
                 view_records.append(["VIEW", conn["unique_id"], view, _flag(render)])
@@ -1931,7 +1944,9 @@ def check_layout(
     conns = {c["designator"]: c for c in layout["connectors"]}
     for des, view in expect.get("views", {}).items():
         views = conns[des]["views"] if des in conns else []
-        if (view == "physical") != _shows_physical(views):
+        if (view == "physical") != _shows_physical(views) or (
+            view == "symbol" and _shows_unrendered_view(views)
+        ):
             problems.append(f"connector {des}: view is not {view} in the saved drawing")
     wires = {w["designator"]: w for w in layout.get("wires", [])}
     for des, mm in expect.get("wire_lengths", {}).items():

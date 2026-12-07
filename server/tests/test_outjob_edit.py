@@ -129,6 +129,37 @@ class OutJobEditTest(unittest.TestCase):
         self.assertEqual(j.get(oe.PUBLISH, f"OutputFileName{fab2}"), "")             # not "fab.PDF"
         self.assertEqual(j.get(oe.PUBLISH, f"OutputBasePath{fab2}"), ".\\Other\\")
 
+    def test_new_folder_clears_cached_paths_and_prompt_overwrite(self):
+        j = job()
+        fab = j.add_container("Fab", "pdf", folder="Fab", file_name="fab")
+        # an OutJob copied from another project keeps that project's last output
+        j.set(oe.PUBLISH, f"OutputFilePath{fab}", "C:\\other\\Project Outputs\\old.PDF")
+        j.set(oe.GENERATED, f"RelativeOutputPath{fab}", "C:\\other\\Project Outputs")
+        j.set_container("Fab", folder="Project Outputs", prompt_overwrite=False)
+        self.assertEqual(j.get(oe.PUBLISH, f"OutputFilePath{fab}"), "")
+        self.assertEqual(j.get(oe.GENERATED, f"RelativeOutputPath{fab}"), "")
+        self.assertEqual(j.get(oe.PUBLISH, f"PromptOverwrite{fab}"), "0")
+        with self.assertRaises(oe.OutJobError):
+            j.set_container("CAM Data", prompt_overwrite=False)
+
+    def test_output_dir_is_the_base_path_not_a_cached_path(self):
+        from pathlib import Path
+
+        from drawing_render import _output_dir
+
+        container = {
+            "base_path": ".\\Project Outputs\\",
+            "output_path": "C:\\other\\Project Outputs\\old.PDF",
+        }
+        self.assertEqual(
+            _output_dir(container, Path("C:/p/H.OutJob")),
+            Path("C:/p/Project Outputs"),
+        )
+        self.assertEqual(
+            _output_dir({"output_path": "C:\\o\\x.PDF"}, Path("C:/p/H.OutJob")),
+            Path("C:\\o"),
+        )
+
     def test_set_output_and_setting(self):
         j = job()
         j.set_output("ODB++ Files", containers={"CAM Data": True, "ODB": False})

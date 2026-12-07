@@ -608,5 +608,103 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(bad["success"])
 
 
+def _wiring_view(item_id, source, font_style=1):
+    return (
+        f'<Item i:type="WiringDiagramViewData"><Id>{item_id}</Id>'
+        "<Anchor>Top Left</Anchor><OriginatedFromTemplate>false</OriginatedFromTemplate>"
+        "<Location><X>100</X><Y>100</Y></Location><Size><Height>100</Height>"
+        f"<Width>100</Width></Size><TitleFontStyleId>{font_style}</TitleFontStyleId>"
+        f"<SourceDocumentName>{source}</SourceDocumentName></Item>"
+    )
+
+
+class WiringViewAndCopyTests(unittest.TestCase):
+    """set_view_source, the wiring_view_source review issue, copy_item from
+    another drawing, set_component_projection from a STEP file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.wirdoc = self.dir / "H.WirDoc"
+        self.wirdoc.write_text("w", encoding="utf-8")
+        self.path = self.dir / "H.HarDwf"
+        xml = _document("", "", EMPTY_P1_TOP).replace(
+            _text(23, "other", x=600, y=510),
+            _text(23, "other", x=600, y=510) + _wiring_view(30, r"C:\other\Old.WirDoc"),
+        )
+        self.path.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_stale_wiring_view_is_reported_and_repointed(self):
+        kinds = [i["kind"] for i in hd.review_drawing(self.path)["issues"]]
+        self.assertIn("wiring_view_source", kinds)
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(
+            doc, [{"op": "set_view_source", "item_id": 30, "document": str(self.wirdoc)}]
+        )
+        self.assertEqual(res[0]["was"], r"C:\other\Old.WirDoc")
+        doc.save()
+        kinds = [i["kind"] for i in hd.review_drawing(self.path)["issues"]]
+        self.assertNotIn("wiring_view_source", kinds)
+
+    def test_set_view_source_refuses_other_items_and_files(self):
+        doc = hd.HarnessDrawing(self.path)
+        for op in (
+            {"op": "set_view_source", "item_id": 20, "document": str(self.wirdoc)},
+            {"op": "set_view_source", "item_id": 30, "document": str(self.dir / "No.WirDoc")},
+            {"op": "set_view_source", "item_id": 30, "document": str(self.path)},
+        ):
+            with self.assertRaises(hd.DrawingEditError):
+                hd.apply_operations(doc, [op])
+
+    def test_copy_item_from_another_drawing(self):
+        source = self.dir / "Backup.HarDwf"
+        source.write_bytes(self.path.read_bytes())
+        doc = hd.HarnessDrawing(self.path)
+        hd.apply_operations(doc, [{"op": "delete_item", "item_id": 20}])
+        res = hd.apply_operations(
+            doc,
+            [{"op": "copy_item", "item_id": 20, "from_document": str(source), "page": 1}],
+        )
+        new = doc.item(res[0]["new_item_id"])
+        self.assertEqual(new.type, "HarnessComponentViewData")
+        self.assertEqual(new.page, 1)
+        self.assertEqual(res[0]["new_item_id"], "31")
+
+    def test_copy_item_refuses_unknown_font_styles(self):
+        source = self.dir / "Other.HarDwf"
+        xml = _document("", "").replace(
+            _text(23, "other", x=600, y=510), _wiring_view(40, "x", font_style=7)
+        )
+        source.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+        doc = hd.HarnessDrawing(self.path)
+        with self.assertRaises(hd.DrawingEditError) as e:
+            hd.apply_operations(
+                doc, [{"op": "copy_item", "item_id": 40, "from_document": str(source)}]
+            )
+        self.assertIn("font style(s) 7", str(e.exception))
+
+    def test_projection_from_step_file(self):
+        doc = hd.HarnessDrawing(self.path)
+        with patch("harness_drawing._step_projection", return_value=SQUARE) as proj:
+            res = hd.apply_operations(
+                doc,
+                [
+                    {
+                        "op": "set_component_projection",
+                        "designator": "P1",
+                        "view_side": "Back",
+                        "step_file": "model.step",
+                    }
+                ],
+            )
+        proj.assert_called_once_with("model.step", "Back")
+        self.assertEqual(res[0]["lines"], 4)
+        with self.assertRaises(hd.DrawingEditError):
+            hd._step_projection(str(self.dir / "missing.step"), "Back")
+
+
 if __name__ == "__main__":
     unittest.main()

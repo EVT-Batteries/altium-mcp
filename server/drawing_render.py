@@ -98,11 +98,14 @@ def find_publish_container(
         if names:
             c = containers[names[0]]
             out_dir = _output_dir(c, oj)
-            return {
+            found = {
                 "outjob": str(oj),
                 "container": names[0],
                 "output_dir": str(out_dir),
             }
+            if c.get("file_name"):
+                found["output_file"] = str(out_dir / c["file_name"])
+            return found
         tried.append(f"{oj.name}: no Publish container prints Draftsman drawings")
     raise RenderError(
         "no OutJob container publishes this drawing to PDF ("
@@ -112,13 +115,19 @@ def find_publish_container(
 
 
 def _output_dir(container: dict, outjob: Path) -> Path:
+    """Where Altium writes the container's PDF: its base path, relative to the
+    OutJob's project folder (Altium writes a PDF to the base path alone).
+    OutputFilePath only caches the last run's file, and an OutJob copied from
+    another project keeps that project's, so it is the fallback only."""
+    base = container.get("base_path")
+    if base:
+        return outjob.parent / base.replace("\\", "/").removeprefix("./")
     for key in ("output_path", "relative_output_path"):
         p = container.get(key)
         if p:
             p = Path(p)
             return p.parent if p.suffix.lower() == ".pdf" else p
-    base = container.get("base_path") or ""
-    return outjob.parent / base
+    return outjob.parent
 
 
 def newest_pdf(folder: Path, since: float) -> Path | None:

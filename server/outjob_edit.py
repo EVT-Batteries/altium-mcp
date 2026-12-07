@@ -297,7 +297,7 @@ class OutJob:
 
     def set_container(self, name: str, new_name: str = "", folder: Optional[str] = None,
                       file_name: Optional[str] = None, open_outputs: Optional[bool] = None,
-                      _fresh: bool = False) -> None:
+                      _fresh: bool = False, prompt_overwrite: Optional[bool] = None) -> None:
         c = self.container(name)
         m = c["index"]
         if c["type"] == "Printer" and (folder or file_name):
@@ -312,6 +312,10 @@ class OutJob:
             # writes generated files to base path + custom folder, but a PDF
             # to its base path alone (checked by running both)
             folder = folder.strip("\\/").replace("/", "\\")
+            # the last run's paths, cached; an OutJob copied from another
+            # project keeps that project's, which tools then read as the target
+            self.set(PUBLISH, f"OutputFilePath{m}", "")
+            self.set(GENERATED, f"RelativeOutputPath{m}", "")
             self.set(PUBLISH, f"OutputPathMedia{m}", "")
             self.set(PUBLISH, f"OutputPathMediaValue{m}", "")
             self.set(PUBLISH, f"OutputPathOutputer{m}", "[Output Custom]")
@@ -329,6 +333,12 @@ class OutJob:
                 file_name += ".PDF"
             self.set(PUBLISH, f"OutputFileName{m}", file_name)
             self.set(PUBLISH, f"OutputFileNameSpecial{m}", "")
+        if prompt_overwrite is not None:
+            if c["type"] != "Publish":
+                raise OutJobError("prompt_overwrite is for PDF containers")
+            # Altium asks in a modal box before replacing an existing PDF;
+            # no script answers it, so unattended runs wait on it
+            self.set(PUBLISH, f"PromptOverwrite{m}", "1" if prompt_overwrite else "0")
         if open_outputs is not None:
             self.set(PUBLISH, f"OpenOutput{m}", "1" if open_outputs else "0")
             self.set(GENERATED, f"OpenOutputs{m}", "1" if open_outputs else "0")
@@ -475,7 +485,7 @@ def _run(job: OutJob, op, load) -> str:
         return f"added container {op['name']!r} ({m})"
     if kind == "set_container":
         job.set_container(op["name"], op.get("new_name", ""), op.get("folder"), op.get("file_name"),
-                          op.get("open_outputs"))
+                          op.get("open_outputs"), prompt_overwrite=op.get("prompt_overwrite"))
         return f"changed container {op['name']!r}"
     if kind == "remove_container":
         job.remove_container(op["name"])

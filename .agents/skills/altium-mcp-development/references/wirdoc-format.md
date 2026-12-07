@@ -237,6 +237,14 @@ Connector views (2026-10-21, from decompiling `Altium.Sch.DataModel` and
 - In one script run, edits + project close/reopen + library update raised that error; the tool
   runs the edits, the project reload (`RELOADPROJECT`), the render (`RENDER|uid`) and a final pin
   repair each in a run of its own, and the connector to render holds no pins until then.
+- A library update can succeed and still store **no picture**: the part's footprint has no 3D
+  model, or Altium still holds an older copy of a library changed on disk (a footprint added
+  after Altium loaded the `.PcbLib`; a restart or library refresh fixes it). Showing that view
+  raised the error above, and the failed run skipped the pin repair, leaving every wire of the
+  connector unrouted. So `RENDER` hides the connector's views before the update and leaves
+  them hidden; Python reads the saved file and sends `SHOWVIEW|uid` only for views whose
+  picture holds the part (`image.empty` False), then always runs the pin repair. A shown view
+  with no picture at all counts as an empty physical view, and `view: "symbol"` hides it.
 
 Connection point pins (2026-10-22): the `HarnessConnectionPointConnector` stream lists, per
 connector held, the UniqueIDs of its pins, and Altium maps a wire end (its layout pin UniqueID)

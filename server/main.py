@@ -9200,7 +9200,12 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
                           settings are copied from a container of the same
                           type, but not its folder or file name; a second PDF
                           container needs a folder or file_name.
-      set_container       name, [new_name], [folder], [file_name], [open_outputs]
+      set_container       name, [new_name], [folder], [file_name], [open_outputs],
+                          [prompt_overwrite] (pdf: False replaces an existing
+                          PDF without Altium's modal question, for unattended
+                          runs). A new folder also clears the paths Altium
+                          cached from the last run (an OutJob copied from
+                          another project keeps that project's).
       remove_container    name
       copy_output         output (name or number), [from_outjob] (another
                           .OutJob; this one if left out), [new_name],

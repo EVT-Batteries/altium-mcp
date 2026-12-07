@@ -134,6 +134,16 @@ async def render_harness_drawing(
         target = find_publish_container(p, outjob_path, container)
     except RenderError as e:
         return json.dumps({"success": False, "error": str(e)})
+    # The run replaces the container's PDF anyway; removing it first keeps
+    # Altium from asking whether to overwrite it (a modal box no script answers)
+    old_pdf = Path(target.get("output_file") or "")
+    if target.get("output_file") and old_pdf.exists():
+        try:
+            old_pdf.unlink()
+        except OSError as e:
+            return json.dumps(
+                {"success": False, **target, "error": f"{old_pdf} is in use: {e}"}
+            )
     started = time.time()
     response = await altium_bridge.execute_command(
         "run_output_jobs",
@@ -199,13 +209,18 @@ async def edit_harness_drawing(
     connector footprint's 3D body found through the database library (the
     lookup passes no table name). When that fails, as it has for every
     connector of a CSV-backed DbLib tested so far, an empty projection is stored and
-    never recomputed. Compute the visible edges of the footprint's 3D
-    model yourself (extract the STEP with altium-society extract_step_model;
-    build123d shape.project_to_viewport(dir * 1000, up, (0, 0, 0)) with
-    Draftsman's frame per side, dir / up: Top (0,0,1)/(0,1,0), Bottom
-    (0,0,-1)/(0,1,0), Front (0,-1,0)/(0,0,1), Back (0,1,0)/(0,0,1), Left
-    (-1,0,0)/(0,0,1), Right (1,0,0)/(0,0,1); curves split into short lines)
-    and store them with set_component_projection; Draftsman keeps them.
+    never recomputed. Store the visible edges of the footprint's 3D model
+    with set_component_projection step_file (the STEP as it lies in the
+    footprint, e.g. extracted with altium-society extract_step_model): the
+    tool projects it with build123d (shape.project_to_viewport, run with uv in
+    an environment of its own) in Draftsman's frame per side, dir / up: Top
+    (0,0,1)/(0,1,0), Bottom (0,0,-1)/(0,1,0), Front (0,-1,0)/(0,0,1), Back
+    (0,1,0)/(0,0,1), Left (-1,0,0)/(0,0,1), Right (1,0,0)/(0,0,1); curves split
+    into 0.25 mm lines. Draftsman keeps them.
+
+    Wiring diagram views show the .WirDoc named in the view; a drawing made
+    from another project's template keeps that project's, and the view is
+    drawn empty (review issue wiring_view_source): set_view_source.
 
     Operations (dicts with "op"):
       set_component_view {item_id, designator?, view_side?, scale?}
@@ -214,14 +229,22 @@ async def edit_harness_drawing(
       set_view_title {item_id, title?, title_position?}
           any view; title may use =ComponentName, =ViewScale; title_position
           "auto" (Draftsman centres it above the view) or [dx_mm, dy_mm]
-      set_component_projection {designator, view_side, lines_mm | lines_file}
+      set_component_projection {designator, view_side, lines_mm | lines_file
+                                | step_file}
           lines [[x1, y1, x2, y2], ...] in mm, view frame, y up; lines_file a
-          JSON file with that list or {side: list}. Replaces the stored one.
+          JSON file with that list or {side: list}; step_file a STEP model
+          (footprint frame) whose visible edges from view_side are computed.
+          Replaces the stored one.
+      set_view_source {item_id, document}
+          The .WirDoc a wiring diagram view shows (full path, must exist).
       remove_component_projection {designator, view_side?}
           Drop stored projections so Draftsman computes them again on update.
       copy_item {item_id, x_mm?, y_mm?, designator?, view_side?, scale?,
-                 component?}
-          Copy an item on its page under a new id (e.g. a second view);
+                 component?, from_document?, page?}
+          Copy an item on its page under a new id (e.g. a second view), or
+          from another .HarDwf (from_document; e.g. a backup or a drawing of
+          the same template: its font styles must exist here) onto page
+          (1-based, default the item's page number);
           component: the connector a copied connection table lists (e.g.
           a table for a connector added to the layout; Draftsman fills
           its rows from the layout, the review reports each table's

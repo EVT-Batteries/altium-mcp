@@ -314,7 +314,9 @@ end;
 //   WIRELEN|wire data uid|length (0 = calculated from the bundles)
 //   TEXT|owner ref|text name|x|y|hidden 1/0  (designator, comment, length, ...)
 //   RELOADPROJECT                     (alone: close + reopen the project)
-//   RENDER|connector uid              (render its views from the library)
+//   RENDER|connector uid              (render its views from the library, hidden)
+//   SHOWVIEW|connector uid            (show its views: after RENDER, once the
+//                                      saved file shows each picture holds the part)
 // Altium connects bundle ends to connection points by position when it loads
 // a drawing, so after geometry changes the saved drawing is closed, opened
 // again and saved. A connector shows its symbol when its views are hidden.
@@ -860,16 +862,46 @@ begin
             end
             else if (Kind = 'RENDER') then
             begin
-                // After RELOADPROJECT: render the connector's views
+                // After RELOADPROJECT: render the connector's views from the
+                // library with every view hidden, and leave them hidden. A shown
+                // main view without its picture makes Altium's
+                // SchHarnessComponent.GetState_OwnBoundingRectangle raise a .NET
+                // error, and a library whose footprint Altium cannot resolve
+                // (no 3D model, a stale library in memory) renders no picture:
+                // the caller checks the saved pictures and shows them (SHOWVIEW)
                 HasRender := True;
                 Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
                 if (Obj = nil) or (Obj.ObjectId <> 81) then
                     Misses.Add('physical_view_not_rendered:' + SpecField(Rec, 1))
-                else if not RefreshFromLibrary(Obj) then
-                    Misses.Add('physical_view_not_rendered:' + Obj.DesignItemId + ' not found in its library')
                 else
                 begin
-                    // Rendered: show the views (hidden until now)
+                    ChildIter := Obj.SchIterator_Create;
+                    ChildIter.AddFilter_ObjectSet(MkSet(100));
+                    Item := ChildIter.FirstSchObject;
+                    while (Item <> nil) do
+                    begin
+                        Item.IsHidden := True;
+                        Item := ChildIter.NextSchObject;
+                    end;
+                    Obj.SchIterator_Destroy(ChildIter);
+                    if not RefreshFromLibrary(Obj) then
+                        Misses.Add('physical_view_not_rendered:' + Obj.DesignItemId + ' not found in its library')
+                    else
+                    begin
+                        Obj.GraphicallyInvalidate;
+                        Rendered := Rendered + 1;
+                    end;
+                end;
+            end
+            else if (Kind = 'SHOWVIEW') then
+            begin
+                // After RENDER, for a connector whose saved picture holds its part
+                HasRender := True;
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj = nil) or (Obj.ObjectId <> 81) then
+                    Misses.Add('physical_view_not_shown:' + SpecField(Rec, 1))
+                else
+                begin
                     ChildIter := Obj.SchIterator_Create;
                     ChildIter.AddFilter_ObjectSet(MkSet(100));
                     Item := ChildIter.FirstSchObject;
@@ -880,7 +912,7 @@ begin
                     end;
                     Obj.SchIterator_Destroy(ChildIter);
                     Obj.GraphicallyInvalidate;
-                    Rendered := Rendered + 1;
+                    ViewsChanged := ViewsChanged + 1;
                 end;
             end
             else if (Kind = 'WIRELEN') then

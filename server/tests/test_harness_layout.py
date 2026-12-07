@@ -662,6 +662,20 @@ class TestViewsAndWireLengths(unittest.TestCase):
         )
         self.assertEqual(records_of(spec, "VIEW"), [["VIEW", "UP1", "physical", "1"]])
 
+    def test_symbol_hides_a_shown_view_without_picture(self):
+        """a shown main view without its picture (Altium raises a .NET error on it)
+        is not a physical view, yet "symbol" must still hide it"""
+        self.layout["connectors"][1]["views"] = [_view(rendered=False)]
+        spec = build_layout_spec(
+            self.layout, connectors=[{"designator": "P1", "view": "symbol"}]
+        )
+        self.assertEqual(records_of(spec, "VIEW"), [["VIEW", "UP1", "symbol", "0"]])
+        self.layout["connectors"][1]["views"] = [_view(hidden=True, rendered=False)]
+        spec = build_layout_spec(
+            self.layout, connectors=[{"designator": "P1", "view": "symbol"}]
+        )
+        self.assertEqual(records_of(spec, "VIEW"), [])
+
     def test_view_with_a_move_and_a_bad_view(self):
         spec = build_layout_spec(
             self.layout,
@@ -1098,8 +1112,12 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
 
         self.after = copy.deepcopy(self.before)
         self.after["connectors"][0]["views"] = [_view()]
+        rendered = copy.deepcopy(self.before)
+        rendered["connectors"][0]["views"] = [_view(hidden=True)]
         self.parse.stop()
-        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch(
+            "harness_tools.parse_ldrdoc", side_effect=[self.before, rendered, self.after]
+        )
         self.parse.start()
         specs = []
 
@@ -1121,6 +1139,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
                     "connection_point_pins_synced": 0,
                     "render_pending": [],
                 },
+                {"success": True, "saved": True, "not_found": [], "views_changed": 1},
                 {
                     "success": True,
                     "saved": True,
@@ -1145,8 +1164,53 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(specs[0], [doc, "VIEW|UJ1|physical|1"])
         self.assertEqual(specs[1], [doc, "RELOADPROJECT"])
         self.assertEqual(specs[2], [doc, "RENDER|UJ1"])
+        # shown only once the saved picture holds the part
+        self.assertEqual(specs[3], [doc, "SHOWVIEW|UJ1"])
         # the last run only gives the rendered connector its pins back
+        self.assertEqual(specs[4], [doc])
+        self.assertEqual(data["connection_point_pins_synced"], 3)
+
+    async def test_view_rendered_without_part_stays_hidden(self):
+        """a render that stored no picture of the part is never shown (a shown main
+        view without its picture crashes Altium), and the pins are still repaired"""
+        import harness_tools
+
+        blank = copy.deepcopy(self.before)
+        blank["connectors"][0]["views"] = [_view(hidden=True, rendered=False)]
+        self.parse.stop()
+        self.parse = patch(
+            "harness_tools.parse_ldrdoc", side_effect=[self.before, blank, blank]
+        )
+        self.parse.start()
+        specs = []
+
+        async def bridge(command, params):
+            specs.append(self.spec_file.read_text(encoding="utf-8-sig").splitlines())
+            results = [
+                {"success": True, "saved": True, "not_found": [], "render_pending": ["UJ1"]},
+                {"success": True, "project_reloaded": True},
+                {"success": True, "saved": True, "not_found": [], "views_rendered": 1},
+                {"success": True, "saved": True, "not_found": [],
+                 "connection_point_pins_synced": 3},
+            ]
+            return {"success": True, "result": results[len(specs) - 1]}
+
+        self.mock_bridge.side_effect = bridge
+        raw = await harness_tools.edit_harness_layout(
+            None,
+            document_path=str(self.doc),
+            connectors=[{"designator": "J1", "view": "physical"}],
+        )
+        data = json.loads(raw)
+        doc = f"DOCUMENT|{self.doc.resolve()}"
+        self.assertFalse(data["success"])
+        self.assertEqual(data["views_without_part"], ["J1"])
+        self.assertIn("rendered without its part", data["error"])
+        self.assertEqual(data["views_rendered"], 0)
+        self.assertEqual(data["render_pending"], ["UJ1"])
+        self.assertEqual(specs[2], [doc, "RENDER|UJ1"])
         self.assertEqual(specs[3], [doc])
+        self.assertFalse(any("SHOWVIEW" in line for s in specs for line in s))
         self.assertEqual(data["connection_point_pins_synced"], 3)
 
     async def test_call_without_changes_repairs_pins(self):
@@ -1345,7 +1409,9 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.after["connectors"][0]["views"] = [_view()]
         self.after["coverings"][0]["parameters"] = {"Description": "Sleeve"}
         self.parse.stop()
-        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch(
+            "harness_tools.parse_ldrdoc", side_effect=[self.before, self.after, self.after]
+        )
         self.parse.start()
         specs = []
 
@@ -1379,7 +1445,9 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.after["connectors"][0]["views"][0]["image"] = {"file_name": "NEW"}
         self.after["empty_physical_views"] = []
         self.parse.stop()
-        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch(
+            "harness_tools.parse_ldrdoc", side_effect=[self.before, self.after, self.after]
+        )
         self.parse.start()
         specs = self._record_specs()
         raw = await harness_tools.edit_harness_layout(
@@ -1389,24 +1457,35 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["success"], data)
         self.assertEqual(data["views_rerendered"], ["J1"])
         doc = f"DOCUMENT|{self.doc.resolve()}"
-        self.assertEqual(specs, [[doc], [doc, "RENDER|UJ1"], [doc]])
+        self.assertEqual(
+            specs, [[doc], [doc, "RENDER|UJ1"], [doc, "SHOWVIEW|UJ1"], [doc]]
+        )
 
     async def test_rerender_still_empty_fails(self):
         import harness_tools
 
         self.before["connectors"][0]["views"] = [_view()]
-        self.after = copy.deepcopy(self.before)
-        self.after["empty_physical_views"] = ["J1"]
+        # the render keeps the views hidden; the picture still shows no part
+        rendered = copy.deepcopy(self.before)
+        rendered["connectors"][0]["views"][0]["hidden"] = True
+        rendered["connectors"][0]["views"][0]["image"]["empty"] = True
+        self.after = copy.deepcopy(rendered)
         self.parse.stop()
-        self.parse = patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after])
+        self.parse = patch(
+            "harness_tools.parse_ldrdoc", side_effect=[self.before, rendered, self.after]
+        )
         self.parse.start()
-        self._record_specs()
+        specs = self._record_specs()
         raw = await harness_tools.edit_harness_layout(
             None, document_path=str(self.doc), rerender_views=["J1"]
         )
         data = json.loads(raw)
+        doc = f"DOCUMENT|{self.doc.resolve()}"
         self.assertFalse(data["success"])
         self.assertIn("physical view not re-rendered with its part: J1", data["problems"])
+        self.assertEqual(data["views_without_part"], ["J1"])
+        # never shown, and the pins are repaired all the same
+        self.assertEqual(specs, [[doc], [doc, "RENDER|UJ1"], [doc]])
 
     async def test_rerender_refuses_unknown_and_symbol_view(self):
         import harness_tools
@@ -1550,11 +1629,16 @@ class TestEmptyViewPictures(unittest.TestCase):
             conn("P3", False),
             conn("P4", True, hidden=True),  # shown as its symbol
             {
-                "designator": "P5",  # not rendered yet
+                # shown without any picture: Altium raises a .NET error on it
+                "designator": "P5",
                 "views": [{"type": "ePhysicalView", "hidden": False, "image": None}],
             },
+            {
+                "designator": "P6",  # not rendered yet, kept hidden
+                "views": [{"type": "ePhysicalView", "hidden": True, "image": None}],
+            },
         ]
-        self.assertEqual(empty_physical_views(conns), ["P2", "P10"])
+        self.assertEqual(empty_physical_views(conns), ["P2", "P5", "P10"])
 
     def test_report_names_only_new_empty_views(self):
         import harness_tools
