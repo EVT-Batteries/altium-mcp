@@ -48,6 +48,7 @@ from harness_parser import (
     objects_in_region,
     parse_prjhar,
     parse_wirdoc,
+    sheet_template_file,
 )
 from main import (
     EXCHANGE_DIR,
@@ -597,6 +598,7 @@ async def add_harness_wiring(
     component_updates: list | None = None,
     clear_existing: bool = False,
     sheet_style: str | None = None,
+    sheet_template: str | None = None,
     cavity_parts: list | None = None,
     associated_parts: list | None = None,
     twists: list | None = None,
@@ -852,7 +854,14 @@ async def add_harness_wiring(
         clear_existing (bool, optional): If True, removes existing harness wires, splices,
             and harness no-connects (only those) before adding new ones. Defaults to False.
         sheet_style (str, optional): Change the sheet size, e.g. "D" or "A3". Left unchanged
-            when omitted.
+            when omitted. Only the size changes: the graphics of the sheet's template (title
+            block, borders, notes) stay where they were, so a sheet with a template gets a
+            warning; give sheet_template too.
+        sheet_template (str, optional): Apply a sheet template (.WirDot for a wiring diagram,
+            .SchDot for a schematic) as Design > Sheet Templates does: its graphics and its
+            sheet size replace the current template's. Applied after sheet_style; the saved
+            file is checked for the new template ("sheet_template" in the result; success is
+            false when it was not applied).
 
     Returns:
         str: JSON string reporting counts, saved state and not_found items.
@@ -882,6 +891,22 @@ async def add_harness_wiring(
                 }
             )
         lines.append(_spec_line("SHEET_STYLE", style))
+    template_path = None
+    if sheet_template:
+        template_path = Path(str(sheet_template)).resolve()
+        if template_path.suffix.lower() not in (".wirdot", ".schdot"):
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"sheet_template must be a .WirDot or .SchDot file: "
+                    f"{str(template_path)!r}",
+                }
+            )
+        if not template_path.exists():
+            return json.dumps(
+                {"success": False, "error": f"no such template: {str(template_path)!r}"}
+            )
+        lines.append(_spec_line("SHEET_TEMPLATE", template_path))
 
     for du in designator_updates or []:
         show = du.get("show_name")
@@ -1220,7 +1245,40 @@ async def add_harness_wiring(
     vis = _text_visibility_requests(component_updates)
     if isinstance(result, dict) and result.get("saved") and vis and document_path:
         _check_text_visibility(result, document_path, vis)
+    if isinstance(result, dict) and (sheet_template or sheet_style):
+        _check_sheet_template(result, document_path, template_path, sheet_style)
     return json.dumps(result, indent=2)
+
+
+def _check_sheet_template(
+    result: dict, document_path: str, template_path: Path | None, sheet_style: str | None
+) -> None:
+    """Read the saved sheet's template back: report it, fail when a requested
+    template is not the one saved, and warn when only the size changed."""
+    try:
+        saved = sheet_template_file(document_path)
+    except (OSError, ValueError, KeyError) as e:
+        result.setdefault("warnings", []).append(f"could not read the sheet template: {e}")
+        return
+    if template_path is not None:
+        applied = saved is not None and (
+            os.path.normcase(os.path.normpath(saved))
+            == os.path.normcase(os.path.normpath(str(template_path)))
+        )
+        result["sheet_template"] = {
+            "requested": str(template_path),
+            "saved": saved,
+            "applied": applied,
+        }
+        if not applied:
+            result["success"] = False
+            result.setdefault("not_found", []).append(f"sheet_template:{template_path}")
+    elif sheet_style and saved:
+        result.setdefault("warnings", []).append(
+            f"sheet_style changed only the sheet size; the template {saved!r} keeps its "
+            "graphics (title block, borders) where they were. Pass sheet_template with a "
+            "template of the new size."
+        )
 
 
 def _text_visibility_requests(component_updates: list | None) -> dict[str, dict[str, bool]]:
@@ -1946,7 +2004,8 @@ async def get_sheet_style(ctx: Context, document_path: str = "") -> str:
         ORCAD_* size, or "CUSTOM" when a custom sheet size is in use), "standard_style"
         (the standard size selected underneath), "sheet_style_index" (TSheetStyle ordinal),
         "use_custom_sheet", "orientation", "sheet_size_mils" [x, y], "document" and
-        "opened" (True when this call had to open the document).
+        "opened" (True when this call had to open the document), and "template_file": the
+        sheet template the SAVED file uses (.WirDot / .SchDot path), or null.
     """
     if not document_path:
         return json.dumps({"success": False, "error": "document_path is required"})
@@ -1998,6 +2057,10 @@ async def get_sheet_style(ctx: Context, document_path: str = "") -> str:
         ],
         "opened": bool(result.get("opened", False)),
     }
+    try:
+        out["template_file"] = sheet_template_file(doc)
+    except (OSError, ValueError, KeyError):
+        out["template_file"] = None
     if standard is None:
         out["warning"] = f"unknown TSheetStyle ordinal {index}"
     return json.dumps(out, indent=2)

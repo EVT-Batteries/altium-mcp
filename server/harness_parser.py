@@ -66,6 +66,17 @@ def extract_ole_records(
     return records
 
 
+def sheet_template_file(file_path: Path | str) -> str | None:
+    """The sheet template a saved .WirDoc / .SchDoc / .LdrDoc uses (its
+    TemplateFileName, a .WirDot / .SchDot path as Altium stored it), or None
+    when the sheet has no template."""
+    for record in extract_ole_records(file_path, "FileHeader"):
+        for key, value in record.items():
+            if key.lower() == "templatefilename" and value.strip():
+                return value.strip()
+    return None
+
+
 def _decode_record(block: bytes) -> dict[str, str]:
     """Fields of one record, each decoded the way Altium wrote it.
 

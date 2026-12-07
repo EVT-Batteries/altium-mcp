@@ -1557,6 +1557,18 @@ begin
                 SchServer.RobotManager.SendMessage(TargetDoc.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
                 TargetDoc.GraphicallyInvalidate;
             end
+            else if (Kind = 'SHEET_TEMPLATE') then
+            begin
+                // SHEET_TEMPLATE|<.WirDot / .SchDot path>: Design > Sheet Templates on
+                // the focused target document. Silent=True applies it without the
+                // confirmation dialogs; the server checks the saved file afterwards.
+                Client.ShowDocument(ServerDoc);
+                ResetParameters;
+                AddStringParameter('FileName', SpecField(Rec, 1));
+                AddStringParameter('Silent', 'True');
+                RunProcess('Sch:ChangeCurrentTemplate');
+                TargetDoc := SchServer.GetSchDocumentByPath(TargetDocPath);
+            end
             else if (Kind = 'COPYDES') then
             begin
                 // COPYDES|<old designator>|<new designator> - for the next COPYFROM

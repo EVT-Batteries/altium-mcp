@@ -192,6 +192,12 @@ Other open work, none of it blocking the tools above:
 
 ## Active Watchouts
 
+- **Sheet templates** (2026-12-07): `add_harness_wiring(sheet_style=...)` changes only the size;
+  the template's graphics (title block, borders, notes) stay where they were. Change size with
+  `sheet_template` (`Sch:ChangeCurrentTemplate`, parameters `FileName` + `Silent=True`, read
+  from AdvSch.dll; no dialog, verified on a scratch sheet C -> D -> C, wiring unchanged).
+  `get_sheet_style` reports `template_file` from the saved file.
+
 - **The user commits and pushes; do not commit or push unless asked.** Before handing over,
   `git grep` the change for project, company and user names and for absolute paths.
 - **One Altium operation at a time.** Recovery is automatic for the server's own scripts; if a
