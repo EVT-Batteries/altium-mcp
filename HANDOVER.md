@@ -29,7 +29,15 @@ Branch `feature/harness-support` holds the night run of 2026-12-01 (upstream v0.
 `b912487`, encapsulation `cca727a`..`ec7733b`, pump `f088229`..`b90e805`; per-branch table in
 `docs/REVIEW_2026-12-01.md`), pushed by the user on 2026-12-02.
 
-Unit tests: **869 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
+**Not committed (2026-12-09)**: `import_harness_changes` checks each layout import before the
+save for connectors Altium dropped and re-created although their wiring-diagram originals are
+unchanged (stale in-memory model in a long session; all wires unrouted): discard, project
+reload, one more import, else nothing saved (`connectors_replaced`); `reload_project` option
+(D10, unreviewed). Live on a scratch project through `call_tool.py`: the normal path, and the
+forced replacement path (discard without prompt, reload, re-import, nothing saved, file
+unchanged). The trigger of the stale state was not reproduced (`altium-api-findings.md`).
+
+Unit tests: **894 passed, 7 skipped** (pytest, no Altium, no design files); upstream's CI form
 (`python -m unittest` of its module list, from `server/`) passed before 2026-12-02 (not re-run
 since).
 
@@ -180,8 +188,8 @@ Other open work, none of it blocking the tools above:
 0. **User**: review the unreviewed decisions in `docs/DECISIONS.md`; the user-present check
    A e, then decide on `DEFAULT_MODE = auto`; close `MCP_Test_Pump.PrjHar` (scratch)
    and old `AmcpPump_<hash>.PrjScr` projects in Altium's Projects panel.
-0b. **User**: review D1-D9 (`docs/DECISIONS.md`, 2026-12-02); restart the MCP after merging so
-   the new code runs.
+0b. **User**: review D1-D10 (`docs/DECISIONS.md`, 2026-12-02 and 2026-12-09); restart the MCP
+   after merging so the new code runs.
 1. The live checks owed above (D5, D6, D2 + ERC, Description in a `.HarDwf` import).
 1b. E 1-3 (halt-only Stop, in-call dialog watch, pump exit), each tested on a scratch copy.
 2. D: the upstream issue, then the PR split.

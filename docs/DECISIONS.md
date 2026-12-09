@@ -168,6 +168,20 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   temp folder through `tests/conftest.py`). E1-E5 left for a session with the user present:
   they change when the server stops Altium.
 
+### 2026-12-09 (taken without the user's review of the code: UNREVIEWED)
+
+- **D10 `import_harness_changes` refuses to save a layout import that replaced connectors whose
+  wiring-diagram originals are unchanged**; it discards the import, reloads the harness project
+  from disk (`RELOADPROJECT`, as `edit_harness_layout` does for new views) and imports once
+  more; still replaced, it saves nothing and reports `connectors_replaced` (restart Altium).
+  `reload_project=True` reloads before the first import. Why: Altium's stale in-memory model
+  of the wiring diagrams made an import drop and re-create every connector of a layout (all
+  wires unrouted), and the trigger could not be reproduced (`altium-api-findings.md`, "How
+  Import Changes matches layout objects"). The check needs one more script run per import
+  (the layout's connectors in memory). Alternatives not taken: always reloading the project
+  before an import (closes every tab of a `.PrjMbd` family for a case that is rare); checking
+  only after the save (the broken layout would already be on disk).
+
 ## Approaches that failed (don't retry)
 
 - **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its

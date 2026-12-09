@@ -193,6 +193,26 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
 - Closing a layout drawing's tab and reopening it (`WorkspaceManager:CloseObject` on the file +
   `Client.OpenDocument`) does NOT re-import the file, but it did recompute bundle links (session
   3 relied on that and it worked). Closing + reopening the project re-imports.
+- **How Import Changes matches layout objects** (2026-12-08/09, decompiled `Altium.Har.Core`
+  `Synchronization/WiringLayoutSynchronizer.cs` + `Actions/ActionsFactory.cs`, Altium 26.7):
+  it maps every layout object by its `WiringDiagramOriginId`, then looks each object of the
+  project's harness model of the wiring diagrams up by that model's `Id`. Found: the layout
+  object is updated in place (`HarnessSynchronizationUpdateHarnessComponent`, same UniqueId).
+  Not found: a new one is created (new UniqueId, a connection point of its own, wires unrouted)
+  and the unvisited old one removed. Multi-part components (`GetPartsCount() > 1`) are matched
+  first, under an id joining their parts' UniqueIds with `#`.
+  - In a long session that model can go stale: an import replaced 16 one-pin connectors whose
+    origin ids matched the saved wiring diagrams exactly (file and in-memory `UniqueId` alike).
+    The same files imported cleanly in a renamed scratch copy, and in the real project after an
+    Altium restart. The trigger was not found: a `copy_objects` copy, a swap (rename, copy,
+    remove) and an `edit_harness_layout` length write followed by imports in one session did
+    not reproduce it. `import_harness_changes` therefore lists the layout's connectors in
+    memory after each import (before the save) and treats a connector of the saved layout
+    whose UniqueId is gone while its origin is still a saved wiring object as a spurious
+    replacement: the import is discarded (`SetModified(False)` + `Client.CloseDocument`; a
+    `WorkspaceManager:CloseObject` with `PromptToSave=False` on the modified layout raised a
+    save prompt and wedged the executor), the project is reloaded (`RELOADPROJECT`) and the
+    import runs once more; replaced again, nothing is saved.
 
 ## Physical views and wire lengths (session 4, from decompiling + live probes)
 Decompiled with ILSpy (`ilspycmd` 9.0 NuGet package run with the installed .NET 8 runtime:

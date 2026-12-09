@@ -94,28 +94,37 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             "[Document3]\nDocumentPath=Test.LdrDoc\n",
             encoding="utf-8",
         )
+        self.spec_file = tmp / "harness_layout_spec.txt"
         self.patches = [
             patch("main.BRIDGE_LOCK_FILE", tmp / "bridge.lock"),
             patch("harness_tools.HARNESS_IMPORT_WAITS", (0, 0)),
+            patch("harness_tools.HARNESS_LAYOUT_SPEC_FILE", self.spec_file),
         ]
         bridge = patch(
             "main.altium_bridge._execute_command_locked", new_callable=AsyncMock
         )
-        # Open scripts get open_reply; import and save scripts go to mock_script
+        # Open scripts get open_reply, the in-memory connector listing the next
+        # of connector_replies (default: none listed); import, save and discard
+        # scripts go to mock_script
         self.mock_script = AsyncMock()
         self.open_scripts = []
         self.open_reply = _script("opened")
+        self.connector_replies = []
 
         async def fake_script(ctx, script, timeout_seconds=120):
             if "ResultText := 'opened'" in script:
                 self.open_scripts.append(script)
                 return self.open_reply
+            if "'LAYOUT_CONNECTORS'" in script:
+                if self.connector_replies:
+                    return self.connector_replies.pop(0)
+                return _script("LAYOUT_CONNECTORS")
             return await self.mock_script(ctx, script, timeout_seconds)
 
         script = patch("harness_tools.run_altium_script", fake_script)
         gaps = patch("harness_tools._layout_sync_gaps", return_value=[])
         self.patches += [bridge, script, gaps]
-        for p in self.patches[:2]:
+        for p in self.patches[:3]:
             p.start()
         self.mock_bridge = bridge.start()
         script.start()
@@ -135,9 +144,13 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         ]
 
     def scripts(self):
-        """'import' / 'save' for every standalone script run."""
+        """'import' / 'discard' / 'save' for every standalone script run."""
         return [
-            "import" if "RunProcess" in c.args[1] else "save"
+            "import"
+            if "RunProcess" in c.args[1]
+            else "discard"
+            if "SetModified(False)" in c.args[1]
+            else "save"
             for c in self.mock_script.await_args_list
         ]
 
@@ -448,6 +461,130 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc["error"], "Undeclared identifier")
         self.assertTrue(doc["executor_wedged"])
 
+    # --- connectors an import replaces although their original is unchanged ---
+
+    @staticmethod
+    def _placed(**connectors):
+        """Saved layout whose connectors are designator=(layout uid, origin uid)."""
+        layout = _layout("5876 BR005")
+        layout["connectors"] = [
+            {"designator": d, "unique_id": u, "origin_uid": o, "unassigned_pins": []}
+            for d, (u, o) in connectors.items()
+        ]
+        return layout
+
+    def test_replaced_connectors_need_an_unchanged_original(self):
+        before = self._placed(
+            J1=("L1", "W1"),  # kept
+            J2=("L2", "W2"),  # gone, original still there: replaced by mistake
+            J3=("L3", "W3"),  # gone, original deleted or swapped: real change
+            FH1=("L4", "W4#W5"),  # multi-part, both parts still there
+            J5=("L5", ""),  # no origin: never listed
+        )
+        in_memory = [("L1", "J1"), ("L9", "J2"), ("L8", "J3")]
+        wiring = {"W1", "W2", "W4", "W5"}
+        self.assertEqual(
+            harness_tools._replaced_connectors(before, in_memory, wiring), ["FH1", "J2"]
+        )
+        self.assertEqual(
+            harness_tools._parse_layout_connectors("LAYOUT_CONNECTORS\r\nL1=J1\r\nL9=J2"),
+            [("L1", "J1"), ("L9", "J2")],
+        )
+        self.assertEqual(harness_tools._parse_layout_connectors("LAYOUT_CONNECTORS"), [])
+        self.assertIsNone(harness_tools._parse_layout_connectors("opened"))
+
+    async def _import_with_replacement(
+        self, replies, script_replies, bridge_replies, **kwargs
+    ):
+        before = self._placed(J1=("L1", "W1"), J2=("L2", "W2"))
+        self.connector_replies = [_script(r) for r in replies]
+        self.mock_bridge.side_effect = bridge_replies
+        self.mock_script.side_effect = script_replies
+        with (
+            patch("harness_tools.parse_ldrdoc", return_value=before),
+            patch("harness_tools._wiring_component_uids", return_value={"W1", "W2"}),
+        ):
+            return json.loads(
+                await harness_tools.import_harness_changes(None, str(self.layout), **kwargs)
+            )
+
+    async def test_spurious_replacement_is_discarded_then_imported_after_a_reload(self):
+        reloaded = {"success": True, "result": {"success": True, "project_reloaded": True}}
+        data = await self._import_with_replacement(
+            ["LAYOUT_CONNECTORS\nL1=J1\nL9=J2", "LAYOUT_CONNECTORS\nL1=J1\nL2=J2"],
+            [IMPORTED, _script("discarded"), IMPORTED, SAVED],
+            [_opened(project=str(self.project)), reloaded],
+        )
+        self.assertTrue(data["success"], data)
+        doc = data["documents"][0]
+        self.assertTrue(doc["project_reloaded"])
+        self.assertNotIn("connectors_replaced", doc)
+        self.assertEqual(self.scripts(), ["import", "discard", "import", "save"])
+        self.assertEqual(
+            self.commands(),
+            [("import_harness_changes", None), ("edit_harness_layout", None)],
+        )
+        spec = self.spec_file.read_text(encoding="utf-8-sig").split("\n")
+        self.assertTrue(spec[0].startswith("DOCUMENT|"))
+        self.assertEqual(spec[1], "RELOADPROJECT")
+        # Focused again after the reload, before the second import
+        self.assertEqual(len(self.open_scripts), 2)
+
+    async def test_replaced_again_after_the_reload_saves_nothing(self):
+        reloaded = {"success": True, "result": {"success": True, "project_reloaded": True}}
+        data = await self._import_with_replacement(
+            ["LAYOUT_CONNECTORS\nL1=J1\nL9=J2", "LAYOUT_CONNECTORS\nL1=J1\nL8=J2"],
+            [IMPORTED, _script("discarded"), IMPORTED, _script("discarded")],
+            [_opened(project=str(self.project)), reloaded],
+        )
+        self.assertFalse(data["success"])
+        doc = data["documents"][0]
+        self.assertEqual(doc["connectors_replaced"], ["J2"])
+        self.assertFalse(doc["saved"])
+        self.assertTrue(doc["project_reloaded"])
+        self.assertIn("Restart Altium", doc["error"])
+        self.assertNotIn("save", self.scripts())
+
+    async def test_failed_reload_saves_nothing(self):
+        refused = {
+            "success": True,
+            "result": {"success": False, "error": "project not reloaded: A.WirDoc"},
+        }
+        data = await self._import_with_replacement(
+            ["LAYOUT_CONNECTORS\nL1=J1\nL9=J2"],
+            [IMPORTED, _script("discarded")],
+            [_opened(project=str(self.project)), refused],
+        )
+        self.assertFalse(data["success"])
+        doc = data["documents"][0]
+        self.assertEqual(doc["connectors_replaced"], ["J2"])
+        self.assertIn("not reloaded", doc["error"])
+        self.assertEqual(self.scripts(), ["import", "discard"])
+
+    async def test_reload_project_runs_before_the_first_import(self):
+        reloaded = {"success": True, "result": {"success": True, "project_reloaded": True}}
+        data = await self._import_with_replacement(
+            ["LAYOUT_CONNECTORS\nL1=J1\nL2=J2"],
+            [IMPORTED, SAVED],
+            [_opened(project=str(self.project)), reloaded],
+            reload_project=True,
+        )
+        self.assertTrue(data["success"], data)
+        self.assertTrue(data["documents"][0]["project_reloaded"])
+        self.assertEqual(self.commands()[1], ("edit_harness_layout", None))
+        self.assertEqual(self.scripts(), ["import", "save"])
+
+    async def test_drawing_import_lists_no_connectors(self):
+        self.mock_bridge.side_effect = [_opened()]
+        self.mock_script.side_effect = [IMPORTED, SAVED]
+        self.connector_replies = [_script("not expected")]
+        with patch("harness_drawing.review_drawing", return_value=_review()):
+            data = json.loads(
+                await harness_tools.import_harness_changes(None, str(self.drawing))
+            )
+        self.assertTrue(data["success"], data)
+        self.assertEqual(len(self.connector_replies), 1)
+
 
 class TestImportScriptsPassTheSandboxChecks(unittest.TestCase):
     """The open / import / save scripts go through run_altium_script, whose
@@ -457,7 +594,13 @@ class TestImportScriptsPassTheSandboxChecks(unittest.TestCase):
     def test_scripts_pass(self):
         import sandbox
 
-        for name in ("_OPEN_SCRIPT", "_IMPORT_SCRIPT", "_SAVE_SCRIPT"):
+        for name in (
+            "_OPEN_SCRIPT",
+            "_IMPORT_SCRIPT",
+            "_SAVE_SCRIPT",
+            "_LAYOUT_CONNECTORS_SCRIPT",
+            "_DISCARD_SCRIPT",
+        ):
             script = getattr(harness_tools, name).format(
                 path=r"C:\Designs\H1.LdrDoc", process="WorkspaceManager:Import"
             )

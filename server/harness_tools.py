@@ -3439,7 +3439,9 @@ def _drawing_import_report(
 
 
 @_tool()
-async def import_harness_changes(ctx: Context, document_path: str) -> str:
+async def import_harness_changes(
+    ctx: Context, document_path: str, reload_project: bool = False
+) -> str:
     """
     Run Altium's "Import Changes From ..." on a harness project's layout drawing
     (.LdrDoc) or Draftsman fabrication drawing (.HarDwf), and save it.
@@ -3462,8 +3464,22 @@ async def import_harness_changes(ctx: Context, document_path: str) -> str:
     The import and the save run as standalone scripts (run_altium_script), so a
     sandbox recovery may follow a script error.
 
+    Altium matches each layout object to its wiring-diagram original through
+    its own in-memory model of the wiring diagrams. When that model has gone
+    stale in a long session, the import drops connectors whose originals are
+    unchanged and places them again (out of their connection points, wires
+    unrouted). Before each save, the tool compares the layout's connectors in
+    memory with the saved layout; on such a replacement it discards the
+    import, closes and reopens the harness project from disk (a child of an
+    open .PrjMbd reopens with its parent and sibling projects; their tabs
+    close) and imports again. Still replaced, nothing is saved and the result
+    lists connectors_replaced (restart Altium, then import again).
+
     Args:
         document_path: Full path to a .LdrDoc, .HarDwf, .PrjHar or .PrjMbd.
+        reload_project: Reload the harness project from disk before the first
+            import (as above), e.g. after connectors were copied, renamed or
+            removed on the wiring diagrams in this Altium session.
 
     Returns:
         JSON with success and, per document, changed / saved and a report: for a
@@ -3476,8 +3492,10 @@ async def import_harness_changes(ctx: Context, document_path: str) -> str:
         wires_without_part, unrouted_wires, newly_unrouted_wires, unassigned_pins,
         pin_repair and, when a shown physical view stores a picture without its part,
         empty_physical_views / newly_empty_physical_views (the import re-rendered it
-        empty: success false) with a hint; for a drawing items_moved, items_resized,
-        items_added, items_removed, projections_emptied and the review's issues.
+        empty: success false) with a hint, project_reloaded when the project was
+        reloaded, connectors_replaced (success false, not saved) as above; for a
+        drawing items_moved, items_resized, items_added, items_removed,
+        projections_emptied and the review's issues.
     """
     from harness_drawing import review_drawing
 
@@ -3518,7 +3536,9 @@ async def import_harness_changes(ctx: Context, document_path: str) -> str:
         except Exception as e:  # noqa: BLE001 - report per document
             entry.update(success=False, error=f"could not read the saved file: {e}")
             continue
-        run = await _run_harness_import(doc)
+        run = await _run_harness_import(
+            doc, before if is_layout else None, reload_project
+        )
         opened = run["open"] or {}
         entry.update(opened)
         entry.update(run["result"])
@@ -3660,6 +3680,136 @@ begin
 end;"""
 )
 
+# The layout's connectors as Altium holds them after an import, before the
+# save: one "<UniqueId>=<designator>" line each (_layout_connectors_in_memory).
+_LAYOUT_CONNECTORS_SCRIPT = (
+    _FOCUS_PRELUDE
+    + """if S2 <> '' then
+    ResultText := S2
+else
+begin
+    SandboxLog('read connectors');
+    Obj6 := SchServer.GetSchDocumentByPath(S1);
+    S3 := 'LAYOUT_CONNECTORS';
+    if Obj6 <> nil then
+    begin
+        Obj7 := Obj6.SchIterator_Create;
+        Obj7.AddFilter_ObjectSet(MkSet(81));
+        Obj8 := Obj7.FirstSchObject;
+        while Obj8 <> nil do
+        begin
+            if Obj8.Container.ObjectId = Obj6.ObjectId then
+                S3 := S3 + #13#10 + Obj8.UniqueId + '=' + Obj8.Designator.Text;
+            Obj8 := Obj7.NextSchObject;
+        end;
+        Obj6.SchIterator_Destroy(Obj7);
+        ResultText := S3;
+    end
+    else
+        ResultText := 'error: Altium has no layout drawing at that path';
+end;"""
+)
+
+# Drop an import Altium holds in memory: mark the document unmodified and
+# close it, which then asks nothing (WorkspaceManager:CloseObject with
+# PromptToSave False still raised a save prompt on a modified layout).
+_DISCARD_SCRIPT = """S1 := '{path}';
+Obj5 := Client.GetDocumentByPath(S1);
+if Obj5 = nil then
+    ResultText := 'discarded'
+else
+begin
+    SandboxLog('discard');
+    Obj5.SetModified(False);
+    Client.CloseDocument(Obj5);
+    if Client.GetDocumentByPath(S1) = nil then
+        ResultText := 'discarded'
+    else
+        ResultText := 'error: the document is still open in Altium';
+end;"""
+
+
+def _parse_layout_connectors(text: str) -> list[tuple[str, str]] | None:
+    """(UniqueId, designator) of each layout connector _LAYOUT_CONNECTORS_SCRIPT
+    listed, or None when text is not its answer."""
+    lines = text.replace("\r", "").split("\n")
+    if not lines or lines[0] != "LAYOUT_CONNECTORS":
+        return None
+    out = []
+    for line in lines[1:]:
+        uid, sep, designator = line.partition("=")
+        if sep:
+            out.append((uid, designator))
+    return out
+
+
+def _wiring_component_uids(project: Path) -> set[str]:
+    """UniqueIds of the connectors and splices in the project's saved wiring
+    diagrams: the originals a layout object's origin id may name."""
+    uids: set[str] = set()
+    for wirdoc in get_harness_wiring_docs(project):
+        parsed = parse_wirdoc(wirdoc)
+        for kind in ("connectors", "splices"):
+            uids.update(o.get("unique_id", "") for o in parsed.get(kind, []))
+    uids.discard("")
+    return uids
+
+
+def _replaced_connectors(
+    before: dict[str, Any], in_memory: list[tuple[str, str]], wiring_uids: set[str]
+) -> list[str]:
+    """Designators of layout connectors an import dropped and placed again
+    although their wiring-diagram original is unchanged.
+
+    Altium's import updates a layout connector in place when it finds the
+    wiring object its origin id names, and otherwise removes it and creates a
+    new one (new UniqueId, out of its connection point, wires unrouted). A
+    connector of the saved layout whose UniqueId is gone after the import,
+    while every wiring object its origin id names (a multi-part connector
+    joins its parts' ids with '#') is still in the saved wiring diagrams, was
+    replaced by mistake: Altium matched it against a stale in-memory model of
+    the wiring diagrams. A connector whose original was deleted or swapped
+    is a real replacement and is not listed."""
+    now = {uid for uid, _ in in_memory}
+    out = set()
+    for conn in before.get("connectors", []):
+        uid = conn.get("unique_id") or ""
+        origin = conn.get("origin_uid") or ""
+        if not uid or not origin or uid in now:
+            continue
+        if all(part in wiring_uids for part in origin.split("#")):
+            out.add(conn.get("designator") or uid)
+    return sorted(out)
+
+
+async def _reload_harness_project(doc: Path) -> dict[str, Any]:
+    """Close the layout's harness project and open it again (edit_harness_layout's
+    RELOADPROJECT run; a child of an open .PrjMbd reopens with its parent), so
+    Altium rebuilds its model of the wiring diagrams from the saved files.
+    Refused while a document of the project has unsaved changes."""
+    lines = [_spec_line("DOCUMENT", str(doc)), _spec_line("RELOADPROJECT")]
+    try:
+        async with altium_bridge.exclusive():
+            HARNESS_LAYOUT_SPEC_FILE.parent.mkdir(parents=True, exist_ok=True)
+            write_altium_text(HARNESS_LAYOUT_SPEC_FILE, "\n".join(lines) + "\n")
+            response = await altium_bridge._execute_command_locked(
+                "edit_harness_layout", {}
+            )
+    except TimeoutError as e:
+        return {"success": False, "error": str(e)}
+    if not response.get("success", False):
+        return {"success": False, "error": response.get("error", "unknown error")}
+    out = response.get("result", {})
+    if isinstance(out, str):
+        try:
+            out = json.loads(out)
+        except ValueError:
+            return {"success": False, "error": out}
+    if not out.get("project_reloaded"):
+        out = {**out, "success": False}
+        out.setdefault("error", "project not reloaded")
+    return out
+
 
 async def _harness_import_script(template: str, doc: Path, process: str = "") -> dict:
     """Run one of the import scripts on doc: {"success", "text"} or an error."""
@@ -3677,13 +3827,113 @@ async def _harness_import_script(template: str, doc: Path, process: str = "") ->
     return {"success": True, "text": text}
 
 
-async def _run_harness_import(doc: Path) -> dict[str, Any]:
+_REPLACED_HINT = (
+    "Altium's import dropped and placed again connectors whose wiring-diagram "
+    "originals are unchanged (they would leave their connection points and "
+    "unroute their wires): its in-memory model of the wiring diagrams no "
+    "longer matched the saved files."
+)
+
+
+async def _checked_import(
+    doc: Path,
+    process: str,
+    before: dict[str, Any] | None,
+    project: Path,
+    reload_first: bool,
+) -> dict[str, Any]:
+    """Altium's import into doc (open and focused), not saved. For a layout
+    (before: the saved layout as parsed), the connectors Altium then holds are
+    compared with before (_replaced_connectors). When the import replaced
+    connectors by mistake, it is discarded, the project is reloaded from disk
+    and the import runs once more; replaced again, it is discarded and the
+    result fails with connectors_replaced. reload_first reloads the project
+    before the first import. "project_reloaded" is set when a reload ran."""
+    reloaded = False
+
+    async def reload() -> dict[str, Any]:
+        nonlocal reloaded
+        out = await _reload_harness_project(doc)
+        if not out.get("success"):
+            return {
+                "success": False,
+                "error": f"project not reloaded: {out.get('error', 'unknown error')}",
+            }
+        reloaded = True
+        return await _harness_import_script(_OPEN_SCRIPT, doc)
+
+    def done(out: dict[str, Any]) -> dict[str, Any]:
+        return {**out, "project_reloaded": True} if reloaded else out
+
+    if reload_first:
+        shown = await reload()
+        if not shown.get("success"):
+            return done(shown)
+    wiring_uids: set[str] | None = None
+    while True:
+        result = await _harness_import_script(_IMPORT_SCRIPT, doc, process)
+        if not result.get("success") or before is None:
+            return done(result)
+        read = await _harness_import_script(_LAYOUT_CONNECTORS_SCRIPT, doc)
+        if not read.get("success"):
+            return done(read)
+        in_memory = _parse_layout_connectors(read["text"])
+        if in_memory is None:
+            return done(
+                {
+                    "success": False,
+                    "error": f"unexpected answer listing the connectors: {read['text'][:200]!r}",
+                }
+            )
+        now = {uid for uid, _ in in_memory}
+        if any(
+            c.get("unique_id") and c.get("origin_uid") and c["unique_id"] not in now
+            for c in before.get("connectors", [])
+        ):
+            if wiring_uids is None:
+                wiring_uids = _wiring_component_uids(project)
+            replaced = _replaced_connectors(before, in_memory, wiring_uids)
+        else:
+            replaced = []
+        if not replaced:
+            return done(result)
+        failed: dict[str, Any] = {
+            "success": False,
+            "saved": False,
+            "connectors_replaced": replaced,
+        }
+        discarded = await _harness_import_script(_DISCARD_SCRIPT, doc)
+        if not discarded.get("success"):
+            failed["error"] = (
+                f"{_REPLACED_HINT} The import could not be discarded and is still "
+                f"unsaved in Altium ({discarded.get('error')}): close the layout "
+                "without saving."
+            )
+            return done(failed)
+        if reloaded:
+            failed["error"] = (
+                f"{_REPLACED_HINT} It did so again after the project was reloaded "
+                "from disk; nothing was saved. Restart Altium and import again."
+            )
+            return done(failed)
+        shown = await reload()
+        if not shown.get("success"):
+            failed["error"] = f"{_REPLACED_HINT} Nothing was saved; {shown.get('error')}"
+            return done(failed)
+
+
+async def _run_harness_import(
+    doc: Path, before: dict[str, Any] | None = None, reload_project: bool = False
+) -> dict[str, Any]:
     """Check (bridge command import_harness_changes), then open, import and
     save one document, each a standalone script run (_FOCUS_PRELUDE). A layout
-    is checked against the wiring diagrams after the save, and imported again
-    after a longer wait while they differ. Returns {"open": the check's result
-    or None, "result": {success, saved, changed} or the failed step's error,
-    "attempts", "sync_gaps"}."""
+    (before: its saved state as parsed) is checked before each save for
+    connectors the import replaced by mistake (_checked_import: discarded,
+    project reloaded, imported again) and against the wiring diagrams after
+    the save, and imported again after a longer wait while they differ.
+    reload_project reloads the project from disk before the first import.
+    Returns {"open": the check's result or None, "result": {success, saved,
+    changed} or the failed step's error, "attempts", "sync_gaps"}."""
     try:
         response = await altium_bridge.execute_command(
             "import_harness_changes", {"document_path": str(doc)}
@@ -3711,13 +3961,21 @@ async def _run_harness_import(doc: Path) -> dict[str, Any]:
     attempts = 0
     gaps: list[str] = []
     changed = False
+    reloaded = False
     result: dict[str, Any] = {}
+    is_layout = doc.suffix.lower() == ".ldrdoc"
+    project = Path(opened.get("project") or "")
     for wait in HARNESS_IMPORT_WAITS:
         attempts += 1
         await asyncio.sleep(wait)
-        result = await _harness_import_script(
-            _IMPORT_SCRIPT, doc, opened.get("process", "")
+        result = await _checked_import(
+            doc,
+            opened.get("process", ""),
+            before if is_layout else None,
+            project,
+            reload_project and attempts == 1,
         )
+        reloaded = reloaded or bool(result.pop("project_reloaded", False))
         if not result.get("success"):
             break
         result = await _harness_import_script(_SAVE_SCRIPT, doc)
@@ -3725,11 +3983,15 @@ async def _run_harness_import(doc: Path) -> dict[str, Any]:
             break
         changed = changed or result.pop("text") == "saved 1"
         result.update(saved=True, changed=changed)
-        if doc.suffix.lower() != ".ldrdoc":
+        if not is_layout:
             break
-        gaps = _layout_sync_gaps(parse_ldrdoc(doc), Path(opened.get("project") or ""))
+        # The saved layout is the reference for the next attempt's check
+        before = parse_ldrdoc(doc)
+        gaps = _layout_sync_gaps(before, project)
         if not gaps:
             break
+    if reloaded:
+        result["project_reloaded"] = True
     if gaps and result.get("success"):
         result.update(
             success=False, error="the layout still differs from the wiring diagrams"
