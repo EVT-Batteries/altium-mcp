@@ -200,6 +200,13 @@ Other open work, none of it blocking the tools above:
 
 ## Active Watchouts
 
+- **New bundle texts at the sheet origin** (2026-12-09): Altium creates a bundle with all its
+  texts at (0, 0); `edit_harness_layout` moved only Comment / Description, so a new bundle
+  without `texts` kept its name and length at the origin, and the Draftsman layout view (which
+  spans everything on the sheet) grew past its page. Fixed: name and length default to the
+  middle of the bundle's longest segment (above / below a horizontal one, right of any other);
+  unit tests cover it, not yet seen live on a newly created bundle. A new covering's texts land
+  on its bundle with the comment shown (not at the origin): place them with `texts`.
 - **Physical views rendered without a picture** (2026-12-07): a layout render after a library
   change on disk (a footprint added while Altium had the `.PcbLib` loaded) stored no picture;
   `RENDER` showed it, Altium raised the `GetState_OwnBoundingRectangle` .NET error and the pin

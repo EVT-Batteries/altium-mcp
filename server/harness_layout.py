@@ -972,6 +972,34 @@ def _text_records(
     return records
 
 
+NEW_BUNDLE_TEXT_GAP = 30  # mils between a bundle line and its name / length
+
+
+def _new_bundle_label_texts(points: list[int]) -> dict[str, dict[str, Any]]:
+    """Default Designator and Length places of a new bundle (flat points, mils):
+    at the middle of its longest segment (a horizontal one on a tie), the name
+    just above and the length just below a horizontal one, both right of any
+    other (name over length)."""
+    segs = [
+        (points[i], points[i + 1], points[i + 2], points[i + 3])
+        for i in range(0, len(points) - 2, 2)
+    ]
+    ax, ay, zx, zy = max(
+        segs, key=lambda s: ((s[2] - s[0]) ** 2 + (s[3] - s[1]) ** 2, s[1] == s[3])
+    )
+    mx, my = round((ax + zx) / 2), round((ay + zy) / 2)
+    gap = NEW_BUNDLE_TEXT_GAP
+    if ay == zy:
+        return {
+            "Designator": {"x": mx, "y": my + gap, "justification": "bottom_center"},
+            "Length": {"x": mx, "y": my - gap, "justification": "top_center"},
+        }
+    return {
+        "Designator": {"x": mx + gap, "y": my + gap // 3, "justification": "bottom_left"},
+        "Length": {"x": mx + gap, "y": my - gap // 3, "justification": "top_left"},
+    }
+
+
 def _follow_end(points: list[int], at_start: bool, x: int, y: int) -> list[int]:
     """Bundle points (flat, mils) with one end moved to (x, y). The vertex next
     to it moves along the segment's axis, so a straight end segment stays
@@ -1611,11 +1639,14 @@ def build_layout_spec(
         bundle_records.append(record)
         texts = item.get("texts")
         if bundle is None and points is not None and (texts is None or isinstance(texts, dict)):
-            # Altium puts a new bundle's Comment (shown) and Description at the sheet
-            # origin, which stretches the layout's drawing view down to it: put them
-            # on the bundle's first point, the comment shown only when there is one
+            # Altium puts all texts of a new bundle (designator, length, comment
+            # shown, description) at the sheet origin, which stretches the layout's
+            # drawing view down to it: name and length beside the bundle's longest
+            # segment, comment and description on its first point, the comment
+            # shown only when there is one
             given = {str(k).lower() for k in (texts or {})}
             default = {
+                **_new_bundle_label_texts(points),
                 "Comment": {"x": points[0], "y": points[1], "hidden": not item.get("comment")},
                 "Description": {"x": points[0], "y": points[1], "hidden": True},
             }

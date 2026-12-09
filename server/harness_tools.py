@@ -1469,8 +1469,11 @@ async def edit_harness_layout(
             point); via are the bend points between them. Instead of from/to/via, "points"
             [x1, y1, x2, y2, ...] with both ends exactly on connection points. "length_mm":
             a number sets the physical length manually, None returns it to the drawn length.
-            New bundles without a designator are named B<n>. Drawing a bundle across a
-            connection point does not split it: give one bundle per span.
+            New bundles without a designator are named B<n>. A new bundle's name and length
+            go to the middle of its longest segment (above / below a horizontal one, right
+            of any other) unless "texts" places them; Altium would leave them at the sheet
+            origin. Drawing a bundle across a connection point does not split it: give one
+            bundle per span.
         coverings (list): New or existing coverings (sleeves, tape, tubes) on bundles, e.g.
             [{"designator": "COV1", "bundles": ["B1", "B2"], "part_number": "...",
               "source_library": "my.DbLib", "thickness": 3,

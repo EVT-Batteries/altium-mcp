@@ -244,14 +244,46 @@ class TestBuildLayoutSpec(unittest.TestCase):
             spec["expect"]["bundles"],
             {"B2": ["UCP1", "DES:CP2"], "B3": ["DES:CP2", "UCPP1"]},
         )
-        # a new bundle's Comment / Description go to its first point, hidden (Altium
-        # leaves them at the sheet origin, the comment shown)
+        # Altium leaves every text of a new bundle at the sheet origin: name above
+        # and length below the middle of a horizontal one, Comment / Description
+        # on its first point, hidden
         texts = [r for r in records_of(spec, "TEXT") if r[1] == "DES:B2"]
         self.assertEqual(
             texts,
-            [["TEXT", "DES:B2", "Comment", 12000, 12000, "1", 0],
+            [["TEXT", "DES:B2", "Designator", 14000, 12030, "", 1],
+             ["TEXT", "DES:B2", "Length", 14000, 11970, "", 7],
+             ["TEXT", "DES:B2", "Comment", 12000, 12000, "1", 0],
              ["TEXT", "DES:B2", "Description", 12000, 12000, "1", 0]],
         )
+        # B3 (CP2 -> P1): its longest segment is horizontal too
+        texts = {r[2]: r[3:5] for r in records_of(spec, "TEXT") if r[1] == "DES:B3"}
+        self.assertEqual(texts["Designator"], [18000, 12030])
+        self.assertEqual(texts["Length"], [18000, 11970])
+
+    def test_new_bundle_texts_on_its_longest_segment_unless_given(self):
+        # CP_J1 (10000, 10000) -> up 5000 -> right 2000 -> down 3000 -> CP1 (12000, 12000):
+        # the longest segment is the first vertical, texts right of its middle
+        spec = build_layout_spec(
+            self.layout,
+            bundles=[{"designator": "B2", "from": "J1", "to": "CP1",
+                      "via": [[10000, 15000], [12000, 15000]]}],
+        )
+        self.assertEqual(spec["errors"], [])
+        texts = {r[2]: r[3:] for r in records_of(spec, "TEXT") if r[1] == "DES:B2"}
+        self.assertEqual(texts["Designator"], [10030, 12510, "", 0])
+        self.assertEqual(texts["Length"], [10030, 12490, "", 6])
+        # up 2000, right 2000: a tie goes to the horizontal; a text the caller
+        # gives replaces its default
+        spec = build_layout_spec(
+            self.layout,
+            bundles=[{"designator": "B2", "from": "J1", "to": "CP1",
+                      "via": [[10000, 12000]], "texts": {"length": [1, 2]}}],
+        )
+        self.assertEqual(spec["errors"], [])
+        texts = {r[2]: r[3:] for r in records_of(spec, "TEXT") if r[1] == "DES:B2"}
+        self.assertEqual(texts["Designator"], [11000, 12030, "", 1])
+        self.assertEqual(texts["length"], [1, 2, "", 0])
+        self.assertNotIn("Length", texts)
 
     def test_moving_a_connection_point_moves_its_bundle_ends(self):
         spec = build_layout_spec(
@@ -427,9 +459,10 @@ class TestBuildLayoutSpec(unittest.TestCase):
             bundles=[{"designator": "B2", "from": "CP1", "to": "CP_P1"}],
         )
         self.assertEqual(spec["errors"], [])
-        # TEXT last: the new bundle's hidden Comment / Description
+        # TEXT last: the new bundle's name, length, hidden Comment / Description
         self.assertEqual(
-            [r[0] for r in spec["records"]], ["DELETE", "DELETE", "BUNDLE", "TEXT", "TEXT"]
+            [r[0] for r in spec["records"]],
+            ["DELETE", "DELETE", "BUNDLE", "TEXT", "TEXT", "TEXT", "TEXT"],
         )
 
     def test_errors(self):
@@ -818,7 +851,9 @@ class TestTexts(unittest.TestCase):
                 ["TEXT", "UB1", "Length", 11000, 9800, "", 0],
                 ["TEXT", "UB1", "Comment", "", "", "1", ""],
                 ["TEXT", "UB1", "Designator", 11000, 10050, "0", 0],
-                # a bundle created in the same call is found by its designator
+                # a bundle created in the same call is found by its designator;
+                # its length gets the default place, its name the given one
+                ["TEXT", "DES:B2", "Length", 14780, 10990, "", 6],
                 ["TEXT", "DES:B2", "Comment", 9500, 10000, "1", 0],
                 ["TEXT", "DES:B2", "Description", 9500, 10000, "1", 0],
                 ["TEXT", "DES:B2", "designator", 15000, 10050, "", 0],
