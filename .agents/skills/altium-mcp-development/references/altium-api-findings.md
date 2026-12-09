@@ -176,6 +176,12 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
   writes it (tool or GUI Update Parameters From Databases), it lasts until the next load:
   generate the reports in the same Altium session (verified 2026-12-02: sync, Draftsman import,
   Manufacturing Data in one session put every covering's description in the Coverings sheet).
+  No workaround inside the file (2026-12-09, decompiled): the branch matches the name
+  case-insensitively and never falls through to the generic "keep as parameter" path, and
+  `GetParameterByName` matches the same way, so any name the reports find is dropped too. The
+  BOM's "include parameters from database" option does not reach the Coverings sheet, which
+  reads `covering.GetParameterByName("Description")`. `run_output_jobs` therefore writes the
+  descriptions again before a harness BOM / Manufacturing Data output (D11).
   A Draftsman BOM's Description column shows the component description, which Altium fixes to
   the text "Covering" for every covering (`HarnessComponentBridgeToLayoutCovering.
   GetComponentDescription` returns `Resources.Covering`): no parameter changes that cell.

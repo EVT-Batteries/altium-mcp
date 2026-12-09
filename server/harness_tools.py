@@ -53,6 +53,7 @@ from harness_parser import (
 from main import (
     EXCHANGE_DIR,
     MUTATING_COMMANDS,
+    PRE_OUTPUT_JOB_HOOKS,
     _disk_source,
     _get_active_harness_path,
     _tool,
@@ -1821,9 +1822,9 @@ async def edit_harness_layout(
 DESCRIPTION_VOLATILE_WARNING = (
     "Altium drops the Description parameter of coverings and layout labels whenever it "
     "loads the layout drawing (reopening it, a project reload, restarting Altium); it is "
-    "in the saved file and in the open document now. Import the changes into the "
-    "fabrication drawing and generate its BOM / Manufacturing Data in this Altium session, "
-    "and run the sync again after the layout has been reopened."
+    "in the saved file and in the open document now. run_output_jobs (with outjob_path) "
+    "writes it again before a BOM / Manufacturing Data output; for outputs run from Altium "
+    "itself, run the sync again after the layout has been reopened."
 )
 
 
@@ -2865,9 +2866,10 @@ async def sync_harness_library(
     column becomes the component description (Altium drops Description parameters on those
     parts when saving); on coverings and layout labels it is written as a Description parameter,
     which BOMs and Manufacturing Data read, in a last save with no reload. Altium drops that
-    parameter whenever it loads the layout (reopening it, a project reload, a restart): generate
-    the fabrication drawing's BOM / Manufacturing Data in the same Altium session, and sync again
-    after the layout was reopened (the result then warns).
+    parameter whenever it loads the layout (reopening it, a project reload, a restart):
+    run_output_jobs (with outjob_path) writes it again before a harness project's BOM /
+    Manufacturing Data output; for outputs run from Altium itself, sync again after the layout
+    was reopened (the result warns).
 
     Wires are matched by wire_designator_map, else their PartNumber / Design Item Id, else the one
     row whose gauge and Color match the wire's. Cavity slots (crimp, seal, plug, other),
@@ -2984,6 +2986,149 @@ async def sync_harness_library(
         )
     result["dblib_path"] = str(lib_path)
     return json.dumps(result, indent=2)
+
+
+# Output types whose reports read a covering's / layout label's Description
+# parameter from the open layout drawing: Manufacturing Data and the BOMs
+# (OutJob output types BOM_*).
+DESCRIPTION_READING_OUTPUT_PREFIX = "BOM_"
+
+
+def _layout_description_updates(
+    layout: dict[str, Any], library: Any | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """(covering updates, layout label updates, objects without a description)
+    writing each covering's and layout label's Description: its database row's
+    Description column when its part number is in the library, else the
+    Description the saved file still holds."""
+    updates: dict[str, list[dict[str, Any]]] = {"coverings": [], "layout_labels": []}
+    without: list[str] = []
+    for kind in updates:
+        for obj in layout.get(kind, []):
+            text = ""
+            pn = obj.get("part_number") or ""
+            if library is not None and pn:
+                found = library.find(pn)
+                if found is not None:
+                    table, row = found
+                    text = table.parameters(row).get("Description", "")
+            if not text:
+                saved = {k.lower(): v for k, v in (obj.get("parameters") or {}).items()}
+                text = saved.get("description", "")
+            if text:
+                updates[kind].append(
+                    {"unique_id": obj["unique_id"], "parameters": {"Description": text}}
+                )
+            else:
+                without.append(obj.get("designator") or obj["unique_id"])
+    return updates["coverings"], updates["layout_labels"], without
+
+
+async def _refresh_layout_descriptions(
+    ctx: Context, layout_path: Path, library: Any | None
+) -> dict[str, Any]:
+    """Write the Description parameter of every covering and layout label of
+    one layout drawing again (Altium drops it whenever it loads the drawing,
+    and the saved file cannot tell whether the open document still has it).
+    Opens the drawing if needed and leaves it open: a report run afterwards
+    reads the open document, a closed one would be loaded without it."""
+    entry: dict[str, Any] = {"document": str(layout_path)}
+    try:
+        layout = parse_ldrdoc(str(layout_path))
+    except Exception as e:  # noqa: BLE001 - reported per document
+        entry.update(success=False, error=f"could not read the saved file: {e}")
+        return entry
+    covs, lbls, without = _layout_description_updates(layout, library)
+    entry["refreshed"] = len(covs) + len(lbls)
+    if without:
+        entry["without_description"] = without
+    if not covs and not lbls:
+        entry["success"] = True
+        return entry
+    raw = await edit_harness_layout(
+        ctx,
+        document_path=str(layout_path),
+        coverings=covs or None,
+        layout_labels=lbls or None,
+    )
+    try:
+        res = json.loads(raw)
+    except ValueError:
+        res = {"success": False, "error": raw}
+    entry["success"] = bool(res.get("success"))
+    for key in ("error", "problems", "not_found"):
+        if res.get(key):
+            entry[key] = res[key]
+    return entry
+
+
+def _outjob_harness_project(outjob: Path) -> Path | None:
+    """The harness project (.PrjHar) in the OutJob's folder that lists it."""
+    for prj in sorted(outjob.parent.glob("*.PrjHar")):
+        for line in read_altium_text(prj).splitlines():
+            if line.startswith("DocumentPath=") and (
+                (prj.parent / line.split("=", 1)[1].strip()).resolve() == outjob
+            ):
+                return prj
+    return None
+
+
+def _outjob_reads_layout_descriptions(outjob: Path, container_names: list) -> bool:
+    """Whether a container of container_names generates an output that reads
+    covering / layout label descriptions (DESCRIPTION_READING_OUTPUT_PREFIX)."""
+    from outjob_parser import parse_outjob
+
+    wanted = {str(n).strip().lower() for n in container_names or []}
+    for out in parse_outjob(str(outjob), include_raw=False).get("outputs", []):
+        if not str(out.get("type") or "").startswith(DESCRIPTION_READING_OUTPUT_PREFIX):
+            continue
+        if wanted & {str(c).lower() for c in out.get("connected_containers") or []}:
+            return True
+    return False
+
+
+async def _refresh_descriptions_before_outputs(
+    ctx: Context, outjob_path: str, container_names: list
+) -> tuple[str, dict[str, Any]] | None:
+    """run_output_jobs hook: before a harness project's BOM or Manufacturing
+    Data runs, write its layouts' covering / layout label descriptions again so
+    the reports have them. Nothing for other projects, other outputs or an
+    unnamed OutJob."""
+    if not outjob_path:
+        return None
+    outjob = Path(outjob_path).resolve()
+    if not outjob.exists():
+        return None
+    project = _outjob_harness_project(outjob)
+    if project is None or not _outjob_reads_layout_descriptions(outjob, container_names):
+        return None
+    layouts = [
+        d for d in _harness_import_targets(project) if d.suffix.lower() == ".ldrdoc"
+    ]
+    lib_path = find_dblib(project)
+    library = None
+    warnings = []
+    if lib_path and lib_path.exists():
+        try:
+            library = load_dblib(lib_path)
+        except (OSError, ValueError) as e:
+            warnings.append(f"cannot read {lib_path}: {e}; descriptions kept from the saved files")
+    else:
+        warnings.append("no .DbLib found; descriptions kept from the saved files")
+    documents = [
+        await _refresh_layout_descriptions(ctx, d, library) for d in layouts if d.exists()
+    ]
+    report: dict[str, Any] = {
+        "success": all(d.get("success") for d in documents),
+        "dblib_path": str(lib_path) if library is not None else None,
+        "documents": documents,
+    }
+    if warnings:
+        report["warnings"] = warnings
+    return "layout_descriptions_refreshed", report
+
+
+PRE_OUTPUT_JOB_HOOKS.append(_refresh_descriptions_before_outputs)
 
 
 @_tool()

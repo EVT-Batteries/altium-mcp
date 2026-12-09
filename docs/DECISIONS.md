@@ -181,6 +181,30 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   (the layout's connectors in memory). Alternatives not taken: always reloading the project
   before an import (closes every tab of a `.PrjMbd` family for a case that is rare); checking
   only after the save (the broken layout would already be on disk).
+- **D11 `run_output_jobs` writes a harness project's covering / layout label descriptions again
+  before a BOM or Manufacturing Data output.** The loss on load is Altium's (D1; decompiled
+  2026-12-09: the `Description` branch of `SchDataParameter.UpdateOwner` neither attaches nor
+  keeps the parameter, `GetParameterByName` matches names the same case-insensitive way, and
+  the Manufacturing Data Coverings sheet reads the layout's parameter, not the database), so no
+  name, storage or BOM option survives it. A hook (`main.PRE_OUTPUT_JOB_HOOKS`, filled by
+  `harness_tools`) runs when the OutJob (`outjob_path` given) is listed by a `.PrjHar` in its
+  folder and a requested container runs an output of type `BOM_*`: every layout drawing of the
+  project gets each covering's and label's Description (database row, else the saved file) in
+  a parameters-only `edit_harness_layout` and is left open, so the report reads it from
+  memory. The saved file cannot show whether the open document still holds it, so it is
+  written every time (one layout save per run). Not done: Draftsman imports and PDFs (their
+  BOM shows Altium's fixed "Covering"); a run without `outjob_path` (the OutJob is unknown
+  until Altium picks it); outputs generated from Altium's GUI (Tools > Update Parameters From
+  Databases, coverings only, stays the manual step). Alternative not taken: a separate tool the
+  caller must remember (the session-ordering rule it would keep is what failed in practice).
+- **D12 `open_project` opens a project, never closes one** (user request: tools needing an
+  open project made the agent ask the user to open it). It uses the existing
+  `multiboard_document` open (`WorkspaceManager:OpenObject`, `ObjectKind=Project`), leaves an
+  open project (also a subproject of an open `.PrjMbd`) as it is, and opens a `.PrjHar` /
+  `.PrjPcb` that a `.PrjMbd` in its folder or up to two folders above lists through that
+  `.PrjMbd`: opened alone, Altium puts a child at the top level outside its multi-board project
+  (HANDOVER_LOG session 22). Live-checked on a scratch harness project. Not done: closing
+  (closing a child subproject closes its whole `.PrjMbd`; the user closes projects).
 
 ## Approaches that failed (don't retry)
 

@@ -422,6 +422,10 @@
       "description": "Edit a saved multi-board schematic (.MbsDoc): swap or assign entry parts, join harnesses with inline connectors, set the title"
     },
     {
+      "name": "open_project",
+      "description": "Open a harness, PCB or multi-board project in Altium (a child subproject through its multi-board project); never closes anything"
+    },
+    {
       "name": "get_harness_drawing_data",
       "description": "Review a Draftsman harness drawing (.HarDwf): pages, templates, items, component views and their projections (read-only)"
     },

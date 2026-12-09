@@ -19,6 +19,7 @@ tests/test_multiboard_edit.py.
 import json
 from pathlib import Path
 
+from altium_files import read_altium_text
 from csv_dblib import find_dblib, load_dblib
 from main import EXCHANGE_DIR, _disk_source, _tool, altium_bridge, logger
 from mcp.server.mcpserver import Context
@@ -127,6 +128,93 @@ async def _multiboard_document(action: str, path: Path) -> dict | None:
                 "error": f"unexpected Altium reply: {result[:200]!r}",
             }
     return result
+
+
+PROJECT_SUFFIXES = (".prjhar", ".prjpcb", ".prjmbd")
+
+
+def _parent_multiboard_project(project: Path) -> Path | None:
+    """The multi-board project (.PrjMbd, in the project's folder or one of its two
+    parent folders) that lists project as a child subproject, or None."""
+    for folder in [project.parent, *list(project.parents)[1:3]]:
+        for mbd in sorted(folder.glob("*.PrjMbd")):
+            try:
+                lines = read_altium_text(mbd).splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                if line.startswith("DocumentPath=") and (
+                    (mbd.parent / line.split("=", 1)[1].strip()).resolve() == project
+                ):
+                    return mbd
+    return None
+
+
+@_tool()
+async def open_project(ctx: Context, project_path: str) -> str:
+    """
+    Open a project in Altium: a harness project (.PrjHar), a PCB project (.PrjPcb)
+    or a multi-board project (.PrjMbd), as File > Open Project does. Tools such as
+    import_harness_changes, run_output_jobs and render_harness_drawing need the
+    project open.
+
+    A project already open (also as a subproject of an open multi-board project) is
+    left as it is. A .PrjHar / .PrjPcb that a .PrjMbd beside it (same folder or up to
+    two folders above) lists as a child subproject is opened through that .PrjMbd:
+    opened on its own, Altium would put it at the top level outside its multi-board
+    project. Nothing is closed.
+
+    Args:
+        project_path: Full path of the .PrjHar, .PrjPcb or .PrjMbd.
+
+    Returns:
+        JSON with success, project_path, opened_via (the project actually opened),
+        was_open and open.
+    """
+    path = Path(project_path).resolve() if project_path else None
+    if not path or not path.exists() or path.suffix.lower() not in PROJECT_SUFFIXES:
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"project_path to an existing .PrjHar, .PrjPcb or .PrjMbd is required: {project_path!r}",
+            }
+        )
+    status = await _multiboard_document("status", path)
+    if status is None or not status.get("success"):
+        return json.dumps(
+            {
+                "success": False,
+                "error": (status or {}).get("error", "Altium could not be asked"),
+            }
+        )
+    result = {"project_path": str(path), "was_open": bool(status.get("open"))}
+    target = path
+    if not status.get("open"):
+        parent = (
+            _parent_multiboard_project(path) if path.suffix.lower() != ".prjmbd" else None
+        )
+        target = parent or path
+        opened = await _multiboard_document("open", target)
+        if opened is None or not opened.get("success"):
+            return json.dumps(
+                {
+                    **result,
+                    "success": False,
+                    "error": (opened or {}).get("error", "Altium could not be asked"),
+                }
+            )
+        if target != path:
+            status = await _multiboard_document("status", path)
+        else:
+            status = opened
+    result.update(
+        opened_via=str(target),
+        open=bool(status and status.get("open")),
+    )
+    result["success"] = result["open"]
+    if not result["open"]:
+        result["error"] = "Altium did not open the project"
+    return json.dumps(result, indent=2)
 
 
 @_tool()

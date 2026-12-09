@@ -293,7 +293,8 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
   `ObjectKind=Project` ignores `FileName` and closes the *focused* project: on 2026-10-26 it
   closed the user's whole multiboard project group (and raised a save prompt that wedged the
   executor) instead of the scratch `.PrjHar`. Close the scratch documents as above and ask the
-  user to close the scratch project in the Projects panel.
+  user to close the scratch project in the Projects panel. Opening is safe: open a scratch
+  project with the `open_project` tool (D12; a child subproject goes through its `.PrjMbd`).
 
 ## 6. Finding out how Altium works
 

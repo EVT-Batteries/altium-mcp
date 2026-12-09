@@ -103,7 +103,11 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
   in one Altium session give every description in the Manufacturing Data Coverings sheet. A
   Draftsman BOM table shows Altium's fixed "Covering" in its Description column whatever the
   parameter (finding). Idea, not done: a tool option or note pointing a drawing's BOM at another
-  column.
+  column. Since 2026-12-09 `run_output_jobs` writes the descriptions again before a harness
+  BOM / Manufacturing Data output (D11). Live-checked on a renamed scratch harness project
+  (one covering, project opened in Altium, then Manufacturing Data): without the hook the
+  Coverings sheet's Description was empty, with it (`call_tool.py run_output_jobs`) it held
+  the database description.
 - **Live checks still owed**: `component_updates[].show_comment` (D5) on a multi-part
   connector; a parameter-only `edit_harness_layout` followed by ERC (D2).
 - **A. Pump, open** (opt-in until then; the user runs `auto` since 2026-12-02): (e) verify,
@@ -251,6 +255,7 @@ Other open work, none of it blocking the tools above:
   for hours).
 - **Never test a write on a real document**: renamed scratch copies inside a scratch `.PrjHar`,
   diffed, closed in Altium afterwards; never close a project by script on the user's session.
+  Open one with `open_project` (D12), which only opens.
   Close a scratch document in Altium before overwriting it on disk (the file-changed prompt
   blocks the bridge). A `.WirDoc` opened outside its harness project loads as an empty schematic.
 - **Never recreate wiring diagram objects**: the layout links to them by UniqueID; edits move
@@ -277,7 +282,9 @@ Other open work, none of it blocking the tools above:
   the executor and Altium had to be ended (the drawing also keeps its source layout by
   absolute path). Scratch projects with a drawing keep the ActiveBOM document.
 - **Coverings' and layout labels' `Description` lasts until the drawing is next loaded** (D1):
-  re-sync before generating reports in a new Altium session.
+  `run_output_jobs` with `outjob_path` writes it again before a harness BOM / Manufacturing
+  Data output (D11, `layout_descriptions_refreshed` in its result); outputs run from Altium's
+  GUI still need Tools > Update Parameters From Databases (coverings only) first.
 - **Coverings start at the leftmost outer end of their covered chain** (smallest x, on a tie the
   upper one), whatever order the bundles were drawn in; offsets of a new covering need an empty
   update first (the tool does both).

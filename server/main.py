@@ -3233,6 +3233,12 @@ async def build_schematic(ctx: Context, parts: list, wires: list = None,
 # server when imported. They import the server, the bridge and shared helpers
 # from this module, so when it runs as a script it is registered under its
 # module name first: otherwise their import would load a second copy of it.
+#
+# PRE_OUTPUT_JOB_HOOKS: async (ctx, outjob_path, container_names) -> (key, dict) or
+# None, run by run_output_jobs before the containers; a hook brings the open
+# documents up to date for the reports (harness_tools: layout descriptions) and
+# its dict is returned under key.
+PRE_OUTPUT_JOB_HOOKS: list = []
 sys.modules.setdefault("main", sys.modules[__name__])
 import harness_drawing_tools  # noqa: F401
 import harness_tools  # noqa: F401
@@ -9871,6 +9877,14 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     overwriting (the default), Altium asks in a dialog and the run waits for
     the answer.
 
+    Harness projects: Altium drops the Description parameter of layout
+    coverings and layout labels whenever it loads a layout drawing, yet BOMs
+    and Manufacturing Data read it. When a container runs a BOM or
+    Manufacturing Data output of a harness project (outjob_path given), the
+    project's layout drawings get those descriptions written again first (from
+    the database library, else the saved file) and stay open;
+    "layout_descriptions_refreshed" reports it.
+
     Args:
         container_names (list): List of container names to run
         outjob_path (str): Full path to the OutJob file (optional). When empty,
@@ -9884,6 +9898,16 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     logger.info(f"Running output jobs from {outjob_path or 'the first open OutJob'}")
     logger.info(f"Containers to run: {container_names}")
 
+    prepared = {}
+    for hook in PRE_OUTPUT_JOB_HOOKS:
+        try:
+            done = await hook(ctx, outjob_path, container_names)
+        except Exception as e:  # noqa: BLE001 - a hook never blocks the outputs
+            logger.error(f"Output job hook {getattr(hook, '__name__', hook)} failed: {e}")
+            done = (getattr(hook, "__name__", "hook"), {"success": False, "error": str(e)})
+        if done:
+            prepared[done[0]] = done[1]
+
     # Execute the command in Altium to run output jobs
     response = await altium_bridge.execute_command(
         "run_output_jobs",
@@ -9894,12 +9918,21 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     if not response.get("success", False):
         error_msg = response.get("error", "Unknown error")
         logger.error(f"Error running output jobs: {error_msg}")
-        return json.dumps({"error": f"Failed to run output jobs: {error_msg}"})
+        return json.dumps({"error": f"Failed to run output jobs: {error_msg}", **prepared})
 
     # Get the result data
     result_data = response.get("result", {})
 
     logger.info("Output jobs execution completed")
+
+    if prepared:
+        if isinstance(result_data, str):
+            try:
+                result_data = json.loads(result_data)
+            except ValueError:
+                result_data = {"result": result_data}
+        if isinstance(result_data, dict):
+            result_data.update(prepared)
 
     # If result_data is a string, it's already in JSON format
     if isinstance(result_data, str):
