@@ -207,6 +207,11 @@ Other open work, none of it blocking the tools above:
 4. Item 1 on a scratch copy of a design with a multi-part connector; item 6 (small).
 5. Item 4 probe, then decide whether the stored projections can go.
 6. Items 3, 5 and 7 when a project needs them; item 2 after the user answers.
+7. **Idea (2026-12-09)**: `sync_harness_library` with `wire_designator_map` moving a wire to
+   another part keeps the old part's values in every column the new row leaves empty (seen: a
+   bend radius, a linear weight, a current rating and the distributor link of the old part stayed
+   on the wire; removed by hand with `wire_updates` `delete_parameters`). On a part change, delete
+   (or at least report under `stale_parameters`) the database parameters the new row has empty.
 
 ## Active Watchouts
 
