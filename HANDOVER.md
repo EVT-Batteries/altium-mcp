@@ -94,6 +94,12 @@ daemon keeps old code until the IDE restarts), scratch copies and `wirdoc_diff.p
 
 ## Active / Blocked
 
+- **Covering on bundles created in the same `edit_harness_layout` call** (seen 2026-12-09 on a
+  real layout, not fixed): a call that created two bundles and put an existing covering on
+  `[old bundle, new1, new2]` with an end offset saved the covering on the old bundle only, end
+  offset 0 (`problems` reported the offset). A second call with only the covering worked.
+  Probable cause: the covering's `DES:` items resolve before the new bundles exist after the
+  reload. Fix idea: apply coverings after the reload, or refuse with a clear message.
 - **Unreviewed decisions** of the night run (listed in `docs/REVIEW_2026-12-01.md`, recorded in
   `docs/DECISIONS.md`): the user reviews them before pushing. Added 2026-12-02 (unreviewed):
   no watchdog Stop while Altium is hung.
