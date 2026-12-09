@@ -732,6 +732,13 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         "wires": by_des(wires.values()),
         "unrouted_wires": sorted(unrouted),
         "empty_physical_views": empty_physical_views(connectors.values()),
+        "texts_at_origin": texts_at_origin(
+            connectors.values(),
+            cps.values(),
+            bundles.values(),
+            coverings.values(),
+            labels.values(),
+        ),
         **{k: by_des(v) for k, v in synced_lists.items()},
         # Sheet graphics: notes, frames, pictures, texts and lines the sheet owns
         **graphics,
@@ -870,6 +877,21 @@ def _shows_unrendered_view(views: list[dict[str, Any]]) -> bool:
         v.get("type") == "ePhysicalView" and not v.get("hidden") and not v.get("image")
         for v in views
     )
+
+
+def texts_at_origin(*groups: Iterable[dict[str, Any]]) -> list[str]:
+    """Shown texts ("<designator>.<text name>") of connectors, connection points,
+    bundles, coverings and layout labels that sit at the sheet origin: a text
+    Altium created without a place (a new bundle's name and length, texts an
+    update from the library re-created). Such a text stretches the Draftsman
+    layout view down to the corner; place it with edit_harness_layout texts."""
+    found = []
+    for group in groups:
+        for obj in group:
+            for name, text in (obj.get("texts") or {}).items():
+                if not text.get("hidden") and not text.get("x") and not text.get("y"):
+                    found.append(f"{obj.get('designator') or obj.get('unique_id')}.{name}")
+    return sorted(found)
 
 
 def empty_physical_views(connectors: Iterable[dict[str, Any]]) -> list[str]:

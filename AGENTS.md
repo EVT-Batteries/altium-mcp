@@ -47,4 +47,7 @@ absolute paths.
   one script file (unique routine and global names, no call cycles).
 - Unit tests: `uv run --with pytest python -m pytest server/tests -q` from this folder;
   they must pass without Altium and without any design files.
+- No formatter is applied to this repository (no ruff config, files not ruff-formatted):
+  never reformat whole files; `ruff check --select F,E9` on changed files is enough.
+- ADRs: no. Decisions in force live in `docs/DECISIONS.md`, failed approaches there too.
 - The user commits and pushes; do not commit unless asked.

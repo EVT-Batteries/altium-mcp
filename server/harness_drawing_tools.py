@@ -31,6 +31,7 @@ async def get_harness_drawing_data(
     ctx: Context,
     document_path: str,
     include_template_items: bool = False,
+    issues_only: bool = False,
 ) -> str:
     """
     Review an Altium Draftsman harness drawing (.HarDwf, the fabrication drawing
@@ -56,6 +57,8 @@ async def get_harness_drawing_data(
         document_path: Path to the .HarDwf.
         include_template_items: Also list the items that come from the sheet
             template (frame, title block).
+        issues_only: Only the issues and, per page, its size and layout_views
+            (a sanity check of several drawings without their item lists).
 
     Returns:
         JSON with document, source (the layout drawing it shows), pages,
@@ -75,6 +78,20 @@ async def get_harness_drawing_data(
         review = review_drawing(p, include_template_items=include_template_items)
     except (OSError, ValueError) as e:
         return json.dumps({"success": False, "error": f"drawing not read: {e}"})
+    if issues_only:
+        review = {
+            "document": review.get("document"),
+            "source": review.get("source"),
+            "pages": [
+                {
+                    k: page[k]
+                    for k in ("page", "width_mm", "height_mm", "layout_views")
+                    if k in page
+                }
+                for page in review.get("pages", [])
+            ],
+            "issues": review.get("issues", []),
+        }
     return json.dumps({"success": True, **review}, indent=2, ensure_ascii=False)
 
 

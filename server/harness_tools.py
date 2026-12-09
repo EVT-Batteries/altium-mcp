@@ -3263,7 +3263,9 @@ async def get_harness_data(
     left out), and image.empty: True when the stored picture shows no part (Altium drew
     only an outline box or nothing; it keeps that picture until the view is rendered
     again). empty_physical_views lists the connectors whose shown physical view has
-    such a picture.
+    such a picture. texts_at_origin lists shown texts ("B3.Designator") left at the
+    sheet origin, e.g. by an update from the library: each stretches the Draftsman
+    layout view down to the corner; it is kept whatever fields asks for.
 
     region [x1, y1, x2, y2] (mils) adds objects_in_region: the sheet objects (connectors,
     wires, splices, no-connects, wire breaks, twists, shields, cables, notes, frames,
@@ -3427,6 +3429,8 @@ async def get_harness_data(
         }
         if fields:
             keep = set(fields) | {"file_path", "summary", "units", "length_check"}
+            if data.get("texts_at_origin"):
+                keep.add("texts_at_origin")  # a warning: kept whatever fields asks for
             data = {k: v for k, v in data.items() if k in keep}
     except Exception as e:
         return json.dumps({"error": f"Could not parse harness document: {e}"})

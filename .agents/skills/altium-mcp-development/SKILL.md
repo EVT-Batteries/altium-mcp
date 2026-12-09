@@ -303,7 +303,10 @@ guessing:
 
 - **Decompile** the .NET assemblies with ILSpy's command line (NuGet package `ilspycmd`, e.g.
   9.0.0.7889; unzip the `.nupkg` and run it with the installed .NET 8 runtime, no SDK needed):
-  `dotnet <pkg>/tools/net8.0/any/ilspycmd.dll -p -o <out dir> <dll>`, then grep the C#. Useful
+  `dotnet <pkg>/tools/net8.0/any/ilspycmd.dll -p -o <out dir> <dll>`, then grep the C#. Keep
+  both outside any temp or session folder, which cleanups wipe: the package in
+  `~/.altium-mcp/decomp/ilspycmd/`, each assembly's output in `~/.altium-mcp/decomp/src/<assembly>/`
+  (look there first; decompile again after an Altium update, the code changes). Useful
   assemblies in `C:\Program Files\Altium\ADAgile\System\`: `Altium.Sch.DataModel` (engine
   objects, file import/export, physical models), `Altium.Har.Core` (wiring -> layout sync, bundle
   content, BOM bridges), `Altium.Har.LayoutDrawing`, `InteractiveProperties.Providers.Harness.*`
