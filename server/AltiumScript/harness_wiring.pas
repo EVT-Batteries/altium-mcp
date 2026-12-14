@@ -1324,6 +1324,7 @@ var
     ServerDoc     : IServerDocument;
     Obj           : ISch_GraphicalObject;
     LastWire      : ISch_GraphicalObject;
+    LastRectObj   : ISch_GraphicalObject;
     WireCount     : Integer;
     SpliceCount   : Integer;
     NcCount       : Integer;
@@ -1520,6 +1521,7 @@ begin
         RectCount := 0;
         PartCount := 0;
         LastWire := nil;
+        LastRectObj := nil;
         LastComp := nil;
         CachedWireDes := '';
         CachedWireObj := nil;
@@ -2456,10 +2458,25 @@ begin
                     else PName := '';
                     if (PName <> '') and not SetChildDesignator(Obj, PName) then
                         Misses.Add('designator:' + PName);
+                    LastRectObj := Obj;
                     if (j = 93) then TwistCount := TwistCount + 1
                     else if (j = 92) then ShieldCount := ShieldCount + 1
                     else CableCount := CableCount + 1;
                 end;
+            end
+            else if (Kind = 'KEEPASPECT') then
+            begin
+                // KEEPASPECT|<1 locked, 0 free>: the aspect-ratio lock of the twist,
+                // shield or cable of the record before (26.12+). Locking snaps the
+                // rectangle to the ratio; unlocked, a resize in Altium stays free
+                if (LastRectObj <> nil) then
+                begin
+                    LastRectObj.SetState_KeepAspect(SpecField(Rec, 1) = '1');
+                    LastRectObj.GraphicallyInvalidate;
+                    GeoChanged := True;
+                end
+                else
+                    Misses.Add('keep_aspect: no twist, shield or cable before it');
             end
             else if (Kind = 'RELINK') then
                 // RELINK - reload the sheet: recomputes twist/shield/cable/

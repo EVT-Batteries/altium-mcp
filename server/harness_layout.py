@@ -356,6 +356,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     synced: dict[int, dict[str, Any]] = {}
     image_views: dict[int, dict[str, Any]] = {}  # image parameter index -> view
     view_turns: dict[int, int] = {}  # image parameter index -> quarter turns drawn
+    segment_views: dict[int, dict[str, Any]] = {}  # bundle index -> its segment view
 
     for idx, props in enumerate(records):
         rtype = props.get("RECORD")
@@ -478,6 +479,17 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 ],
                 "parameters": {},
                 "texts": {},
+            }
+        elif rtype == "145" and owned:
+            # a bundle's segment view (26.12+): its wires' cross-section
+            try:
+                zoom = float(props.get("Zoom", "") or 0) or None
+            except ValueError:
+                zoom = None
+            segment_views[int(props["OwnerIndex"])] = {
+                "x": _coord(props, "Location.X"),
+                "y": _coord(props, "Location.Y"),
+                "zoom": zoom,
             }
         elif rtype == "115":
             wires[idx] = {
@@ -655,6 +667,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             target = by_uid.get(obj["uid"]) or synced_by_uid.get(obj["uid"])
             cp["objects"].append(target["designator"] if target else obj["uid"])
 
+    for bidx, view in segment_views.items():
+        if bidx in bundles:
+            bundles[bidx]["segment_view"] = view
     bundle_by_uid = {b["unique_id"]: b for b in bundles.values()}
     # each connection point's bundles in its own order (Altium walks them so)
     cp_bundle_order = {cp["unique_id"]: list(cp["bundle_uids"]) for cp in cps.values()}
@@ -1801,6 +1816,7 @@ def build_layout_spec(
     redrawn: set[str] = set()
     used_names = {b["designator"] for b in layout["bundles"] if b["designator"]}
     new_bundles: set[str] = set()
+    expect_segment_views: dict[str, list[Any]] = {}
 
     for item in bundles or []:
         key = item_key(item)
@@ -1900,6 +1916,14 @@ def build_layout_spec(
             errors,
             None if bundle is None else bundle.get("texts"),
         )
+        if item.get("segment_view") is not None:
+            seg = _segment_view_record(
+                f"DES:{des}" if bundle is None else bundle["unique_id"],
+                item["segment_view"], f"bundle '{des}'", errors,
+            )
+            if seg:
+                text_records.append(seg)
+                expect_segment_views[des if bundle is None else bundle["unique_id"]] = seg
         if bundle is None:
             new_bundles.add(des)
         elif points is not None:
@@ -2193,8 +2217,43 @@ def build_layout_spec(
             "covering_offsets": expect_cov_offsets,
             "covering_types": expect_cov_types,
             "view_angles": expect_view_angles,
+            "segment_views": expect_segment_views,
         },
     }
+
+
+def _segment_view_record(
+    ref: str, spec: Any, what: str, errors: list[str]
+) -> list[Any] | None:
+    """SEGVIEW record of a bundle's segment_view (Altium 26.12+): true / false,
+    or {"show": true, "x": mils, "y": mils, "zoom": factor} (x and y together;
+    a new view starts at the bundle's middle)."""
+    if isinstance(spec, bool):
+        spec = {"show": spec}
+    if not isinstance(spec, dict):
+        errors.append(f"{what}: segment_view must be true, false or an object")
+        return None
+    show = spec.get("show", True)
+    if not isinstance(show, bool):
+        errors.append(f"{what}: segment_view.show must be true or false")
+        return None
+    x, y, zoom = spec.get("x"), spec.get("y"), spec.get("zoom")
+    if (x is None) != (y is None):
+        errors.append(f"{what}: segment_view needs both x and y")
+        return None
+    try:
+        xy = ("", "") if x is None else (int(round(float(x))), int(round(float(y))))
+        z = "" if zoom is None else float(zoom)
+    except (TypeError, ValueError):
+        errors.append(f"{what}: segment_view x, y and zoom must be numbers")
+        return None
+    if z != "" and not 0 < z <= 100:
+        errors.append(f"{what}: segment_view.zoom must be above 0 (1 = Altium's default)")
+        return None
+    if not show and (x is not None or zoom is not None):
+        errors.append(f"{what}: a hidden segment view takes no x, y or zoom")
+        return None
+    return ["SEGVIEW", ref, "1" if show else "0", *xy, "" if z == "" else repr(z)]
 
 
 def check_layout(
@@ -2331,6 +2390,29 @@ def check_layout(
                     f"covering {c['designator'] or key}: {field} is {c.get(field)} "
                     f"in the saved drawing, not {name}"
                 )
+    for key, rec in expect.get("segment_views", {}).items():
+        b = bundles.get(key)
+        if b is None:
+            problems.append(f"bundle {key}: not in the saved drawing")
+            continue
+        view = b.get("segment_view")
+        if rec[2] == "0":
+            if view:
+                problems.append(f"bundle {label(b)}: its segment view is still shown")
+            continue
+        if not view:
+            problems.append(f"bundle {label(b)}: no segment view in the saved drawing")
+            continue
+        if rec[3] != "" and (round(view["x"] * 10) != rec[3] or round(view["y"] * 10) != rec[4]):
+            problems.append(
+                f"bundle {label(b)}: segment view at {round(view['x'] * 10)}, "
+                f"{round(view['y'] * 10)} mils in the saved drawing, not {rec[3]}, {rec[4]}"
+            )
+        if rec[5] != "" and abs((view.get("zoom") or 0) - float(rec[5])) > 1e-6:
+            problems.append(
+                f"bundle {label(b)}: segment view zoom {view.get('zoom')} in the saved "
+                f"drawing, not {rec[5]}"
+            )
     by_des = {c["designator"]: c for c in layout.get("connectors", [])}
     for des, angle in expect.get("view_angles", {}).items():
         views = (by_des.get(des) or {}).get("views") or []

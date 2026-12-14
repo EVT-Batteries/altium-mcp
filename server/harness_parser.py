@@ -454,6 +454,9 @@ def parse_wirdoc_records(
                     props, "ConnectedWiresUniqueIdsCount", "ConnectedWireUniqueId"
                 ),
                 "parameters": {},
+                # stored inverted (FileFormatV5: Export_Boolean(!GetKeepAspect())):
+                # "KeepAspect=T" in the file is an unlocked aspect ratio
+                "keep_aspect": str(props.get("KeepAspect", "")).upper() not in ("T", "TRUE"),
             }
             if rtype == "117":
                 obj["style"] = int(props.get("Style", 0) or 0)

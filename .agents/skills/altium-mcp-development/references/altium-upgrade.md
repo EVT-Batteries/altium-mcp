@@ -77,10 +77,16 @@ No regression found: unit tests, the live smoke test above on 26.12.2 and the so
   `SetState_CoveringClosureType` and `ISch_ImageParameter.SetState_RotationAngle` (degrees),
   verified live and exposed in `edit_harness_layout` (refused on older builds,
   `altium_install.exe_version`).
-- **New, not exposed yet**: `ISch_HarnessCable/Shield/Twist.SetState_KeepAspect` (False =
-  free width / height; stored inverted as `KeepAspect=T`), `ISch_HarnessBundle.
-  SetState_ShowSegmentView` / `GetState_SegmentView` (`Zoom`), `IHarnessProject.
-  DM_HarnessWiringDiagramFlattened`, `DM_ExistingViolations`, `ISch_Pin` defined functions.
+- **New, exposed since 2026-12-14** (refused on older builds through `MIN_ALTIUM`):
+  `ISch_HarnessCable/Shield/Twist.SetState_KeepAspect` (`add_harness_wiring` `keep_aspect`;
+  stored inverted, `KeepAspect=T` = unlocked; locking snaps a cable to height = 2 x width,
+  keeping width and bottom-left corner, verified live) and `ISch_HarnessBundle.
+  SetState_ShowSegmentView` / `GetState_SegmentView` (`MoveToXY`, `SetState_Zoom`;
+  `edit_harness_layout` `bundles[].segment_view`; file record 145 owned by the bundle, a new
+  one at the bundle's middle with zoom 2, verified live).
+- **New, not exposed**: `IHarnessProject.DM_HarnessWiringDiagramFlattened` (the compiled
+  view of what `parse_wirdoc` reads from the files), `DM_ExistingViolations` (adds nothing
+  to `DM_Compile`), `ISch_Pin` defined functions.
 - **Still no script setter**: manual bundle assignment (`AddBundleToGoThroughUniqueId`, the
   new `IHarnessBundleAssignmentModel`) and wire `LengthOffset` / user length exist only on
   `SCHInterfaces`. Untested way in: `GetWorkspace.DM_GetHarnessCoreAccess.GetHarnessUtils`

@@ -2012,3 +2012,30 @@ class TestEmptyViewPictures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSegmentViews(unittest.TestCase):
+    """bundles[].segment_view (Altium 26.12+): SEGVIEW records and their check."""
+
+    def test_records(self):
+        spec = build_layout_spec(make_layout(), bundles=[
+            {"designator": "B1", "segment_view": {"x": 12000, "y": 9000, "zoom": 1.5}}])
+        self.assertEqual(spec["errors"], [])
+        self.assertEqual(records_of(spec, "SEGVIEW"), [["SEGVIEW", "UB1", "1", 12000, 9000, "1.5"]])
+        spec = build_layout_spec(make_layout(), bundles=[{"designator": "B1", "segment_view": False}])
+        self.assertEqual(records_of(spec, "SEGVIEW"), [["SEGVIEW", "UB1", "0", "", "", ""]])
+
+    def test_bad_values_refused(self):
+        for bad in ({"x": 1}, {"zoom": 0}, {"show": False, "zoom": 2}, "yes"):
+            spec = build_layout_spec(make_layout(), bundles=[{"designator": "B1", "segment_view": bad}])
+            self.assertTrue(spec["errors"], bad)
+
+    def test_check_reads_the_saved_view(self):
+        spec = build_layout_spec(make_layout(), bundles=[
+            {"designator": "B1", "segment_view": {"x": 12000, "y": 9000, "zoom": 1.5}}])
+        saved = make_layout()
+        problems, _ = check_layout(saved, spec["expect"])
+        self.assertTrue(any("no segment view" in p for p in problems), problems)
+        saved["bundles"][0]["segment_view"] = {"x": 1200, "y": 900, "zoom": 1.5}
+        problems, _ = check_layout(saved, spec["expect"])
+        self.assertFalse([p for p in problems if "segment view" in p], problems)

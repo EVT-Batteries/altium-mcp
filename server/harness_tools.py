@@ -88,6 +88,8 @@ MUTATING_COMMANDS.update({"add_harness_wiring", "edit_harness_layout",
 MIN_ALTIUM: dict[str, tuple[tuple[int, ...], str]] = {
     "COVTYPE": ((26, 12), "covering_type / closure_type (edit_harness_layout)"),
     "VIEWANGLE": ((26, 12), "view_rotation (edit_harness_layout)"),
+    "KEEPASPECT": ((26, 12), "keep_aspect on twists / shields / cables (add_harness_wiring)"),
+    "SEGVIEW": ((26, 12), "segment_view on bundles (edit_harness_layout)"),
 }
 
 
@@ -156,6 +158,14 @@ def _param_pairs(params: dict | None) -> list[tuple[str, str]]:
         for k, v in (params or {}).items()
         if v is not None and str(v).strip()
     ]
+
+
+def _keep_aspect_line(item: dict) -> list[str]:
+    """The KEEPASPECT record for a twist / shield / cable entry's keep_aspect
+    (Altium 26.12+), or none when it is not given."""
+    if item.get("keep_aspect") is None:
+        return []
+    return [_spec_line("KEEPASPECT", "1" if item["keep_aspect"] else "0")]
 
 
 def _wire_color_line(designator: str, item: dict) -> str | None:
@@ -791,6 +801,13 @@ async def add_harness_wiring(
               "comment": "BELDEN 8771", "part_number": "8771", "source_library": "my.DbLib",
               "parameters": {"Manufacturer": "Belden"}}]
             A cable with the same designator is moved/updated instead of placed again.
+        Twists, shields and cables take "keep_aspect" (Altium 26.12+, refused on older
+            builds): false unlocks the aspect ratio so a later resize in Altium keeps a free
+            width and height; true locks it (Altium's default for new ones) and Altium
+            snaps the rectangle at once, keeping its width and bottom-left corner: a shield
+            or cable becomes twice as high as wide (verified on a cable), a twist square.
+            Without keep_aspect the rectangle is placed as given and the lock left as it is
+            (get_harness_data reports keep_aspect).
         wire_breaks (list): Wire breaks on free wire ends, e.g. [{"x": 14700, "y": 7700}].
             The break takes the wire's designator; wires with the same designator on other
             sheets of the harness project become one connection.
@@ -1182,6 +1199,7 @@ async def add_harness_wiring(
                 "TWIST", *_rect(t), _rotation(t), str(t.get("designator", "")).strip()
             )
         )
+        lines.extend(_keep_aspect_line(t))
 
     for sh in shields or []:
         style = sh.get("style", 0)
@@ -1204,6 +1222,7 @@ async def add_harness_wiring(
                 str(sh.get("designator", "")).strip(),
             )
         )
+        lines.extend(_keep_aspect_line(sh))
 
     for cb in cables or []:
         fields = [
@@ -1221,6 +1240,7 @@ async def add_harness_wiring(
         for pk, pv in _param_pairs(params):
             fields.extend([pk, pv])
         lines.append(_spec_line(*fields))
+        lines.extend(_keep_aspect_line(cb))
 
     for wb in wire_breaks or []:
         x, y = int(wb.get("x", 0)), int(wb.get("y", 0))
@@ -1272,6 +1292,10 @@ async def add_harness_wiring(
             if cu.get(key) is not None:
                 hide = "0" if cu[key] else "1"
                 lines.append(_spec_line("COMP_TEXTVIS", c_des, text, hide))
+
+    too_old = altium_too_old({line.split("|", 1)[0] for line in lines})
+    if too_old:
+        return json.dumps({"success": False, "error": "; ".join(too_old)})
 
     # Spec file and command under one hold of the bridge: another server
     # process must not replace the spec between writing and running it
@@ -1539,7 +1563,11 @@ async def edit_harness_layout(
             go to the middle of its longest segment (above / below a horizontal one, right
             of any other) unless "texts" places them; Altium would leave them at the sheet
             origin. Drawing a bundle across a connection point does not split it: give one
-            bundle per span.
+            bundle per span. "segment_view" (Altium 26.12+, refused on older builds): the
+            bundle's segment view, the cross-section of its wires: true shows it (Altium
+            puts a new one at the bundle's middle), false removes it, or {"x": mils,
+            "y": mils, "zoom": 1.5} places and scales it (shown). get_harness_data reports
+            each bundle's segment_view (x, y in DXP units, zoom).
         coverings (list): New or existing coverings (sleeves, tape, tubes) on bundles, e.g.
             [{"designator": "COV1", "bundles": ["B1", "B2"], "part_number": "...",
               "source_library": "my.DbLib", "thickness": 3,

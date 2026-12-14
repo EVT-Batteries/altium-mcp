@@ -312,6 +312,8 @@ end;
 //   CPASSOC|cp ref|part|library|table|description[|name|value...]
 //   VIEW|connector uid|physical or symbol|render 1/0
 //   VIEWANGLE|connector uid|degrees   (free rotation of its views, Altium 26.12+)
+//   SEGVIEW|bundle ref|show 1/0|x|y|zoom (its segment view, Altium 26.12+;
+//                                      x, y mils and zoom '' = keep)
 //   COVTYPE|covering ref|type|closure (TCoveringType / TCoveringClosureType,
 //                                      '' = keep; Altium 26.12+)
 //   WIRELEN|wire data uid|length (0 = calculated from the bundles)
@@ -875,6 +877,42 @@ begin
                             ViewUids.Add(SpecField(Rec, 1));
                         end;
                     end;
+                    Obj.GraphicallyInvalidate;
+                    ViewsChanged := ViewsChanged + 1;
+                end;
+            end
+            else if (Kind = 'SEGVIEW') then
+            begin
+                // A bundle's segment view: Altium places a new one at the
+                // bundle's middle; it is a child of the bundle
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj = nil) or (Obj.ObjectId <> 86) then
+                    Misses.Add('segment_view:' + SpecField(Rec, 1))
+                else
+                begin
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                    if (SpecField(Rec, 2) = '0') then
+                        Obj.SetState_ShowSegmentView(False)
+                    else
+                    begin
+                        Item := Obj.GetState_SegmentView;
+                        if (Item = nil) then
+                        begin
+                            Obj.SetState_ShowSegmentView(True);
+                            Item := Obj.GetState_SegmentView;
+                        end;
+                        if (Item = nil) then
+                            Misses.Add('segment_view:' + SpecField(Rec, 1))
+                        else
+                        begin
+                            if (SpecField(Rec, 3) <> '') then
+                                Item.MoveToXY(MilsToCoord(StrToInt(SpecField(Rec, 3))), MilsToCoord(StrToInt(SpecField(Rec, 4))));
+                            if (SpecField(Rec, 5) <> '') then
+                                Item.SetState_Zoom(SafeStrToFloat(SpecField(Rec, 5)));
+                            Item.GraphicallyInvalidate;
+                        end;
+                    end;
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
                     Obj.GraphicallyInvalidate;
                     ViewsChanged := ViewsChanged + 1;
                 end;

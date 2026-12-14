@@ -801,6 +801,40 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("WIREBREAK|14700|7700", lines)
 
+    async def test_keep_aspect_follows_its_object_and_needs_26_12(self):
+        import harness_tools
+        from altium_files import read_altium_text
+        self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
+        kw = dict(
+            document_path=r"C:\test\sheet.WirDoc",
+            twists=[{"x1": 0, "y1": 0, "x2": 100, "y2": 300, "keep_aspect": False}],
+            cables=[{"designator": "C1", "x1": 0, "y1": 0, "x2": 10, "y2": 10, "keep_aspect": True}],
+        )
+        with patch("altium_install.exe_version", return_value=(26, 12, 2, 9)):
+            await harness_tools.add_harness_wiring(None, **kw)
+        lines = read_altium_text(self.spec_file).splitlines()
+        i = lines.index("TWIST|0|0|100|300||")
+        self.assertEqual(lines[i + 1], "KEEPASPECT|0")
+        j = next(k for k, l in enumerate(lines) if l.startswith("CABLE|"))
+        self.assertEqual(lines[j + 1], "KEEPASPECT|1")
+        self.mock_bridge.reset_mock()
+        with patch("altium_install.exe_version", return_value=(26, 7, 1, 25)):
+            res = json.loads(await harness_tools.add_harness_wiring(None, **kw))
+        self.assertFalse(res["success"])
+        self.assertIn("keep_aspect", res["error"])
+        self.mock_bridge.assert_not_awaited()
+
+    def test_keep_aspect_is_stored_inverted(self):
+        from harness_parser import parse_wirdoc_records
+        recs = [{"RECORD": "31"},
+                {"RECORD": "123", "Location.X": "0", "Location.Y": "0", "Corner.X": "60",
+                 "Corner.Y": "20", "KeepAspect": "T", "UniqueID": "C"},
+                {"RECORD": "118", "Location.X": "0", "Location.Y": "0", "Corner.X": "10",
+                 "Corner.Y": "10", "UniqueID": "T"}]
+        d = parse_wirdoc_records(recs, "x.WirDoc")
+        self.assertFalse(d["cables"][0]["keep_aspect"])      # "KeepAspect=T": unlocked
+        self.assertTrue(d["twists"][0]["keep_aspect"])
+
     async def test_add_harness_wiring_designator_updates_first(self):
         import harness_tools
         from altium_files import read_altium_text
