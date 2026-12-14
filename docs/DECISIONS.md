@@ -262,6 +262,16 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   editing a bundle that carries snapped labels, adds a warning; Altium keeps such labels on
   their bundle and snapping is not script-callable (no `Rt_` member).
 
+### 2026-12-14, new machine (taken by the agent: UNREVIEWED)
+
+- **D21 `import_harness_changes` refuses a Draftsman drawing whose `.PrjHar` lists no
+  `.BomDoc`**, before anything is sent to Altium (`_drawing_without_bom`: the `.PrjHar` beside
+  the drawing that lists it). Without a BOM document Draftsman stops the import at a modal box
+  per view and table and the executor wedges (failed approaches, first entry; retried live on
+  26.12). Alternatives not taken: letting the sandbox recovery answer Altium's WPF "Error"
+  boxes (would end this case, but each box costs a recovery round and the import still fails);
+  adding the `.BomDoc` to the project by script (changes the user's project).
+
 ## Approaches that failed (don't retry)
 
 Each entry names the Altium build it was last tried on: `[26.7]` = found on 26.7 or an
@@ -270,13 +280,17 @@ earlier build and not retried since; `[26.12: ...]` = the result of a retry on 2
 scratch project. `[any build]` = not an Altium limitation. An entry that now works says so
 and stays here for its history.
 
-- [26.7, not retried on 26.12: it wedged Altium] **Draftsman import into a renamed scratch
-  copy of a `.HarDwf` in a project without its ActiveBOM document** (2026-12-02):
-  `import_harness_changes` raised "missing ActiveBOM document" boxes, again and again after
-  each was closed (Altium had to be ended in Task Manager), and wedged the executor
-  (`PcbDrawing:UpdateBoard`, no result after 180 s). The drawing also stores its source layout
-  by absolute path. A scratch project with a `.HarDwf` needs its `.BomDoc` too; better, test
-  drawing imports on a project whose drawing was made there, with the user present.
+- [26.12: same, live; now refused before Altium (D21)] **Draftsman import into a renamed
+  scratch copy of a `.HarDwf` in a project without its ActiveBOM document** (2026-12-02 on
+  26.7, again 2026-12-14 on 26.12 with the user present): `import_harness_changes` waits on
+  modal "Missing ActiveBom document" boxes (`BoardDataRetrievalService.CheckActiveBom`: one
+  for the drawing and one per view / table needing project data, in each update pass; 7 in two
+  passes for a drawing with a layout view, a BOM, a wiring list and three connection tables),
+  and the executor wedges (`PcbDrawing:UpdateBoard`, no result after 180 s). The boxes are WPF
+  windows (`HwndWrapper[...]`, title "Error"), which the sandbox recovery does not answer. On
+  26.12 the boxes end once each is closed (26.7: Altium was ended in Task Manager); the
+  executor then works again. The drawing also stores its source layout by absolute path. A
+  scratch project with a `.HarDwf` needs its `.BomDoc` too.
 
 - [26.7, not retried: GUI] WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil.
 - [26.12: still fails, static] `Internal_GetState_*`, `Obj.Designator` on twists / shields,

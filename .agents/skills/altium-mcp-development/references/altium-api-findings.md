@@ -60,6 +60,15 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   as an empty plain schematic (ObjectId 32, only document parameters). Test on scratch copies
   inside a scratch `.PrjHar` (copy the project file, keep `[Document*]` of the copied sheets,
   rename their paths), and ask the user to close that project afterwards.
+- **Draftsman's message boxes are WPF windows** (class `HwndWrapper[DefaultDomain;;<guid>]`,
+  title only, no readable text; 26.12, verified 2026-12-14): its "Missing ActiveBom document"
+  error and its "Unsaved Changes" prompt. The sandbox recovery answers only `#32770` /
+  `TMessageForm` boxes, so it leaves them; the dialog pre-check still sees them (Altium's main
+  window is disabled) and `get_altium_windows` lists them as modal. `dismiss_dialog` closes
+  one (close box: OK for an error box, Cancel for a prompt).
+- **`WorkspaceManager:CloseObject` with `PromptToSave=False` still prompts for a modified
+  Draftsman drawing** ("Save changes?" with Save / Don't Save / Cancel), and the closing script
+  waits on it. Close a scratch `.HarDwf` only unmodified, or let the user answer.
 
 ## Resident bridge (pump): live answers (2026-12-01, Altium 26.7, prototype of `bridge_transport.py`)
 The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitronic/eda-agent.

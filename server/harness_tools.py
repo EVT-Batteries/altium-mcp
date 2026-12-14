@@ -3574,6 +3574,30 @@ def _harness_import_targets(path: Path) -> list[Path]:
     ]
 
 
+def _drawing_without_bom(drawing: Path) -> Path | None:
+    """The .PrjHar beside a Draftsman drawing that lists it but no BOM
+    document (.BomDoc), else None. Draftsman then shows a modal "Missing
+    ActiveBom document" box (a WPF window) for the drawing and for every
+    view or table that needs project data, in each update pass, and an
+    import waits on them past the bridge's timeout (Altium 26.7 and 26.12)."""
+    if drawing.suffix.lower() != ".hardwf":
+        return None
+    for project in sorted(drawing.parent.glob("*.PrjHar")):
+        try:
+            docs = [
+                (project.parent / line.split("=", 1)[1].strip()).resolve()
+                for line in read_altium_text(project).splitlines()
+                if line.startswith("DocumentPath=")
+            ]
+        except OSError:
+            continue
+        if drawing.resolve() in docs and not any(
+            d.suffix.lower() == ".bomdoc" for d in docs
+        ):
+            return project
+    return None
+
+
 def _layout_import_report(
     before: dict[str, Any], after: dict[str, Any]
 ) -> dict[str, Any]:
@@ -3788,6 +3812,18 @@ async def import_harness_changes(
         documents.append(entry)
         if not doc.exists():
             entry.update(success=False, error="file not found")
+            continue
+        no_bom = _drawing_without_bom(doc)
+        if no_bom:
+            entry.update(
+                success=False,
+                error=(
+                    f"{no_bom.name} has no BOM document (.BomDoc): Draftsman "
+                    "would stop the import at one modal 'Missing ActiveBom "
+                    "document' box per view and table. Add the project's "
+                    ".BomDoc first (a scratch copy needs it too)"
+                ),
+            )
             continue
         try:
             before = parse_ldrdoc(doc) if is_layout else review_drawing(doc)

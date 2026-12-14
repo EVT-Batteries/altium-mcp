@@ -24,10 +24,10 @@ anything.
 |---|---|
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`), the only build on the current machine (26.7.1 is still in the registry, its folder gone); `ALTIUM_MCP_EXE` pins it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/` (the default assemblies + Draftsman); baseline `src/26.7.1/` holds only `Altium.Edp.Interfaces`, `Altium.Sch.DataModel`, `Altium.Har.Core`, `Altium.Har.WiringDiagram` (26.7 can no longer be decompiled here) |
-| Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the rest still fail or were not retried for a stated reason |
+| Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (now refused, D21), the rest still fail or were not retried for a stated reason |
 | Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: `3b6afa4`, `2fc88ee`, `b82d964`, `5dfa31e` (26.12 review, D13-D20), `21090ff` (failed approaches tagged `[26.7]`) |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 958 passed, 7 skipped (no Altium, no design files) |
+| Unit tests | 960 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -43,8 +43,11 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. Review the unreviewed D1-D12 in `docs/DECISIONS.md`.
-2. Close the scratch project `MCP_Test_Hv26.PrjHar` in Altium's Projects panel.
+1. Review the unreviewed D1-D12 and D21 (drawing import refused without a `.BomDoc`) in
+   `docs/DECISIONS.md`.
+2. Close the scratch projects `MCP_Test_Hv26.PrjHar` and `MCP_Test_Dwf26.PrjHar` in Altium's
+   Projects panel.
+3. **Restart the MCP server (or the IDE)** so the D21 check runs.
 3. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 
 ## Next Steps
@@ -77,7 +80,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
    commands falling back to launch; then `DEFAULT_MODE = auto`. (b) sandbox through the pump;
    (c) prune old pump builds in `bridge/pump/`; (d) a dialog raised during a command holds the
    bridge until the 120 s watchdog.
-7. **Robustness** (from salitronic/eda-agent, most useful first): Stop only a confirmed halt;
+7. **Robustness** (from salitronic/eda-agent, most useful first): name Altium's WPF boxes
+   (`HwndWrapper`, title "Error" / "Unsaved Changes") in the dialog pre-check message and
+   decide whether the sandbox recovery should close WPF "Error" boxes (D21 alternative); Stop only a confirmed halt;
    watch for dialogs during a call (fail at once, naming it); pump shutdown on Altium exit
    (`Client.IsQuitting`); per-request exchange files with a protocol version; a
    `maintenance.json` marker during pump restarts.
@@ -121,8 +126,12 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **Physical views**: never remove an image parameter by script; keep a new view hidden until
   rendered; split view creation, project reload and library update into separate runs; after a
   render or import read `empty_physical_views` and repair with `rerender_views="empty"`.
-- **Never run a Draftsman import on a renamed `.HarDwf` copy in a project without its
-  `.BomDoc`** (endless "missing ActiveBOM document" boxes, wedged executor).
+- **A Draftsman drawing needs its project's `.BomDoc`**: without it an import waits on modal
+  "Missing ActiveBom document" boxes and wedges the executor; `import_harness_changes` now
+  refuses it (D21). Copy the `.BomDoc` into a scratch project with a `.HarDwf`.
+- **Draftsman's boxes are WPF windows the sandbox recovery does not answer**, and closing a
+  modified `.HarDwf` prompts "Save changes?" even with `PromptToSave=False`: close a scratch
+  drawing only unmodified, or ask the user to answer.
 - **Covering / layout label `Description` lasts until the drawing is next loaded** (D1);
   `run_output_jobs` with `outjob_path` rewrites it before harness BOM outputs (D11).
 - **Coverings start at the leftmost outer end of their covered chain**; offsets of a new

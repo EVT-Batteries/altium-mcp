@@ -1299,3 +1299,16 @@ harness components. `GetBundleContent(Bundle)` already worked (session 6, D18). 
 without picture: every dereference guarded in 26.12 code, live repro not run (needs a new wired
 connector and a project reload). Not retried: Draftsman import without `.BomDoc` (wedged Altium),
 GUI items, superseded recovery tricks, pump-as-file. Tests 958 passed, 7 skipped.
+
+### 2026-12-14 (new machine, later): Draftsman import without `.BomDoc` retried live; D21
+
+With the user present: scratch project `MCP_Test_Dwf26` (wiring, layout, drawing; no `.BomDoc`),
+`import_harness_changes` on the drawing: no result after 180 s, executor wedged, as on 26.7.
+Modal WPF "Error" box "Missing ActiveBom document" over Draftsman's progress dialog; 7 boxes in
+two update passes (1 closed by `dismiss_dialog`, 6 by the user), then the run ended and the
+executor worked again (26.7 needed Task Manager). Closing the modified scratch drawing with
+`CloseObject PromptToSave=False` raised Draftsman's WPF "Unsaved Changes" prompt and wedged the
+close; the user chose Don't Save, the next command recovered. No file saved, real files
+untouched. D21: `import_harness_changes` refuses a drawing whose `.PrjHar` lists no `.BomDoc`
+(`_drawing_without_bom`, 2 tests); verified through `call_tool.py` on the same scratch drawing
+(refused, nothing sent).

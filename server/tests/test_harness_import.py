@@ -85,13 +85,14 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         tmp = Path(self.tmp.name)
         self.layout = tmp / "Test.LdrDoc"
         self.drawing = tmp / "Test.HarDwf"
-        for doc in (self.layout, self.drawing, tmp / "Test.WirDoc"):
+        for doc in (self.layout, self.drawing, tmp / "Test.WirDoc", tmp / "Test.BomDoc"):
             doc.write_bytes(b"")
         self.project = tmp / "Test.PrjHar"
         self.project.write_text(
             "[Document1]\nDocumentPath=Test.WirDoc\n\n"
             "[Document2]\nDocumentPath=Test.HarDwf\n\n"
-            "[Document3]\nDocumentPath=Test.LdrDoc\n",
+            "[Document3]\nDocumentPath=Test.LdrDoc\n\n"
+            "[Document4]\nDocumentPath=Test.BomDoc\n",
             encoding="utf-8",
         )
         self.spec_file = tmp / "harness_layout_spec.txt"
@@ -181,6 +182,26 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(data["success"])
         self.mock_bridge.assert_not_awaited()
+
+    async def test_drawing_in_a_project_without_bom_is_refused_before_altium(self):
+        self.project.write_text(
+            "[Document1]\nDocumentPath=Test.WirDoc\n\n"
+            "[Document2]\nDocumentPath=Test.HarDwf\n\n"
+            "[Document3]\nDocumentPath=Test.LdrDoc\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(harness_tools._drawing_without_bom(self.drawing), self.project)
+        self.assertIsNone(harness_tools._drawing_without_bom(self.layout))
+        data = json.loads(
+            await harness_tools.import_harness_changes(None, str(self.drawing))
+        )
+        self.assertFalse(data["success"])
+        self.assertIn("no BOM document", data["documents"][0]["error"])
+        self.mock_bridge.assert_not_awaited()
+        self.mock_script.assert_not_awaited()
+
+    async def test_drawing_with_bom_passes_the_check(self):
+        self.assertIsNone(harness_tools._drawing_without_bom(self.drawing))
 
     async def test_scripts_quote_the_path_and_name_the_process(self):
         self.mock_script.side_effect = [IMPORTED]
