@@ -423,11 +423,43 @@ class TestBuildLayoutSpec(unittest.TestCase):
                 "DES:B2",
             ],
         )
+        # An existing covering given new bundles keeps the offset the call
+        # does not give (Altium resets both when its items change)
+        self.layout["coverings"][0]["start_offset"] = {"mils": -393.7, "mm": -10.0}
+        spec = build_layout_spec(
+            self.layout,
+            bundles=[{"designator": "B2", "from": "CP1", "to": "CP_P1"}],
+            coverings=[{"designator": "COV1", "bundles": ["B1", "B2"], "end_offset_mm": 5}],
+        )
+        (cov,) = records_of(spec, "COVERING")
+        self.assertEqual(cov[1], "UCOV1")
+        self.assertEqual(cov[6:], [mm_to_coord(-10), mm_to_coord(5), "UB1", "DES:B2"])
+        self.assertEqual(spec["after_reload_records"][0][:2], ["COVERING", "UCOV1"])
+        # A parameter-only edit sends no offsets and nothing after the reload
+        spec = build_layout_spec(self.layout, coverings=[{"designator": "COV1", "thickness": 2}])
+        (cov,) = records_of(spec, "COVERING")
+        self.assertEqual(cov[6:8], ["", ""])
+        self.assertEqual(spec["after_reload_records"], [])
+        spec = build_layout_spec(
+            self.layout,
+            bundles=[{"designator": "B2", "from": "CP1", "to": "CP_P1"}],
+            coverings=[
+                {"designator": "COV2", "bundles": ["B1", "B2"], "part_number": "TUBE",
+                 "start_offset_mm": -10}
+            ],
+            layout_labels=[{"designator": "L1", "y": 16000, "text": "NEW"}],
+        )
         (lbl,) = records_of(spec, "LABEL")
         # the omitted x is filled in from the current location
         self.assertEqual(lbl[:6], ["LABEL", "UL1", "", "NEW", 15000, 16000])
         # the saved offsets are checked afterwards (a new covering once lost them)
         self.assertEqual(spec["expect"]["covering_offsets"], {"COV2": {"start": -10.0}})
+        # B2 reaches its connection points only after the reload: the covering
+        # is sent again then, by designator, with its items and offsets
+        self.assertEqual(
+            spec["after_reload_records"],
+            [["COVERING", "DES:COV2", "", "", "", "", mm_to_coord(-10), "", "UB1", "DES:B2"]],
+        )
 
     def test_check_covering_offsets(self):
         layout = make_layout()

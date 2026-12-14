@@ -782,6 +782,7 @@ begin
        (CommandName = 'release_outjob') or
        (CommandName = 'reopen_outjob') or
        (CommandName = 'add_to_project') or
+       (CommandName = 'new_bom_document') or
        (CommandName = 'build_circuit') or
        (CommandName = 'add_harness_wiring') or
        (CommandName = 'edit_harness_layout') or
@@ -2159,6 +2160,60 @@ begin
     ProjDoc := Client.GetDocumentByPath(Project.DM_ProjectFullPath);
     if ProjDoc <> nil then ProjDoc.DoFileSave('');
     Result := '{"success": true, "added": true, "project": "' + JSONEscapeString(Project.DM_ProjectFullPath) + '"}';
+end;
+
+// Create a BOM document (ActiveBOM, .BomDoc) at DocPath with Altium's
+// default settings, as File > New > ActiveBOM does, and add it to the project
+// ProjectPath (AddDocumentToProject). DocName is its name without the
+// extension. A file already at DocPath is added as it is. Refused when the
+// project has unsaved changes in Altium.
+function CreateBomDocument(ProjectPath: String; DocPath: String; DocName: String): String;
+var
+    Project : IProject;
+    ProjDoc : IServerDocument;
+    BomDoc  : IServerDocument;
+    Saved   : Boolean;
+    Created : String;
+    Added   : String;
+begin
+    Project := GetWorkspace.DM_OpenProject(ProjectPath, True);
+    if Project = nil then
+    begin
+        Result := 'ERROR: Altium could not open the project ' + ProjectPath;
+        Exit;
+    end;
+    ProjDoc := Client.GetDocumentByPath(Project.DM_ProjectFullPath);
+    if DocumentModified(ProjDoc) then
+    begin
+        Result := 'ERROR: The project has unsaved changes in Altium; save it first';
+        Exit;
+    end;
+    Created := 'false';
+    if not FileExists(DocPath) then
+    begin
+        // A new document is free (in no project) and named DocName until saved
+        BomDoc := Client.OpenNewDocument('BOM', DocPath, DocName, False);
+        if BomDoc = nil then
+        begin
+            Result := 'ERROR: Altium could not create a BOM document';
+            Exit;
+        end;
+        BomDoc.SetFileName(DocPath);
+        Saved := BomDoc.DoFileSave('');
+        Client.CloseDocument(BomDoc);
+        if not FileExists(DocPath) then
+        begin
+            Result := 'ERROR: Altium did not save the new BOM document to ' + DocPath;
+            Exit;
+        end;
+        Created := 'true';
+    end;
+    Added := AddDocumentToProject(ProjectPath, DocPath);
+    if Copy(Added, 1, 6) = 'ERROR:' then
+        Result := Added
+    else
+        Result := '{"success": true, "created": ' + Created + ', "bom_document": "' +
+                  JSONEscapeString(DocPath) + '", "project_update": ' + Added + '}';
 end;
 
 // ---------------------------------------------------------------------------

@@ -71,7 +71,7 @@ HARNESS_SPEC_FILE = EXCHANGE_DIR / "harness_wiring_spec.txt"
 # Harness bridge commands that change documents: a timed-out one must not be
 # retried blindly (see MUTATING_COMMANDS)
 MUTATING_COMMANDS.update({"add_harness_wiring", "edit_harness_layout",
-                          "convert_netlabels_to_text"})
+                          "convert_netlabels_to_text", "new_bom_document"})
 
 # Script API a feature needs, by the oldest Altium build that has it (checked from
 # X2.EXE's version before anything is sent: an unknown member pauses the script
@@ -1703,6 +1703,8 @@ async def edit_harness_layout(
                 "success": True,
                 "dry_run": True,
                 "records": lines,
+                **({"after_reload_records": [_spec_line(*r) for r in spec["after_reload_records"]]}
+                   if spec.get("after_reload_records") else {}),
                 "warnings": spec["warnings"],
                 "expect": spec["expect"],
                 **({"flat_layout": flat_report} if flat_report else {}),
@@ -1790,6 +1792,22 @@ async def edit_harness_layout(
                     result["saved"] = False
                     result["error"] = (
                         f"views not re-rendered: {failed.get('error', 'not saved')}"
+                    )
+            after_reload = spec.get("after_reload_records") or []
+            if result.get("saved") and after_reload:
+                # Coverings on bundles drawn in this call, once more now that
+                # the reload linked those bundles to their connection points
+                again = await run([lines[0], *(_spec_line(*rec) for rec in after_reload)])
+                result["coverings_refreshed"] = again.get("coverings_updated", 0)
+                result["not_found"] = result.get("not_found", []) + list(
+                    again.get("not_found", [])
+                )
+                if not again.get("saved"):
+                    result["success"] = False
+                    result["saved"] = False
+                    result["error"] = (
+                        "coverings not refreshed after the reload: "
+                        f"{again.get('error', 'not saved')}"
                     )
             if result.get("saved") and len(desc_lines) > 1:
                 # Last, in a run that reloads nothing: loading a layout drops
@@ -2309,6 +2327,50 @@ def _awg(text: str | None) -> str | None:
     return match.group(1) if match else None
 
 
+# Database columns never deleted for being empty in the row: Altium shows them
+# (Comment) or keeps them only until the next load (Description, D1)
+EMPTIED_KEPT = {"comment", "description"}
+
+
+def _stale_parameters(
+    where: str,
+    table: Any,
+    params: dict[str, str],
+    new: dict[str, str] | None,
+    not_stale: set[str],
+    delete_stale: bool | list | None,
+    delete_names: set[str] | None,
+    stale: dict[str, list[str]],
+    stale_deleted: dict[str, list[str]],
+    emptied: dict[str, list[str]],
+) -> list[str]:
+    """The parameters of one synced object to delete, recording each in
+    stale / stale_deleted / emptied under where. Stale: no column of its
+    database table (a column renamed or deleted since the last sync, or a
+    part of another table), deleted only when delete_stale says so. Emptied
+    (only when new, the parameters its row gives, is passed): a column the
+    row leaves empty, always deleted, since the database is the source of
+    truth and after a part change it would keep the old part's value."""
+    columns = {c.lower() for c in table.columns}
+    given = {n.lower() for n in (new or {})}
+    to_delete = []
+    for name in params:
+        low = name.lower()
+        if low in not_stale:
+            continue
+        if low in columns:
+            if new is not None and low not in given and low not in EMPTIED_KEPT:
+                emptied.setdefault(name, []).append(where)
+                to_delete.append(name)
+            continue
+        if delete_stale is True or (delete_names is not None and low in delete_names):
+            stale_deleted.setdefault(name, []).append(where)
+            to_delete.append(name)
+        else:
+            stale.setdefault(name, []).append(where)
+    return to_delete
+
+
 async def _sync_harness_from_library(
     ctx: Context,
     document_path: str | None,
@@ -2353,22 +2415,19 @@ async def _sync_harness_from_library(
         delete_names = None
     stale: dict[str, list[str]] = {}
     stale_deleted: dict[str, list[str]] = {}
+    emptied: dict[str, list[str]] = {}
 
-    def stale_in(where: str, table: Any, params: dict[str, str]) -> list[str]:
-        """Record the stale parameter names of one object; return those to delete."""
-        columns = {c.lower() for c in table.columns}
-        to_delete = []
-        for name in params:
-            if name.lower() in columns or name.lower() in not_stale:
-                continue
-            if delete_stale_parameters is True or (
-                delete_names is not None and name.lower() in delete_names
-            ):
-                stale_deleted.setdefault(name, []).append(where)
-                to_delete.append(name)
-            else:
-                stale.setdefault(name, []).append(where)
-        return to_delete
+    def stale_in(
+        where: str, table: Any, params: dict[str, str], new: dict[str, str] | None = None
+    ) -> list[str]:
+        """Record the stale parameter names of one object; return those to delete.
+        With new (the parameters its database row gives), a column of the table
+        the row leaves empty is deleted too (emptied): after a part change it
+        would keep the old part's value."""
+        return _stale_parameters(
+            where, table, params, new, not_stale, delete_stale_parameters,
+            delete_names, stale, stale_deleted, emptied,
+        )
 
     wire_updates = []
     if sync_wires:
@@ -2422,7 +2481,7 @@ async def _sync_harness_from_library(
             if src_lib:
                 params["Source Library"] = src_lib
             update: dict[str, Any] = {"designator": des, "parameters": params}
-            to_delete = stale_in(des, table, wp)
+            to_delete = stale_in(des, table, wp, params)
             if to_delete:
                 update["delete_parameters"] = to_delete
             tcolor = color_to_tcolor(row.get("Color", ""), color_map)
@@ -2624,7 +2683,7 @@ async def _sync_harness_from_library(
                 for name, value in table.parameters(row).items()
                 if name in current and current[name] != value
             }
-            to_delete = stale_in(c["designator"], table, current)
+            to_delete = stale_in(c["designator"], table, current, table.parameters(row))
             if changed or to_delete:
                 component_updates.append(
                     {
@@ -2708,6 +2767,9 @@ async def _sync_harness_from_library(
         "stale_parameters_deleted": {
             name: sorted(set(w)) for name, w in sorted(stale_deleted.items())
         },
+        "emptied_parameters_deleted": {
+            name: sorted(set(w)) for name, w in sorted(emptied.items())
+        },
         "parameters_deleted_count": res_json.get("parameters_deleted", 0),
         "hidden_pin_cavity_parts_removed": hidden_parts,
         "unresolved": unresolved,
@@ -2752,21 +2814,15 @@ async def _sync_layout_from_library(
         delete_names = None
     stale: dict[str, list[str]] = {}
     stale_deleted: dict[str, list[str]] = {}
+    emptied: dict[str, list[str]] = {}
 
-    def stale_in(where: str, table: Any, params: dict[str, str]) -> list[str]:
-        columns = {c.lower() for c in table.columns}
-        to_delete = []
-        for name in params:
-            if name.lower() in columns or name.lower() in not_stale:
-                continue
-            if delete_stale_parameters is True or (
-                delete_names is not None and name.lower() in delete_names
-            ):
-                stale_deleted.setdefault(name, []).append(where)
-                to_delete.append(name)
-            else:
-                stale.setdefault(name, []).append(where)
-        return to_delete
+    def stale_in(
+        where: str, table: Any, params: dict[str, str], new: dict[str, str] | None = None
+    ) -> list[str]:
+        return _stale_parameters(
+            where, table, params, new, not_stale, delete_stale_parameters,
+            delete_names, stale, stale_deleted, emptied,
+        )
 
     def build_param_update(
         where: str,
@@ -2785,7 +2841,7 @@ async def _sync_layout_from_library(
         params["Source Table"] = table.name
         if src_lib:
             params["Source Library"] = src_lib
-        to_delete = stale_in(where, table, current_params)
+        to_delete = stale_in(where, table, current_params, params)
         update: dict[str, Any] = {
             "part_number": pn,
             "source_library": src_lib,
@@ -2927,6 +2983,9 @@ async def _sync_layout_from_library(
         "stale_parameters_deleted": {
             name: sorted(set(w)) for name, w in sorted(stale_deleted.items())
         },
+        "emptied_parameters_deleted": {
+            name: sorted(set(w)) for name, w in sorted(emptied.items())
+        },
         "parameters_deleted_count": res_json.get("parameters_deleted", 0),
         "unresolved": unresolved,
         "warnings": warnings,
@@ -2982,6 +3041,9 @@ async def sync_harness_library(
     keep or delete them, then run again with delete_stale_parameters. The library link, Comment,
     Description, Net, SystemDesignUniqueId and Altium's built-in wire properties (Gauge,
     Color, Border, Min. Bending Radius, Thickness, Include Cut) are never stale.
+    A column of the table that the object's database row leaves empty (e.g. after a part
+    change through wire_designator_map, the old part's value) is deleted from the object and
+    listed under "emptied_parameters_deleted" (Comment and Description are kept).
 
     Args:
         document_path: Target .WirDoc or .LdrDoc path. Required.
@@ -3598,6 +3660,45 @@ def _drawing_without_bom(drawing: Path) -> Path | None:
     return None
 
 
+async def _add_bom_document(project: Path) -> dict[str, Any]:
+    """Create <project name>.BomDoc beside a .PrjHar with Altium's default
+    ActiveBOM settings (as File > New > ActiveBOM) and add it to the project,
+    which Altium saves. A file of that name already there is added as it is.
+    Altium refuses when the project has unsaved changes."""
+    import main  # defined after main imports this module
+
+    bom = project.with_suffix(".BomDoc")
+    result, error = await main._bridge_json(
+        "new_bom_document",
+        {"project_path": str(project), "bom_path": str(bom), "name": bom.stem},
+    )
+    if result is None:
+        return {"success": False, "error": error}
+    if _drawing_without_bom_in(project):
+        return {
+            "success": False,
+            "error": f"Altium reported success, but {project.name} lists no .BomDoc",
+        }
+    return {
+        "success": True,
+        "bom_document": str(bom),
+        "created": bool(result.get("created")),
+        "project": str(project),
+    }
+
+
+def _drawing_without_bom_in(project: Path) -> bool:
+    """True when the saved .PrjHar lists no BOM document (.BomDoc)."""
+    try:
+        text = read_altium_text(project)
+    except OSError:
+        return True
+    return not any(
+        line.startswith("DocumentPath=") and line.strip().lower().endswith(".bomdoc")
+        for line in text.splitlines()
+    )
+
+
 def _layout_import_report(
     before: dict[str, Any], after: dict[str, Any]
 ) -> dict[str, Any]:
@@ -3735,7 +3836,11 @@ async def import_harness_changes(
     pin repair of edit_harness_layout when a connector has unassigned pins. A
     Draftsman drawing re-reads its layout drawing (Tools > Import Changes From
     <layout>): BOM, wiring list, connection tables, layout view; the component
-    projections stored with edit_harness_drawing are kept.
+    projections stored with edit_harness_drawing are kept. Draftsman needs the
+    project's BOM document (.BomDoc): when the .PrjHar lists none, the tool
+    first creates <project>.BomDoc with Altium's default ActiveBOM settings (as
+    File > New > ActiveBOM), adds it to the project and saves the project
+    (bom_document_added in the result: tell the user).
 
     document_path may be a .PrjHar (or a .PrjMbd to import all of its child
     .PrjHar subprojects): its layout drawings are imported first, then its
@@ -3815,16 +3920,29 @@ async def import_harness_changes(
             continue
         no_bom = _drawing_without_bom(doc)
         if no_bom:
-            entry.update(
-                success=False,
-                error=(
-                    f"{no_bom.name} has no BOM document (.BomDoc): Draftsman "
-                    "would stop the import at one modal 'Missing ActiveBom "
-                    "document' box per view and table. Add the project's "
-                    ".BomDoc first (a scratch copy needs it too)"
+            added = await _add_bom_document(no_bom)
+            if not added["success"]:
+                entry.update(
+                    success=False,
+                    error=(
+                        f"{no_bom.name} has no BOM document (.BomDoc), without "
+                        "which Draftsman stops the import at one modal 'Missing "
+                        "ActiveBom document' box per view and table, and adding "
+                        f"one failed: {added['error']}. Nothing was imported"
+                    ),
+                )
+                continue
+            entry["bom_document_added"] = {
+                **added,
+                "note": (
+                    f"{no_bom.name} had no BOM document, which a Draftsman "
+                    f"import needs: {Path(added['bom_document']).name} was "
+                    + ("created with Altium's default ActiveBOM settings and "
+                       if added["created"] else "(already on disk) ")
+                    + "added to the project (project saved). Tell the user; "
+                    "its columns and options can be changed in Altium"
                 ),
-            )
-            continue
+            }
         try:
             before = parse_ldrdoc(doc) if is_layout else review_drawing(doc)
         except Exception as e:  # noqa: BLE001 - report per document

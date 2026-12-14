@@ -7978,7 +7978,8 @@ def _altium_modal_window() -> str | None:
     def collect(h, _):
         if h != hwnd and win32gui.IsWindowVisible(h) and win32gui.IsWindowEnabled(h) \
                 and win32process.GetWindowThreadProcessId(h)[1] == pid:
-            found.append(f"{win32gui.GetClassName(h)} '{win32gui.GetWindowText(h)}'")
+            found.append(bridge_transport.describe_window(
+                win32gui.GetClassName(h), win32gui.GetWindowText(h)))
         return True
     win32gui.EnumWindows(collect, 0)
     # EnumWindows lists top-level windows topmost first: the dialog leads
@@ -9605,7 +9606,10 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
 
     For harness projects (.PrjHar, given as project_path or focused),
     performs native rule-checking on the saved files (unconnected pins,
-    single pin nets, unannotated connectors).
+    single pin nets, unannotated connectors) and, when Altium is running,
+    adds "altium_erc": Altium's own harness checks from a compile there
+    (e.g. Duplicate Designator (LD), Empty bundle object, orphaned wires or
+    connection points; compile=False: the last compile).
 
     Args:
         compile (bool): Compile before reading (default True). False returns
@@ -9641,15 +9645,32 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
                   else await _get_active_harness_path())
         if h_path:
             violations = get_harness_erc_violations(h_path)
-            return json.dumps(
-                {**violations, **_disk_source(h_path)}, indent=2, ensure_ascii=False
-            )
+            out = {**violations, **_disk_source(h_path)}
+            if win_processes.pids_by_name("X2.EXE"):
+                out["altium_erc"] = await _altium_harness_erc(h_path, compile)
+            return json.dumps(out, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.warning(f"ERC harness fallback failed: {e}")
 
     error_msg = (response or {}).get("error", "Unknown error")
     logger.error(f"Error getting ERC violations: {error_msg}")
     return json.dumps({"error": f"Failed to get ERC violations: {error_msg}"})
+
+
+async def _altium_harness_erc(project: Path, compile: bool) -> dict:
+    """Altium's own checks of a harness project (wiring diagram and layout
+    drawing rules such as Duplicate Designator (LD), Empty bundle object),
+    from a compile in Altium, or the last compile with compile=False. Never
+    raises: a failure is returned as {"error": ...}."""
+    try:
+        result, error = await _bridge_json(
+            "get_erc_violations", {"compile": compile, "project_path": str(project)})
+    except Exception as e:  # noqa: BLE001 - an addition to the file checks
+        return {"error": str(e)}
+    if result is None:
+        return {"error": error}
+    return {k: result.get(k) for k in (
+        "compiled", "unsaved_in_altium", "total", "fatal", "errors", "warnings", "violations")}
 
 
 @_tool(read_only=True)

@@ -183,22 +183,60 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["success"])
         self.mock_bridge.assert_not_awaited()
 
-    async def test_drawing_in_a_project_without_bom_is_refused_before_altium(self):
+    def _project_without_bom(self):
         self.project.write_text(
             "[Document1]\nDocumentPath=Test.WirDoc\n\n"
             "[Document2]\nDocumentPath=Test.HarDwf\n\n"
             "[Document3]\nDocumentPath=Test.LdrDoc\n",
             encoding="utf-8",
         )
+
+    async def test_drawing_without_bom_stops_when_adding_one_fails(self):
+        self._project_without_bom()
         self.assertEqual(harness_tools._drawing_without_bom(self.drawing), self.project)
         self.assertIsNone(harness_tools._drawing_without_bom(self.layout))
+        self.mock_bridge.return_value = {
+            "success": True,
+            "result": "ERROR: The project has unsaved changes in Altium; save it first",
+        }
         data = json.loads(
             await harness_tools.import_harness_changes(None, str(self.drawing))
         )
         self.assertFalse(data["success"])
-        self.assertIn("no BOM document", data["documents"][0]["error"])
-        self.mock_bridge.assert_not_awaited()
+        error = data["documents"][0]["error"]
+        self.assertIn("no BOM document", error)
+        self.assertIn("unsaved changes", error)
+        # only the BOM command went to Altium: no import was started
+        self.assertEqual(
+            [c.args[0] for c in self.mock_bridge.await_args_list], ["new_bom_document"]
+        )
+        params = self.mock_bridge.await_args.args[1]
+        self.assertEqual(Path(params["bom_path"]), self.project.with_suffix(".BomDoc"))
+        self.assertEqual(params["name"], "Test")
         self.mock_script.assert_not_awaited()
+
+    async def test_add_bom_document_checks_the_saved_project(self):
+        self._project_without_bom()
+        ok = {"success": True, "result": {"success": True, "created": True}}
+
+        async def add(command, params, timeout=None):
+            with self.project.open("a", encoding="utf-8") as f:
+                f.write("\n[Document4]\nDocumentPath=Test.BomDoc\n")
+            return ok
+
+        self.mock_bridge.side_effect = add
+        out = await harness_tools._add_bom_document(self.project)
+        self.assertTrue(out["success"])
+        self.assertTrue(out["created"])
+        self.assertEqual(Path(out["bom_document"]), self.project.with_suffix(".BomDoc"))
+        self.assertIsNone(harness_tools._drawing_without_bom(self.drawing))
+        # Altium says yes but the project file does not list it
+        self._project_without_bom()
+        self.mock_bridge.side_effect = None
+        self.mock_bridge.return_value = ok
+        out = await harness_tools._add_bom_document(self.project)
+        self.assertFalse(out["success"])
+        self.assertIn("lists no .BomDoc", out["error"])
 
     async def test_drawing_with_bom_passes_the_check(self):
         self.assertIsNone(harness_tools._drawing_without_bom(self.drawing))

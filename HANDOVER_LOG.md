@@ -1312,3 +1312,27 @@ close; the user chose Don't Save, the next command recovered. No file saved, rea
 untouched. D21: `import_harness_changes` refuses a drawing whose `.PrjHar` lists no `.BomDoc`
 (`_drawing_without_bom`, 2 tests); verified through `call_tool.py` on the same scratch drawing
 (refused, nothing sent).
+
+### 2026-12-14 (later): D1-D12 rechecked on 26.12, D21 reworked, Next Steps 1, 3, 5, 6c, 7a, 9
+
+User: work the Next Steps cheapest first; D21 adds a default `.BomDoc` (with a note to the user)
+instead of refusing; recheck D1-D12 on 26.12 before the review. Scratch project: a copy of
+`MCP_Test_Dwf26` (wiring, layout, drawing) in the session scratchpad.
+- D1-D12: static recheck (read-only helper over the decompiled code) plus live probes D2
+  (parameter-only edit, Altium compile 0 violations, values survive a reload), D3 (re-render
+  3 views), D8 (forward-slash path not found by `Client.GetDocumentByPath`). None changes;
+  table in `docs/DECISIONS.md`. `altium-upgrade.md` corrected for D10 (component update action
+  changed in 26.12).
+- D21: bridge command `new_bom_document` (`Client.OpenNewDocument('BOM')`, `SetFileName`,
+  save, close, `AddDocumentToProject`); live: BOM created and listed, drawing import saved, no box.
+- Step 1: free view rotation seen on screen (picture turned about its centre, pin line and
+  connection point unchanged); `flat_layout` keeps the angle; it placed a comment under a moved
+  note (new Next Step).
+- Step 3: `DM_ExistingViolations` adds nothing; `DM_Compile` of a `.PrjHar` runs Altium's harness
+  checks (now `altium_erc` in `get_erc_violations`); `PcbDrawing:ExportToBitmap` works (folder
+  must exist; focuses the drawing); `Sch:ChangeCurrentTemplate` works.
+- Step 5 (D23): not reproduced as reported (items lost); found instead a stale covering length
+  and a reset start offset; fixed by a post-reload covering run and offset carry-over, live.
+- Step 6c (D24) pump build pruning; 7a (D25) WPF boxes named in the pre-check; 9 (D22) emptied
+  database columns deleted by `sync_harness_library` (unit-tested only).
+Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays open in Altium.

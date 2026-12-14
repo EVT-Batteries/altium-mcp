@@ -207,6 +207,22 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   (HANDOVER_LOG session 22). Live-checked on a scratch harness project. Not done: closing
   (closing a child subproject closes its whole `.PrjMbd`; the user closes projects).
 
+### D1-D12 rechecked on Altium 26.12.2 (2026-12-14, before the user's review)
+
+Static: the decompiled 26.12 code against 26.7. Live: scratch harness project.
+
+| Decision | Concern on 26.12 |
+|---|---|
+| D1, D11 | Unchanged: `SchDataParameter.UpdateOwner` still drops `Description` on an owner that is no description owner; coverings and layout labels are none |
+| D2 | Holds. None of the four layout ERC checks reads a parameter; live: a parameter-only edit (covering Comment + a parameter, no reload), then a compile in Altium: 0 violations; both values survive a later reload |
+| D3 | Holds: same `Rt_` members; live: `rerender_views="all"` re-rendered 3 views, pins re-synced, bundle check matches |
+| D4, D7 | Python choices, no Altium dependency |
+| D5 | Same `Rt_` members (`GetState_SchComment` / `SchDesignator`, `SetState_IsHidden`) |
+| D6, D8 | D8 still needed, live: an open document is not found by its forward-slash path (`Client.GetDocumentByPath`; case does not matter). D6 is our own Pascal guard |
+| D9 | Holds: our own repair logic; the connection point interfaces are unchanged |
+| D10 | Still needed: matching by `WiringDiagramOriginId` and remove + re-create of an unmatched object unchanged; the component update action changed (cavity data, default views) |
+| D12 | Native, not settled statically; the behaviour (open a child through its `.PrjMbd`) is safe on either build. Not probed live (it leaves a scratch multi-board project for the user to close) |
+
 ### 2026-12-14, Altium 26.12.2 review (D13-D20 reviewed and accepted by the user on 2026-12-14)
 
 Review method and findings: `.agents/skills/altium-mcp-development/references/altium-upgrade.md`.
@@ -262,15 +278,44 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   editing a bundle that carries snapped labels, adds a warning; Altium keeps such labels on
   their bundle and snapping is not script-callable (no `Rt_` member).
 
-### 2026-12-14, new machine (taken by the agent: UNREVIEWED)
+### 2026-12-14, new machine
 
-- **D21 `import_harness_changes` refuses a Draftsman drawing whose `.PrjHar` lists no
-  `.BomDoc`**, before anything is sent to Altium (`_drawing_without_bom`: the `.PrjHar` beside
-  the drawing that lists it). Without a BOM document Draftsman stops the import at a modal box
-  per view and table and the executor wedges (failed approaches, first entry; retried live on
-  26.12). Alternatives not taken: letting the sandbox recovery answer Altium's WPF "Error"
-  boxes (would end this case, but each box costs a recovery round and the import still fails);
-  adding the `.BomDoc` to the project by script (changes the user's project).
+- **D21 `import_harness_changes` gives a Draftsman drawing's project a default `.BomDoc`
+  first** (user, 2026-12-14: add a BOM document with Altium's default settings and tell the
+  user; replaces the agent's first version, which refused the import). When the `.PrjHar`
+  beside the drawing that lists it lists no `.BomDoc` (`_drawing_without_bom`), the bridge
+  command `new_bom_document` creates `<project>.BomDoc` as File > New > ActiveBOM does
+  (`Client.OpenNewDocument('BOM', ...)`, `SetFileName`, save, close) and adds it to the
+  project, which Altium saves (`AddDocumentToProject`: refused when the project has unsaved
+  changes); a file of that name already on disk is added as it is. The result carries
+  `bom_document_added` with a note for the user; a failure stops that drawing before any import
+  is sent. Why: without a BOM document Draftsman stops the import at a modal box per view and
+  table and the executor wedges (failed approaches, first entry). Verified live on 26.12 on a
+  scratch project: BOM created and listed, import saved, no box.
+
+### 2026-12-14, Next Steps work (taken by the agent: UNREVIEWED)
+
+- **D22 `sync_harness_library` deletes a database column the object's row leaves empty**
+  (`emptied_parameters_deleted`): on wires, connectors, coverings and layout labels (cavity parts
+  already dropped them). After a part change through `wire_designator_map` the old part's value
+  stayed in every column the new row has empty. Comment and Description are kept (Altium shows
+  the one; D1 governs the other), and so are the built-in wire properties. Alternative not taken:
+  reporting them under `stale_parameters` for the user to choose (they are not stale: the column
+  exists, the database says "no value", and the database is the source of truth).
+- **D23 A covering on bundles drawn in the same `edit_harness_layout` call is sent once more
+  after the reload** (`after_reload_records`, result `coverings_refreshed`), and a covering whose
+  bundles change keeps the offset the call does not give. Live on 26.12: before, the covering's
+  stored length left out the new bundles (they reach their connection points only on load) and
+  an existing start offset was reset to 0 by the item change. The 2026-12-09 report (items lost
+  on a real 26.7 layout) did not reproduce on 26.12. Alternative not taken: refusing such a call
+  (two calls for one edit).
+- **D24 Old pump builds are pruned**: `build_pump` keeps the current build and the 3 used last
+  (`PUMP_BUILDS_KEPT`; another server process may run an older one) in `bridge/pump/`, folders
+  named by 12 hex digits only; others (prototypes, a user's) are never touched.
+- **D25 WPF boxes are named in the dialog pre-check, not answered**: a modal `HwndWrapper`
+  window reads "WPF box '<title>' ... close it in Altium". Whether the sandbox recovery should
+  close Draftsman's / ActiveBOM's WPF "Error" boxes stays open (it would change what the server
+  closes without the user).
 
 ## Approaches that failed (don't retry)
 
@@ -280,7 +325,7 @@ earlier build and not retried since; `[26.12: ...]` = the result of a retry on 2
 scratch project. `[any build]` = not an Altium limitation. An entry that now works says so
 and stays here for its history.
 
-- [26.12: same, live; now refused before Altium (D21)] **Draftsman import into a renamed
+- [26.12: same, live; the tool now adds a default `.BomDoc` first (D21)] **Draftsman import into a renamed
   scratch copy of a `.HarDwf` in a project without its ActiveBOM document** (2026-12-02 on
   26.7, again 2026-12-14 on 26.12 with the user present): `import_harness_changes` waits on
   modal "Missing ActiveBom document" boxes (`BoardDataRetrievalService.CheckActiveBom`: one

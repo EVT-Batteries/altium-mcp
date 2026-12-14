@@ -1474,6 +1474,31 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         # a connector with nothing to refresh is not reported as refreshed
         self.assertEqual(res["connectors_refreshed"], {})
 
+    async def test_sync_harness_library_deletes_columns_the_new_row_leaves_empty(self):
+        import harness_tools
+        from altium_files import read_altium_text
+        doc, fake = self._stale_fixture()
+        wires = doc.parent / "wires.csv"
+        wires.write_text(
+            wires.read_text(encoding="utf-8") + "WB-20,20 AWG,Red,\n", encoding="utf-8"
+        )
+        # the connector carries a value of a column its row has empty
+        fake["connectors"][0]["parameters"]["Finish"] = "Gold"
+        self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
+                None, document_path=str(doc), wire_designator_map={"W1": "WB-20"}))
+        lines = read_altium_text(self.spec_file).splitlines()
+        # W1 changes part: the old part's Insulation must not stay behind
+        self.assertIn("DELETE_WIREPARAM|W1|Insulation", lines)
+        self.assertIn("DELETE_COMPPARAM|P1|Finish", lines)
+        self.assertEqual(res["emptied_parameters_deleted"], {"Finish": ["P1"], "Insulation": ["W1"]})
+        # Comment / Description and the built-in wire properties are kept
+        self.assertFalse(any(l.startswith("DELETE_") and l.endswith(("|Comment", "|Gauge"))
+                             for l in lines))
+        # stale ones are still only reported
+        self.assertIn("VoltageRating", res["stale_parameters"])
+
     async def test_sync_harness_library_deletes_all_stale_parameters(self):
         import harness_tools
         from altium_files import read_altium_text

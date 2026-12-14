@@ -163,6 +163,13 @@ class TestSelection(unittest.TestCase):
             "Nothing was sent", bt.blocking_reason([], "TUnsavedForm 'Unsaved Changes'")
         )
 
+    def test_wpf_boxes_are_named(self):
+        wpf = bt.describe_window("HwndWrapper[X2.EXE;;0123-abcd]", "Error")
+        self.assertIn("WPF box 'Error'", wpf)
+        self.assertNotIn("0123-abcd", wpf)
+        self.assertIn("close it in Altium", bt.blocking_reason([], wpf))
+        self.assertEqual(bt.describe_window("TMessageForm", "Confirm"), "TMessageForm 'Confirm'")
+
     def test_ready_file_parsing(self):
         ok = bt.parse_ready(
             json.dumps({"pump": "altium-mcp", "token": "t1", "bundle_hash": "h"})
@@ -243,6 +250,21 @@ class TestBuild(unittest.TestCase):
         second = bt.build_pump(PRJSCR, self.out / "a", src)
         self.assertNotEqual(first.bundle_hash, second.bundle_hash)
         self.assertTrue(first.project.exists() and second.project.exists())
+
+    def test_old_pump_builds_are_pruned(self):
+        root = self.out / "root"
+        names = [f"{i:012x}" for i in range(6)]
+        for age, name in enumerate(names):
+            (root / name).mkdir(parents=True)
+            (root / name / "x.pas").write_bytes(b"")
+            os.utime(root / name, (1000 - age, 1000 - age))  # names[0] newest
+        (root / "probe").mkdir()
+        (root / "A_993439c5a2a0").mkdir()
+        current = root / names[5]  # the oldest, but in use now
+        deleted = bt.prune_pump_builds(root, current, keep=2)
+        self.assertEqual(sorted(deleted), names[2:5])
+        left = sorted(p.name for p in root.iterdir())
+        self.assertEqual(left, sorted(["probe", "A_993439c5a2a0", *names[:2], names[5]]))
 
 
 class TestLocate(TempExchange):

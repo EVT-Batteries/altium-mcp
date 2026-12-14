@@ -1932,6 +1932,7 @@ def build_layout_spec(
             expect[uid] = [bundle.get("end1_uid") or "", bundle.get("end2_uid") or ""]
 
     covering_records: list[list[Any]] = []
+    after_reload_records: list[list[Any]] = []
     # covering (UniqueID, or designator of a new one) -> {"start"/"end": mm}
     expect_cov_offsets: dict[str, dict[str, float]] = {}
     # covering -> {"covering_type" / "closure_type": name}
@@ -1964,8 +1965,17 @@ def build_layout_spec(
             errors.append(f"new covering '{key}' needs bundles")
             continue
 
-        def offset(name: str, item: dict[str, Any] = item) -> Any:
-            return "" if item.get(name) is None else mm_to_coord(float(item[name]))
+        def offset(
+            name: str, item: dict[str, Any] = item, cov: dict[str, Any] | None = cov,
+            refs: list[str] | None = refs,
+        ) -> Any:
+            if item.get(name) is not None:
+                return mm_to_coord(float(item[name]))
+            # New items reset both offsets in Altium: keep the one not given
+            old = (cov or {}).get(name.removesuffix("_mm"))
+            if refs is not None and old and old.get("mm"):
+                return mm_to_coord(float(old["mm"]))
+            return ""
 
         offsets = {
             side: float(item[f"{side}_offset_mm"])
@@ -1988,6 +1998,16 @@ def build_layout_spec(
                 *(refs if refs is not None else []),
             ]
         )
+        if refs and any(r.startswith("DES:") for r in refs):
+            # Bundles drawn in this call reach their connection points only
+            # when the drawing is loaded again: until then Altium computes the
+            # covering's length and offsets without them. Send it once more
+            # after the reload (named by its final designator if new).
+            final = f"DES:{key}" if cov is None else cov["unique_id"]
+            after_reload_records.append(
+                ["COVERING", final, "", "", "", "",
+                 offset("start_offset_mm"), offset("end_offset_mm"), *refs]
+            )
         kinds = {}
         for field, names in (
             ("covering_type", COVERING_TYPE_VALUES),
@@ -2157,6 +2177,7 @@ def build_layout_spec(
             # Last: texts of objects created above, and after connector moves
             *text_records,
         ],
+        "after_reload_records": after_reload_records,
         "errors": errors,
         "warnings": warnings,
         "expect": {

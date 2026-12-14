@@ -64,12 +64,28 @@ class CompileProjectPathTest(unittest.TestCase):
         self.assertEqual(bridge.calls[0][0], "get_erc_violations")
         self.assertTrue(bridge.calls[0][1]["project_path"].endswith("Board.PrjPcb"))
 
+    def test_prjhar_adds_altiums_own_checks_when_it_runs(self) -> None:
+        bridge = _FakeBridge({"success": True, "result": {
+            "compiled": True, "total": 1, "errors": 1, "violations": [
+                {"level": "error", "type": "Empty bundle object", "detail": "B4"}]}})
+        with mock.patch.object(main.win_processes, "pids_by_name", return_value=[1]):
+            erc = self.run_tool(
+                main.get_erc_violations, bridge, project_path=str(self.fixture.prjhar)
+            )
+        self.assertEqual(erc["source"], "harness_file")
+        self.assertEqual(erc["altium_erc"]["total"], 1)
+        self.assertEqual(bridge.calls[0][0], "get_erc_violations")
+        self.assertTrue(bridge.calls[0][1]["project_path"].endswith(".PrjHar"))
+
     def test_prjhar_is_read_from_disk(self) -> None:
         bridge = _FakeBridge({"success": False, "error": "must not be called"})
-        erc = self.run_tool(
-            main.get_erc_violations, bridge, project_path=str(self.fixture.prjhar)
-        )
+        # Without a running Altium only the saved files are read
+        with mock.patch.object(main.win_processes, "pids_by_name", return_value=[]):
+            erc = self.run_tool(
+                main.get_erc_violations, bridge, project_path=str(self.fixture.prjhar)
+            )
         self.assertEqual(erc["source"], "harness_file")
+        self.assertNotIn("altium_erc", erc)
         comps = self.run_tool(
             main.get_project_components,
             bridge,

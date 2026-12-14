@@ -118,6 +118,18 @@ def misnamed_settings(env: Mapping[str, str] | None = None) -> list[str]:
     )
 
 
+def describe_window(cls: str, title: str) -> str:
+    """A top-level Altium window as "class 'title'". WPF windows (class
+    HwndWrapper[X2.EXE;;<guid>]: Draftsman's and ActiveBOM's message boxes
+    such as 'Error' "Missing ActiveBom document" or 'Unsaved Changes') are
+    named as such: their text cannot be read from outside and the server's
+    recovery does not answer them."""
+    if cls.startswith("HwndWrapper"):
+        return (f"WPF box '{title}' (HwndWrapper: its text cannot be read and the "
+                f"server does not answer it; close it in Altium)")
+    return f"{cls} '{title}'"
+
+
 def blocking_reason(dialogs: Iterable[str], modal_window: str | None) -> str:
     """Why nothing may be sent to Altium now ('' when it may).
 
@@ -223,7 +235,43 @@ def build_pump(
     _write_once(project, project_text(names).encode("latin-1"))
     build = PumpBuild(folder, project, digest)
     _built[key] = (stamp, build)
+    prune_pump_builds(Path(out_root), folder)
     return build
+
+
+# Pump builds kept besides the current one: another server process may still
+# run an older build (two clients, a restart pending).
+PUMP_BUILDS_KEPT = 3
+
+
+def prune_pump_builds(out_root: Path, current: Path, keep: int = PUMP_BUILDS_KEPT) -> list[str]:
+    """Delete old pump build folders (out_root/<12 hex digits>/), all but the
+    `keep` used last besides current, which is marked as just used. Other
+    folders (a user's own) are never touched. A folder Altium still holds open
+    stays (best effort). Returns the names deleted."""
+    import shutil
+
+    try:
+        os.utime(current)
+    except OSError:
+        pass
+    try:
+        builds = [
+            p for p in out_root.iterdir()
+            if p.is_dir() and p != current and len(p.name) == 12
+            and all(c in "0123456789abcdef" for c in p.name)
+        ]
+        builds.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    deleted = []
+    for old in builds[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+        if not old.exists():
+            deleted.append(old.name)
+    if deleted:
+        logger.info(f"Pruned old pump builds: {', '.join(deleted)}")
+    return deleted
 
 
 def parse_ready(text: str) -> dict | None:

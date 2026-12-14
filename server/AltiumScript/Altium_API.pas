@@ -1975,6 +1975,10 @@ begin
         'add_to_project':
             Result := AddDocumentToProject(RequestText(RequestData, 'project_path', ''),
                                            RequestOutJobPath(RequestData));
+        'new_bom_document':
+            Result := CreateBomDocument(RequestText(RequestData, 'project_path', ''),
+                                        RequestText(RequestData, 'bom_path', ''),
+                                        RequestText(RequestData, 'name', ''));
         'get_component_primitives':
             Result := ExecuteGetComponentPrimitives(RequestData);
         'add_harness_wiring':
