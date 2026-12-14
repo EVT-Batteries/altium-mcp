@@ -6,9 +6,13 @@ its findings are at the end.
 
 ## Decompiling
 
-- ILSpy's command line: NuGet package `ilspycmd` **9.x** (9.1.0.7988 used), unzipped to
-  `~/.altium-mcp/decomp/ilspycmd/pkg`; `tools/net8.0/any/ilspycmd.dll` runs on any installed
-  .NET 8+ runtime, no SDK. (11.x ships per-platform packages, `ilspycmd.win-x64`, instead.)
+- ILSpy's command line: NuGet package `ilspycmd` **9.x** (9.0.0.7889 and 9.1.0.7988 used),
+  unzipped to `~/.altium-mcp/decomp/ilspycmd/pkg` (the `pkg` level matters: the script looks
+  for `pkg/tools/net8.0/any/ilspycmd.dll`); it runs on any installed .NET 8+ runtime, no SDK.
+  (11.x ships per-platform packages, `ilspycmd.win-x64`, instead.) Decompiling the default
+  assemblies plus Draftsman takes a few minutes.
+- An older build can be uninstalled while the registry still lists it: keep its decompiled
+  tree as the baseline (`src/<version>/`), since it cannot be decompiled again.
   Altium 26.12 itself runs on .NET 10; its assemblies decompile the same way.
 - `scripts/decompile_altium.py "<Altium install>" [assemblies] [--extension <Draftsman folder>]`
   writes `~/.altium-mcp/decomp/src/<X2.EXE version>/<assembly>/` (kept out of temp folders,
@@ -106,7 +110,7 @@ From the decompiled code of both builds; "probe" = not settled without a live te
 | Net labels invalid on harness sheets | Still so |
 | Pin hot ends from the stored `PinLength` (26.12 default 7.5 mm for new pins) | Nothing to change: no fixed length assumed |
 | Covering / label `Description` dropped on load (D1, D11); Draftsman BOM "Covering" | Still needed (code unchanged) |
-| New physical views: separate runs for reload and library update; keep a view hidden until rendered | Still needed as a sequence (no `Rt_` render call). 26.12 null-guards `GetState_OwnBoundingRectangle`, so the .NET error of a shown view without a picture is probably gone: probe on a scratch copy before relaxing the keep-hidden rule |
+| New physical views: separate runs for reload and library update; keep a view hidden until rendered | Still needed as a sequence (no `Rt_` render call). 26.12 null-guards `GetState_OwnBoundingRectangle`, and every other dereference of a view's picture is guarded, so the .NET error of a shown view without a picture is probably gone: probe on a scratch copy before relaxing the keep-hidden rule |
 | Bundle ends linked to connection points by position on load (save, close, reopen) | Still needed (`HarnessLayoutDrawingAutoConnector` unchanged) |
 | Connection points keep stale pin ids (`SyncConnectionPointPins`) | Still needed (sync code unchanged) |
 | Coverings start at the leftmost end; empty update before offsets | Still needed (moved into `BundleTreeBase`, same rule) |
@@ -122,6 +126,11 @@ From the decompiled code of both builds; "probe" = not settled without a live te
 | `get_erc_violations` compiles the project | Candidate: 26.12 `DM_ExistingViolationCount` / `DM_ExistingViolations` may read stored violations without a compile; probe |
 | OutJob container paths written to the file | Still needed |
 | DelphiScript quirks (`Modified` via `BoolToStr`, `CloseObject` on projects, path forms) | Scripting engine, not decompiled: assume unchanged |
+
+The "Approaches that failed" in `docs/DECISIONS.md` were retried on 26.12 the same day (static
+from the decompiled code, live in sandbox runs on a scratch project); each entry names its
+result. Two now work: `GetBundleContent(Bundle)` and a `TList` item passed straight into a typed
+parameter.
 
 New since 26.10: a layout label snapped to a bundle is moved back onto it by Altium whenever its
 text, orientation or bundle changes; snapping is not script-callable (D20 warns). Wire stripe

@@ -1283,3 +1283,19 @@ length changed). Live: `check_harness_bundles` on all 8 real layouts, 78 bundles
 `edit_harness_layout` and `import_harness_changes` on a renamed scratch copy of the largest layout,
 bundle_check 35/35. Workaround recheck (three read-only reviews of the decompiled code): table in
 `references/altium-upgrade.md`; nothing obsolete without a probe, candidates listed. Tests 958.
+
+### 2026-12-14 (new machine): D18-D20 accepted; failed approaches retried on 26.12
+
+User accepted D18-D20 as recommended and asked to tag every failed approach with the build it
+failed on (`[26.7]`, committed `21090ff`), then retry each on 26.12. New machine: only 26.12.2
+installed (26.7.1 still registered, folder gone); decompiled 26.12.2 (default assemblies +
+Draftsman, ilspycmd 9.0.0.7889 moved under `pkg/`); an earlier partial 26.7.1 tree became the
+baseline `src/26.7.1/`. Static recheck against both builds' `Rt_Schematic` interfaces; live
+sandbox probes on the scratch project `MCP_Test_Hv26` (wiring + layout of a small harness, no
+drawing), read-only, files unchanged afterwards:
+`GetFieldFromPipeString` still undeclared; `TStringList.AddObject` + `Objects[i]` with harness
+objects returns nil (26.7 paused); a `TList` item straight into a typed parameter works with
+harness components. `GetBundleContent(Bundle)` already worked (session 6, D18). Shown view
+without picture: every dereference guarded in 26.12 code, live repro not run (needs a new wired
+connector and a project reload). Not retried: Draftsman import without `.BomDoc` (wedged Altium),
+GUI items, superseded recovery tricks, pump-as-file. Tests 958 passed, 7 skipped.

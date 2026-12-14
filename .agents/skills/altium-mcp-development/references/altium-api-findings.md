@@ -195,7 +195,8 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
   `MoveToXY` moves it; moving a CP does NOT move bundle vertices, and on reload a bundle end off
   its CP is disconnected (links are positional, computed on load); `RemoveConnector` and
   `RemoveSchObject` on a bundle work; `SourceLibraryName` works on coverings and labels;
-  `TStringList.AddObject` with interfaces cannot be read back. Full list: `wirdoc-format.md`.
+  `TStringList.AddObject` with schematic objects cannot be read back (26.12: `Objects[i]` is
+  nil). Full list: `wirdoc-format.md`.
 - Closing a layout drawing's tab and reopening it (`WorkspaceManager:CloseObject` on the file +
   `Client.OpenDocument`) does NOT re-import the file, but it did recompute bundle links (session
   3 relied on that and it worked). Closing + reopening the project re-imports.

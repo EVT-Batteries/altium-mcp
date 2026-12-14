@@ -22,8 +22,10 @@ anything.
 
 | Item | State |
 |---|---|
-| Altium | **26.12.2** (build 26.12.2.9, `.NET 10`) tested; 26.7.1 still installed beside it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
-| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed (2026-12-14): `3b6afa4` (26.12 review, D13-D16), `2fc88ee` (`ALTIUM_MCP_EXE`, D17), `b82d964` (exact routing port and bundle check D14 / D18, version gate D19, snapped-label warnings D20, workaround recheck) |
+| Altium | **26.12.2** (build 26.12.2.9, `.NET 10`), the only build on the current machine (26.7.1 is still in the registry, its folder gone); `ALTIUM_MCP_EXE` pins it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
+| Decompiled | `~/.altium-mcp/decomp/src/26.12.2/` (the default assemblies + Draftsman); baseline `src/26.7.1/` holds only `Altium.Edp.Interfaces`, `Altium.Sch.DataModel`, `Altium.Har.Core`, `Altium.Har.WiringDiagram` (26.7 can no longer be decompiled here) |
+| Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the rest still fail or were not retried for a stated reason |
+| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: `3b6afa4`, `2fc88ee`, `b82d964`, `5dfa31e` (26.12 review, D13-D20), `21090ff` (failed approaches tagged `[26.7]`) |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
 | Unit tests | 958 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
@@ -41,10 +43,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. **Restart the MCP server (or the IDE)** so the new code (routing port, bundle check) runs.
-2. Review the unreviewed D1-D12 in `docs/DECISIONS.md`.
-3. Close the scratch project `MCP_Test_Main26.PrjHar` in Altium's Projects panel.
-4. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
+1. Review the unreviewed D1-D12 in `docs/DECISIONS.md`.
+2. Close the scratch project `MCP_Test_Hv26.PrjHar` in Altium's Projects panel.
+3. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 
 ## Next Steps
 
@@ -57,7 +58,10 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 3. **Probes for simpler built-in paths** (`altium-upgrade.md`, recheck table): Draftsman
    `PcbDrawing:ExportToBitmap` / `ExportToSvg` instead of the OutJob PDF in
    `render_harness_drawing`; `DM_ExistingViolations` for `get_erc_violations` without a compile;
-   a shown physical view without a picture (26.12 null guard) to relax the keep-hidden rule;
+   a shown physical view without a picture to relax the keep-hidden rule (every dereference of
+   a missing picture is guarded in the 26.12 code; reproduce live with a connector copied onto
+   a scratch wiring diagram, wired, imported into the layout, given a view that is shown before
+   `RENDER`, saved, project reloaded, then reopened);
    `Sch:ChangeCurrentTemplate` still taking `FileName` / `Silent`.
 4. **26.12 features not exposed yet**: cable / shield / twist `KeepAspect` (free width /
    height) in `add_harness_wiring`; bundle segment views (`SetState_ShowSegmentView`, zoom);

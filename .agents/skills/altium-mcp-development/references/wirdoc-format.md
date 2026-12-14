@@ -202,9 +202,11 @@ Gotchas found:
   origin.
 - Splices are held by no connection point after an import: their wires stay unrouted until one
   is assigned.
-- `Doc.GetBundleContent` (runtime error / crash), covering `SetState_StartPointDistance`,
-  `SetStartPoint`, `VerticesCount`, and `CP.Designator` are not usable. Interfaces stored with
-  `TStringList.AddObject` cannot be read back (`Objects[i]` pauses the script).
+- `Doc.GetBundleContent(Bundle)` with a typed bundle works (D18, `layout_bundle_content`).
+  Covering `SetState_StartPointDistance`, `SetStartPoint`, `VerticesCount`, and
+  `CP.Designator` are not usable (no `Rt_` member, 26.7 and 26.12). Schematic objects stored
+  with `TStringList.AddObject` cannot be read back (`Objects[i]` pauses the script on 26.7,
+  returns nil on 26.12); a `TList` keeps them.
 - Not reachable from scripts: wire `LengthOffset`, user lengths and manual paths (wire data has
   only `SetState_Length`), connector view settings (side, zoom, rotation, line view: data fields,
   the parameter `Text` is rewritten from them at every save), and every `SCHInterfaces` method
@@ -346,8 +348,10 @@ Gotchas found:
   does not). `add_harness_wiring` therefore saves, closes (`WorkspaceManager:CloseObject`),
   reopens and saves again after such a change (`relinked` in its result), also for sheets of an
   open project. There are no setters for the links.
-- `Internal_GetState_*` methods and `ShieldPinLocation` are not callable from DelphiScript
-  (runtime error); use the property form (`Style`, `Orientation`) or `GetState_*` methods.
+- `Internal_GetState_*` methods and the `ShieldPinLocation` property are not callable from
+  DelphiScript (runtime error); use the property form (`Style`, `Orientation`) or `GetState_*`
+  methods (`GetState_ShieldPinLocation()` is an `Rt_` member; `harness_parser.shield_pin`
+  computes the same point as Altium's `GetShieldPinLocation`).
 - Twists and shields have no `Designator` property in DelphiScript (reading `Obj.Designator`
   crashes); their designator is a child object (ObjectId 25, RECORD 34) found with
   `Obj.SchIterator_Create` + `AddFilter_ObjectSet(MkSet(25))`, and setting its `Text` persists.
