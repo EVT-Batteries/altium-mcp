@@ -148,9 +148,12 @@ untouched); `import_harness_changes` runs it and saves through standalone script
 
 Lengths (`LengthLong`, `Physical*`) are internal coords: mm = coord / 10000 x 0.0254. Which objects
 a connection point holds is in the zlib-compressed `HarnessConnectionPointConnector` stream
-(`read_connection_point_streams`). A wire runs through the bundles on the path between the
-connection points of its two ends; the reader computes the shortest one (Altium's default) and
-cannot see paths re-assigned by hand.
+(`read_connection_point_streams`). A wire runs through the bundles between the connection
+points of its two ends as Altium's `HarnessBundlesContentCollector` decides (`harness_routing.py`
+ports it: a connector's pin is held by the points listing that pin; routes are every simple path
+plus one bundle alone for both ends in one point; cables first, then fewest routes, then name;
+splice neighbours and twist / shield partners constrain each other; shortest, then document
+order). `check_harness_bundles` compares the result with Altium's own bundle content.
 
 Script interfaces are `Rt_Schematic.ISch_Harness*` in `System/Altium.Edp.Interfaces.dll`.
 What works: connection point factory(85) + `Location`, `MoveToXY`, `SetState_Style`,
@@ -271,7 +274,7 @@ layout drawing 17 (was 15).
 
 | Record | Field(s) | Meaning |
 |---|---|---|
-| 115 wire data | `BundlesToGoThroughUniqueIdsCount`, `BundleToGoThroughUniqueId<n>` (1-based) | bundles assigned by hand (Assign Objects to Bundle, 26.9+); also on cable data. Altium routes the wire on the shortest path holding all of them; a wire without its own list takes its cable's |
+| 115 wire data | `BundlesToGoThroughUniqueIdsCount`, `BundleToGoThroughUniqueId<n>` (1-based) | bundles assigned by hand (Assign Objects to Bundle, 26.9+); also on cable data. Only routes holding all of them are allowed; a wire without its own list takes its cable's (files before minor version 9: non-bundle ids dropped on load) |
 | 115 wire data | `SecondaryColor`, `TertiaryColor`, `BorderColor` | wire stripe colours, copied from the wiring diagram on import |
 | 128 covering | `HarnessLayoutCoveringType` (0 brush, 1 tubing, 2 corrugated tubing, 3 spiral wrap, 4 tape, 5 braiding), `HarnessLayoutCoveringClosureType` (0 standard, 1 slit, 2 shrinkable), `HarnessLayoutBraidBrush` (0 none, 1-3 black / yellow / red weave) | bytes, 0 not stored. Without a type Altium loads tubing, or braiding for a weave brush; braiding writes a weave brush |
 | 41 image parameter (`LayoutDrawingSymbolModel*`) | `Text` keys `RotationAngle` (degrees, any angle), `CavityViewType`, `IsDefinedView` | `RotationAngle` replaces the quarter-turn `Rotation` key (still written; older files fall back to it). The picture is drawn at `RotationAngle` + the connector's orientation |

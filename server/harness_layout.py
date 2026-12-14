@@ -3,9 +3,9 @@
 A layout drawing is Altium's synchronised copy of a wiring diagram plus the
 physical layout: connection points, bundles between them, coverings on the
 bundles and layout labels. Wires have no geometry here; Altium routes each
-wire through the bundles between the connection points of its two ends (the
-shortest path unless the designer assigned another one) and derives the wire
-lengths from the bundle lengths.
+wire through the bundles between the connection points of its two ends
+(harness_routing: a port of its bundle content collector) and derives the
+wire lengths from the bundle lengths.
 
 Record types (Altium 26.7 to 26.12, FileHeader stream; API ObjectId in brackets):
   106 connector (81), 113 pin (88), 109 layout label (84),
@@ -21,9 +21,9 @@ holds is stored in the compressed 'HarnessConnectionPointConnector' stream.
 
 from __future__ import annotations
 
-import heapq
 import struct
 import zlib
+from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,7 @@ from harness_parser import (
     extract_ole_records,
     sheet_graphics,
 )
+from harness_routing import route_wires
 
 # Internal Altium coordinate units per mil (lengths such as LengthLong)
 COORD_PER_MIL = 10000
@@ -332,11 +333,11 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     """Layout drawing objects of a saved .LdrDoc.
 
     Coordinates are DXP units (1 = 10 mils), lengths are given in mils and mm.
-    Wire routes are computed the way Altium assigns them: the shortest bundle
-    path between the connection points of the wire's two ends that runs
-    through every bundle assigned to the wire by hand ("via_bundles", from
-    Altium's Assign Objects to Bundle). The wires of a twist must share a
-    bundle, or Altium routes none of them (their "unrouted_reason" says so).
+    Wire routes are Altium's (harness_routing, a port of its bundle content
+    collector): bundles assigned by hand ("via_bundles", Assign Objects to
+    Bundle), splice neighbours, twist / shield partners and cables included.
+    An unrouted wire carries an "unrouted_reason". Bundles list their
+    "wires" and "cables" (Altium lists a routed cable instead of its wires).
     """
     raw = extract_ole_records(file_path, "FileHeader")
     records = raw[1:]
@@ -432,6 +433,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "end1_uid": props.get("EndVertex1ConnectedObjectUniqueID", ""),
                 "end2_uid": props.get("EndVertex2ConnectedObjectUniqueID", ""),
                 "texts": {},
+                # for the routing (popped at the end): internal units, document position
+                "_length_raw": int(props.get("LengthLong", 0) or 0),
+                "_index": idx,
             }
         elif rtype == "109" and not owned:
             labels[idx] = {
@@ -487,6 +491,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "end2_uid": props.get("EndVertex2ConnectedObjectUniqueID", ""),
                 "twist_uids": _uid_list(
                     props, "ConnectedTwistsUniqueIdsCount", "ConnectedTwistUniqueId"
+                ),
+                "shield_uids": _uid_list(
+                    props, "ConnectedShieldsUniqueIdsCount", "ConnectedShieldUniqueId"
                 ),
                 "length_type": WIRE_LENGTH_TYPES.get(
                     int(props.get("LengthType", 0) or 0), "calculated"
@@ -649,6 +656,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             cp["objects"].append(target["designator"] if target else obj["uid"])
 
     bundle_by_uid = {b["unique_id"]: b for b in bundles.values()}
+    # each connection point's bundles in its own order (Altium walks them so)
+    cp_bundle_order = {cp["unique_id"]: list(cp["bundle_uids"]) for cp in cps.values()}
     for b in bundles.values():
         for end in ("end1", "end2"):
             cp = cp_by_uid.get(b[f"{end}_uid"])
@@ -685,67 +694,118 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             return obj["designator"], holder.get(uid)
         return uid, None
 
-    graph: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
-    for b in bundles.values():
-        if b["end1_uid"] in cp_by_uid and b["end2_uid"] in cp_by_uid:
-            weight = int(b["length"]["mils"] * COORD_PER_MIL)
-            graph.setdefault(b["end1_uid"], []).append((weight, b["end2_uid"], b))
-            graph.setdefault(b["end2_uid"], []).append((weight, b["end1_uid"], b))
-
     def bundle_names(uids: list[str]) -> list[str]:
         return [(bundle_by_uid[u]["designator"] or u) if u in bundle_by_uid else u for u in uids]
 
-    cable_via: dict[str, list[str]] = {}
+    # Files before minor version 9 may list other objects than bundles as a wire's
+    # assigned bundles; Altium drops those when it loads such a file
+    old_file = int((raw[0] if raw else {}).get("MinorVersion", 99) or 99) < 9
+
+    def assigned(uids: list[str]) -> list[str]:
+        return [u for u in uids if u in bundle_by_uid] if old_file else list(uids)
+
+    synced_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for s in synced.values():
-        via = s.pop("via_bundle_uids")
-        if s["kind"] != "cables":
-            continue
-        s["via_bundles"] = bundle_names(via)
-        for uid in s["wire_uids"] if via else ():
-            cable_via.setdefault(uid, via)
+        synced_kind[s["kind"]].append(s)
+    for s in synced_kind["cables"]:
+        s["_via"] = assigned(s["via_bundle_uids"])
+        s["via_bundles"] = bundle_names(s["_via"])
+    for s in synced.values():
+        s.pop("via_bundle_uids")
+    wire_list = sorted(wires.items())
+    routing = route_wires(
+        cp_order=[cp["unique_id"] for _, cp in sorted(cps.items())],
+        cp_bundles=cp_bundle_order,
+        cp_held={
+            cp_uid: [
+                (obj["uid"], list(obj.get("pins", [])) if obj["uid"] in by_uid else None)
+                for obj in objs
+            ]
+            for cp_uid, objs in cp_objects.items()
+        },
+        bundles={
+            b["unique_id"]: {
+                "end1": b["end1_uid"] if b["end1_uid"] in cp_by_uid else "",
+                "end2": b["end2_uid"] if b["end2_uid"] in cp_by_uid else "",
+                "length": b["_length_raw"],
+                "index": b["_index"],
+            }
+            for b in bundles.values()
+        },
+        wires=[
+            {
+                "uid": w["unique_id"],
+                "name": w["designator"],
+                "end1": w["end1_uid"],
+                "end2": w["end2_uid"],
+                "via": assigned(w["via_bundle_uids"]),
+                "twists": w["twist_uids"],
+                "shields": w["shield_uids"],
+            }
+            for _, w in wire_list
+        ],
+        cables=[
+            {"uid": s["unique_id"], "designator": s["designator"],
+             "wire_uids": s["wire_uids"], "via": s["_via"]}
+            for s in synced_kind["cables"]
+        ],
+        splices={s["unique_id"]: s["wire_uids"] for s in synced_kind["splices"]},
+        twists=[
+            {"uid": s["unique_id"], "designator": s["designator"], "wire_uids": s["wire_uids"]}
+            for s in synced_kind["twists"]
+        ],
+        shields=[
+            {"uid": s["unique_id"], "designator": s["designator"], "wire_uids": s["wire_uids"]}
+            for s in synced_kind["shields"]
+        ],
+        no_connects={s["unique_id"] for s in synced_kind["no_connects"]},
+    )
 
     routes: dict[int, list[dict[str, Any]] | None] = {}
     for idx, w in wires.items():
-        (end1, cp1), (end2, cp2) = end_of(w["end1_uid"]), end_of(w["end2_uid"])
+        (end1, _), (end2, _) = end_of(w["end1_uid"]), end_of(w["end2_uid"])
         w["end1"], w["end2"] = end1, end2
-        via_uids = w.pop("via_bundle_uids") or cable_via.get(
-            w["unique_id"], cable_via.get(w["origin_uid"], [])
-        )
-        w["via_bundles"] = bundle_names(via_uids)
-        # Bundles assigned by hand (Altium's "Assign Objects to Bundle"):
-        # Altium takes the shortest route that runs through all of them
-        required = {u for u in via_uids if u in bundle_by_uid}
-        routes[idx] = _shortest_route(graph, cp1, cp2, required)
-        if routes[idx] is None and required and _shortest_route(graph, cp1, cp2):
+        uid = w["unique_id"]
+        line = routing["wire_line"].get(uid)
+        own_via = assigned(w.pop("via_bundle_uids"))
+        via = own_via or (line.via if line is not None and line.is_cable else [])
+        w["via_bundles"] = bundle_names(via)
+        route = routing["routes"].get(uid)
+        routes[idx] = [bundle_by_uid[b] for b in route.bundles] if route else None
+        if route is not None:
+            continue
+        loose = [e for e, u in ((end1, w["end1_uid"]), (end2, w["end2_uid"]))
+                 if u not in routing["holders"]]
+        why = routing["reasons"].get(uid)
+        if loose and uid not in routing["possible"]:
+            w["unrouted_reason"] = (
+                f"held by no connection point: {', '.join(loose)}"
+            )
+        elif uid not in routing["possible"]:
+            w["unrouted_reason"] = "no bundle path joins the connection points of its ends"
+        elif why == "assigned":
             w["unrouted_reason"] = (
                 "no bundle path between its ends runs through all its assigned "
                 f"bundles ({', '.join(w['via_bundles'])})"
             )
-
-    # Altium routes the wires of a twist together: when their routes share no
-    # bundle (they part at the connection point they start from), it routes
-    # none of them ("Orphaned Wire ... not routed via any bundle"; verified
-    # live, 2026-11-04). Twisted wires may part after a shared bundle.
-    twist_members: dict[str, list[int]] = {}
-    for idx, w in wires.items():
-        for uid in w["twist_uids"]:
-            twist_members.setdefault(uid, []).append(idx)
-    for members in twist_members.values():
-        routed = [i for i in members if routes[i] is not None]
-        if len(routed) < 2:
-            continue
-        shared = set.intersection(
-            *({b["unique_id"] for b in routes[i]} for i in routed)
-        )
-        if shared:
-            continue
-        names = [wires[i]["designator"] for i in routed]
-        for i in routed:
-            routes[i] = None
-            others = ", ".join(n for n in names if n != wires[i]["designator"])
-            wires[i]["unrouted_reason"] = (
-                f"twisted with {others}, but their routes share no bundle "
-                "(Altium routes the wires of a twist together)"
+        elif why == "neighbours":
+            w["unrouted_reason"] = (
+                "no route meets the routes of the wires it joins at a splice ("
+                + ", ".join(routing["neighbours"].get(uid, [])) + ")"
+            )
+        elif why == "associates":
+            kind = "twisted" if w["twist_uids"] else "shielded"
+            w["unrouted_reason"] = (
+                f"{kind} with {', '.join(routing['associates'].get(uid, []))}, but their "
+                "routes share no bundle (Altium routes the wires of a twist or shield "
+                "together)"
+            )
+    if routing["incomplete"]:
+        for w in wires.values():
+            w.setdefault(
+                "route_warning",
+                "the bundles form too many loops to list every route; routes may differ "
+                "from Altium's",
             )
 
     for b in bundles.values():
@@ -765,6 +825,24 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         w["length"] = _wire_length(w, total)
         for b in route:
             b["wires"].append(w["designator"])
+    # Cables: Altium lists a routed cable in its bundles instead of its wires
+    for b in bundles.values():
+        b["cables"] = []
+    for s in synced_kind["cables"]:
+        line = routing["lines"].get(s["unique_id"])
+        route = routing["routes"].get(line.id) if line is not None else None
+        s["route"] = (
+            [bundle_by_uid[b]["designator"] or b for b in route.bundles] if route else None
+        )
+        if route:
+            for b in route.bundles:
+                if s["designator"] not in bundle_by_uid[b]["cables"]:
+                    bundle_by_uid[b]["cables"].append(s["designator"])
+    for b in bundles.values():
+        b.pop("_length_raw")
+        b.pop("_index")
+    for s in synced.values():
+        s.pop("_via", None)
 
     twist_by_uid = {
         s["unique_id"]: s["designator"]
@@ -773,6 +851,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     }
     for w in wires.values():
         w["twists"] = [twist_by_uid.get(u, u) for u in w.pop("twist_uids")]
+        w.pop("shield_uids")
         for key in ("end1_uid", "end2_uid"):
             w.pop(key)
 
@@ -877,6 +956,44 @@ CP_DESIGNATOR_OFFSET = (200, 400)
 # A designator further than this from its connection point (mils) was left
 # behind by an earlier move and is put back at CP_DESIGNATOR_OFFSET
 CP_DESIGNATOR_MAX_OFFSET = 1500
+
+
+def compare_bundle_content(
+    layout: dict[str, Any], altium_bundles: list[dict[str, Any]]
+) -> list[str]:
+    """Differences between the wires parse_ldrdoc routes through each bundle and
+    the wires Altium itself holds in it (bridge command layout_bundle_content:
+    [{"unique_id", "lines": [{"name", "wires"}]}]). A cable counts as its wires.
+    Empty when they agree."""
+    cable_wires = {c["designator"]: c.get("wires", []) for c in layout.get("cables", [])}
+    ours: dict[str, tuple[str, set[str]]] = {}
+    for b in layout.get("bundles", []):
+        wires = set(b.get("wires", []))
+        for c in b.get("cables", []):
+            wires |= set(cable_wires.get(c, []))
+        ours[b["unique_id"]] = (b["designator"] or b["unique_id"], wires)
+    problems = []
+    seen = set()
+    for ab in altium_bundles:
+        uid = ab.get("unique_id", "")
+        seen.add(uid)
+        theirs: set[str] = set()
+        for line in ab.get("lines", []):
+            theirs |= set(line.get("wires") or [line.get("name", "")])
+        if uid not in ours:
+            problems.append(f"bundle {uid}: in Altium's drawing, not in the saved file")
+            continue
+        name, mine = ours[uid]
+        if mine != theirs:
+            parts = []
+            if theirs - mine:
+                parts.append(f"Altium also routes {', '.join(sorted(theirs - mine))}")
+            if mine - theirs:
+                parts.append(f"Altium does not route {', '.join(sorted(mine - theirs))}")
+            problems.append(f"bundle {name}: {'; '.join(parts)}")
+    for uid in set(ours) - seen:
+        problems.append(f"bundle {ours[uid][0]}: in the saved file, not in Altium's drawing")
+    return problems
 
 
 def unrouted_reasons(layout: dict[str, Any]) -> dict[str, str]:
@@ -1935,6 +2052,14 @@ def build_layout_spec(
         if item.get("x") is not None or item.get("y") is not None:
             cur_x, cur_y = _mils(lbl["location"]) if lbl else (0, 0)
             pos = (int(item.get("x", cur_x)), int(item.get("y", cur_y)))
+        if lbl is not None and lbl.get("snapped_to") and (
+            pos != ("", "") or ori != ""
+        ):
+            warnings.append(
+                f"layout label '{key}' is snapped to bundle {lbl['snapped_to']}: Altium "
+                "(26.10+) keeps it on the bundle, so a new position or orientation does not "
+                "hold; unsnap it in Altium first"
+            )
         lbl_ref = f"DES:{key}" if lbl is None else lbl["unique_id"]
         label_records.append(
             [
@@ -2003,6 +2128,17 @@ def build_layout_spec(
             errors.append(f"{rec[0].lower()}: no note, picture, frame or text '{uid}'")
         if rec[0] == "NOTE" and rec[5] and rec[5] not in graphics:
             errors.append(f"notes: style_from '{rec[5]}' is no note of the drawing")
+
+    # Labels snapped to a bundle (Altium 26.10+) follow it when it changes
+    edited = {rec[1] for rec in bundle_records if rec[1]}
+    edited_names = {b["designator"] for b in layout["bundles"] if b["unique_id"] in edited}
+    for lbl in layout.get("layout_labels", []):
+        if lbl.get("snapped_to") and lbl["snapped_to"] in edited_names:
+            warnings.append(
+                f"layout label '{lbl.get('designator') or lbl['unique_id']}' is snapped to "
+                f"bundle {lbl['snapped_to']}, which this call changes: Altium moves the "
+                "label along with it"
+            )
 
     return {
         "records": [
@@ -2178,80 +2314,3 @@ def check_layout(
                 f"drawing, not {angle}"
             )
     return problems, found
-
-
-def _shortest_route(
-    graph: dict[str, list[tuple[int, str, dict[str, Any]]]],
-    start: str | None,
-    goal: str | None,
-    required: set[str] | None = None,
-) -> list[dict[str, Any]] | None:
-    """Bundles on the shortest path between two connection points ([] when
-    both ends share one), or None when no bundle path connects them.
-
-    required: bundle UniqueIDs the route must run through (a wire's bundles
-    assigned by hand); the shortest simple path holding all of them, or None.
-    """
-    if not start or not goal:
-        return None
-    if required:
-        return _shortest_route_through(graph, start, goal, required)
-    if start == goal:
-        return []
-    best = {start: 0}
-    queue: list[tuple[int, int, str, list[dict[str, Any]]]] = [(0, 0, start, [])]
-    tie = 0
-    while queue:
-        dist, _, node, path = heapq.heappop(queue)
-        if node == goal:
-            return path
-        if dist > best.get(node, dist):
-            continue
-        for weight, nxt, bundle in graph.get(node, []):
-            nd = dist + weight
-            if nd < best.get(nxt, nd + 1):
-                best[nxt] = nd
-                tie += 1
-                heapq.heappush(queue, (nd, tie, nxt, path + [bundle]))
-    return None
-
-
-# Simple paths searched for a wire with assigned bundles before giving up
-ROUTE_SEARCH_LIMIT = 200_000
-
-
-def _shortest_route_through(
-    graph: dict[str, list[tuple[int, str, dict[str, Any]]]],
-    start: str,
-    goal: str,
-    required: set[str],
-) -> list[dict[str, Any]] | None:
-    """Shortest simple bundle path from start to goal that holds every bundle
-    in required, or None. Layout bundle graphs are small (mostly trees), so
-    the simple paths are searched exhaustively, cut short by the best length
-    found so far and by ROUTE_SEARCH_LIMIT."""
-    best: list[Any] = [None, None]  # length, path
-    visited = {start}
-    path: list[dict[str, Any]] = []
-    steps = 0
-
-    def walk(node: str, dist: int) -> None:
-        nonlocal steps
-        steps += 1
-        if steps > ROUTE_SEARCH_LIMIT or (best[0] is not None and dist >= best[0]):
-            return
-        if node == goal:
-            if required <= {b["unique_id"] for b in path}:
-                best[0], best[1] = dist, list(path)
-            return
-        for weight, nxt, bundle in graph.get(node, []):
-            if nxt in visited:
-                continue
-            visited.add(nxt)
-            path.append(bundle)
-            walk(nxt, dist + weight)
-            path.pop()
-            visited.discard(nxt)
-
-    walk(start, 0)
-    return best[1]

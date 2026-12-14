@@ -99,6 +99,9 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             patch("main.BRIDGE_LOCK_FILE", tmp / "bridge.lock"),
             patch("harness_tools.HARNESS_IMPORT_WAITS", (0, 0)),
             patch("harness_tools.HARNESS_LAYOUT_SPEC_FILE", self.spec_file),
+            # the check against Altium's bundle content has tests of its own
+            patch("harness_tools._altium_bundle_check",
+                  AsyncMock(return_value={"checked": False})),
         ]
         bridge = patch(
             "main.altium_bridge._execute_command_locked", new_callable=AsyncMock
@@ -124,7 +127,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         script = patch("harness_tools.run_altium_script", fake_script)
         gaps = patch("harness_tools._layout_sync_gaps", return_value=[])
         self.patches += [bridge, script, gaps]
-        for p in self.patches[:3]:
+        for p in self.patches[:4]:
             p.start()
         self.mock_bridge = bridge.start()
         script.start()

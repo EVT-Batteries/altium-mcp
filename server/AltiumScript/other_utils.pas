@@ -790,6 +790,7 @@ begin
        (CommandName = 'get_sheet_style') or
        (CommandName = 'multiboard_document') or
        (CommandName = 'import_harness_changes') or
+       (CommandName = 'layout_bundle_content') or
        (CommandName = 'edit_schematic') or
        (CommandName = 'get_schematic_pins') or
        (CommandName = 'get_symbol_primitives') or

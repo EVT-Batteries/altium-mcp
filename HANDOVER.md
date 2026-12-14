@@ -10,8 +10,8 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D17 **unreviewed**), approaches that failed (**don't retry them**) |
-| [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 and D18-D20 **unreviewed**; D13-D17 accepted), approaches that failed (**don't retry them**) |
+| [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
 | [`references/wirdoc-format.md`](.agents/skills/altium-mcp-development/references/wirdoc-format.md) | File formats: wiring diagrams, layout drawings (26.12 additions), views, Draftsman |
 | [`docs/PLAN_BRIDGE_PUMP.md`](docs/PLAN_BRIDGE_PUMP.md) | The pump plan; Phase 4 (upstream PRs) open |
@@ -23,13 +23,14 @@ anything.
 | Item | State |
 |---|---|
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`) tested; 26.7.1 still installed beside it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
-| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: the 26.12 review (`3b6afa4`: D13-D16) and `ALTIUM_MCP_EXE` (D17) |
-| Unit tests | 940 passed, 7 skipped (no Altium, no design files) |
+| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: `3b6afa4` (26.12 review, D13-D16), `2fc88ee` (`ALTIUM_MCP_EXE`, D17); not committed (2026-12-14): the exact routing port and the bundle check (D14, D18), the version gate (D19), snapped-label warnings (D20), the workaround recheck |
+| Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
+| Unit tests | 958 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
 Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpers),
-`altium_install.py` (finding X2.EXE, its version), `bridge_transport.py` (launch / pump / auto),
+`altium_install.py` (finding X2.EXE, its version), `harness_routing.py` (wire -> bundle routes), `bridge_transport.py` (launch / pump / auto),
 `harness_tools.py` (wiring + layout tools), `harness_drawing_tools.py` (Draftsman),
 `multiboard_tools.py`; readers and checks `harness_parser.py`, `harness_layout.py`,
 `harness_flat_layout.py`, `harness_check.py`, `harness_drawing.py`, `draftsman_view.py`,
@@ -40,9 +41,10 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. **Restart the MCP server (or the IDE)** so the new code runs and reads `ALTIUM_MCP_EXE`.
-2. Review the unreviewed decisions D1-D17 in `docs/DECISIONS.md` (D13-D17 new on 2026-12-14).
-3. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
+1. **Restart the MCP server (or the IDE)** so the new code (routing port, bundle check) runs.
+2. Review D18-D20 (new on 2026-12-14) and the older unreviewed D1-D12 in `docs/DECISIONS.md`.
+3. Close the scratch project `MCP_Test_Main26.PrjHar` in Altium's Projects panel.
+4. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 
 ## Next Steps
 
@@ -50,17 +52,18 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
    `view_rotation` (the desktop was locked on 2026-12-14, so it was verified only from the
    saved file), and how `flat_layout` places a freely turned view (D16).
 2. **Hand-assigned bundle routing on a real assignment**: assign a wire to a detour bundle in
-   Altium's Assign Objects to Bundle dialog on a scratch layout, save, and compare
-   `get_harness_data` routes / lengths with Altium's (D14, tie-breaks untested).
-3. **26.12 features not exposed yet** (members in `altium-upgrade.md`): cable / shield / twist
-   `KeepAspect` (free width / height) in `add_harness_wiring`; bundle segment views
-   (`SetState_ShowSegmentView`, zoom); `DM_HarnessWiringDiagramFlattened` for project-wide
-   checks; the texts of 26.12's new harness ERC checks in `get_erc_violations`; warn when an
-   `edit_harness_layout` bundle edit moves a label snapped to that bundle (`snapped_to`).
-4. **Probe a script path to the bundle assignment and wire `LengthOffset`**:
-   `GetWorkspace.DM_GetHarnessCoreAccess.GetHarnessUtils` returns the full object; whether
-   DelphiScript reaches its SCH-only `CreateBundleAssignmentModel` is untested (read-only probe
-   first, on a scratch project).
+   Altium's Assign Objects to Bundle dialog on a scratch layout, save, run
+   `check_harness_bundles` (D14 / D18; no real layout has an assignment yet).
+3. **Probes for simpler built-in paths** (`altium-upgrade.md`, recheck table): Draftsman
+   `PcbDrawing:ExportToBitmap` / `ExportToSvg` instead of the OutJob PDF in
+   `render_harness_drawing`; `DM_ExistingViolations` for `get_erc_violations` without a compile;
+   a shown physical view without a picture (26.12 null guard) to relax the keep-hidden rule;
+   `Sch:ChangeCurrentTemplate` still taking `FileName` / `Silent`.
+4. **26.12 features not exposed yet**: cable / shield / twist `KeepAspect` (free width /
+   height) in `add_harness_wiring`; bundle segment views (`SetState_ShowSegmentView`, zoom);
+   wire stripe colours (`SecondaryColor` / `TertiaryColor`, setters since 26.7) from the
+   database colour name in `sync_harness_library`; `DM_HarnessWiringDiagramFlattened`; the texts
+   of 26.12's new harness ERC checks. Register each 26.12-only one in `MIN_ALTIUM` (D19).
 5. **Covering on bundles created in the same `edit_harness_layout` call** (seen 2026-12-09): a
    call that created two bundles and put an existing covering on `[old, new1, new2]` with an end
    offset saved it on the old bundle only, offset 0. Probably the covering's `DES:` items resolve
@@ -96,7 +99,11 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
   follows the running one (D13). `get_server_status` shows `altium_exe` and its source. Files saved by 26.12 (wiring MinorVersion 12, layout
   17) may not open in older builds.
 - **26.12-only setters** (`covering_type`, `closure_type`, `view_rotation`) are refused on older
-  builds; any new 26.12 member must be guarded the same way (an unknown member pauses the script).
+  builds through `MIN_ALTIUM` (D19); register every new 26.12 member there (an unknown member
+  pauses the script).
+- **Bundle routes**: never trust the reader alone; `edit_harness_layout` / `import_harness_changes`
+  fail on a `bundle_check` mismatch with Altium (D18). A snapped layout label follows its bundle
+  (26.10+): moves of it do not hold (D20 warns).
 - **The running MCP server keeps old code until the IDE restarts**: run changed tools through
   `scripts/call_tool.py` with the server's venv. A bridge code change gives a new pump hash.
 - **Never test a write on a real document**: renamed scratch copies inside a scratch project,

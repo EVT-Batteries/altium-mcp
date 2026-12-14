@@ -410,6 +410,10 @@
       "description": "Edit a harness layout drawing (.LdrDoc): connectors and their views, connection points, bundles and lengths, coverings, labels, texts, fixed wire lengths, connection point pin repair"
     },
     {
+      "name": "check_harness_bundles",
+      "description": "Check that the wires each bundle of a harness layout drawing carries in get_harness_data are the wires Altium itself routes through it (read-only)"
+    },
+    {
       "name": "import_harness_changes",
       "description": "Run Altium's Import Changes for harness layout drawings (.LdrDoc) and Draftsman harness drawings (.HarDwf), or both from a .PrjHar"
     },

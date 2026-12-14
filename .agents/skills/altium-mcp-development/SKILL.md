@@ -163,12 +163,13 @@ Finally, for anything visual (routing, labels, graphics) take a screenshot of th
 (`get_screenshot(view_type="sch", document_path=...)`) and look at it.
 
 Layout drawings (`.LdrDoc`): read them back with `harness_layout.parse_ldrdoc` (bundle ends,
-`unrouted_wires`, connectors' `unassigned_pins`, wire `length`). The parser mirrors Altium's
-routing, but confirm a routing change against Altium itself once with a read-only sandbox probe:
-`Doc.GetBundleContent(Bundle).GetSubLinesContentCount` per bundle (wires it carries), then wire
-data (ObjectId 90) `GetState_TotalLength` (filled only after the content was asked for). Both
-must match the parser. The tool's result alone has been wrong before: the parser once routed by
-connector while Altium routes by pin, so it reported every wire routed while Altium routed none.
+`unrouted_wires`, connectors' `unassigned_pins`, wire `length`). Its routes come from
+`harness_routing.py`, a step-for-step port of Altium's `HarnessBundlesContentCollector`; after a
+routing change run `check_harness_bundles` (bridge command `layout_bundle_content`:
+`Doc.GetBundleContent(Bundle)` per bundle), which `edit_harness_layout` and
+`import_harness_changes` also run after every save. The reader alone has been wrong twice: it
+once routed by connector while Altium routes by pin, and until 26.12 it took the shortest path
+only (missing, e.g., wires whose two ends sit in one connection point).
 
 ## 5. DelphiScript survival
 

@@ -37,6 +37,7 @@ from csv_dblib import color_to_tcolor, find_dblib, load_csv_table, load_dblib
 from harness_flat_layout import FlatLayoutError, plan_flat_layout
 from harness_layout import (
     build_layout_spec,
+    compare_bundle_content,
     check_layout,
     check_wire_lengths,
     parse_ldrdoc,
@@ -71,6 +72,32 @@ HARNESS_SPEC_FILE = EXCHANGE_DIR / "harness_wiring_spec.txt"
 # retried blindly (see MUTATING_COMMANDS)
 MUTATING_COMMANDS.update({"add_harness_wiring", "edit_harness_layout",
                           "convert_netlabels_to_text"})
+
+# Script API a feature needs, by the oldest Altium build that has it (checked from
+# X2.EXE's version before anything is sent: an unknown member pauses the script
+# mid-edit). Keys: spec record kinds or bridge command names.
+MIN_ALTIUM: dict[str, tuple[tuple[int, ...], str]] = {
+    "COVTYPE": ((26, 12), "covering_type / closure_type (edit_harness_layout)"),
+    "VIEWANGLE": ((26, 12), "view_rotation (edit_harness_layout)"),
+}
+
+
+def altium_too_old(features: set[str] | list[str]) -> list[str]:
+    """Errors for the features (MIN_ALTIUM keys) the configured Altium is too
+    old for; none when its version cannot be read (the call is then tried)."""
+    version = altium_install.exe_version(altium_bridge.config.altium_exe_path)
+    if not version:
+        return []
+    errors = []
+    for key in sorted(set(features) & set(MIN_ALTIUM)):
+        need, what = MIN_ALTIUM[key]
+        if version < need:
+            errors.append(
+                f"{what} needs Altium {'.'.join(map(str, need))} or newer; this Altium is "
+                f"{'.'.join(map(str, version))}"
+            )
+    return errors
+
 
 # TSheetStyle ordinals accepted by ISch_Document.SheetStyle
 SHEET_STYLES = {
@@ -1638,15 +1665,7 @@ async def edit_harness_layout(
     except (KeyError, TypeError, ValueError, IndexError) as e:
         return json.dumps({"success": False, "error": f"invalid request: {e!r}"})
     rerender = _rerender_targets(layout, rerender_views, spec["errors"])
-    # Covering types and free view angles exist in Altium 26.12's script API
-    # only: on an older Altium the call would stop the script mid-edit
-    newer = sorted({r[0] for r in spec["records"]} & {"COVTYPE", "VIEWANGLE"})
-    version = altium_install.exe_version(altium_bridge.config.altium_exe_path)
-    if newer and version and version < (26, 12):
-        spec["errors"].append(
-            f"covering_type / closure_type / view_rotation need Altium 26.12 or newer; "
-            f"this Altium is {'.'.join(map(str, version))}"
-        )
+    spec["errors"] += altium_too_old({r[0] for r in spec["records"]})
     if spec["errors"]:
         return json.dumps(
             {"success": False, "errors": spec["errors"], "warnings": spec["warnings"]},
@@ -1806,6 +1825,13 @@ async def edit_harness_layout(
         else:
             problems, found = check_layout(after, spec["expect"], before=layout)
             result["bundles"] = found
+            # The routes reported come from the saved file: check them against
+            # Altium's own bundle content (user requirement, D14)
+            result["bundle_check"] = await _altium_bundle_check(doc_path, after)
+            problems = problems + [
+                f"bundle content differs from Altium's: {m}"
+                for m in result["bundle_check"].get("mismatches", [])
+            ]
             result["unrouted_wires"] = after["unrouted_wires"]
             result["newly_unrouted_wires"] = sorted(
                 set(after["unrouted_wires"]) - set(layout["unrouted_wires"])
@@ -1837,6 +1863,59 @@ async def edit_harness_layout(
                 result["problems"] = problems
                 result["success"] = False
     return json.dumps(result, indent=2)
+
+
+async def _altium_bundle_check(doc_path: Any, layout: dict[str, Any]) -> dict[str, Any]:
+    """Compare the wires each bundle carries in parse_ldrdoc output with what
+    Altium itself routes through it (read-only bridge command; a closed drawing
+    is opened and closed again). Never raises."""
+    import main  # defined after main imports this module
+
+    try:
+        res, err = await main._bridge_json("layout_bundle_content", {"document_path": str(doc_path)})
+    except Exception as e:  # noqa: BLE001 - a check, never fail the caller
+        return {"checked": False, "error": str(e)}
+    if res is None or not res.get("success") or not isinstance(res.get("bundles"), list):
+        return {"checked": False, "error": err or (res or {}).get("error", "no reply")}
+    problems = compare_bundle_content(layout, res["bundles"])
+    out: dict[str, Any] = {"checked": True, "bundles": len(res["bundles"]),
+                           "matches": not problems}
+    if res.get("modified"):
+        out["note"] = ("the drawing has unsaved changes in Altium: the saved file was "
+                       "compared with Altium's memory")
+    if problems:
+        out["mismatches"] = problems
+    return out
+
+
+@_tool(read_only=True)
+async def check_harness_bundles(ctx: Context, document_path: str) -> str:
+    """
+    Check that the wires every bundle of a harness layout drawing (.LdrDoc) carries,
+    as get_harness_data reports them, are the wires Altium itself routes through it.
+
+    get_harness_data computes each wire's bundle route from the saved file the way
+    Altium does (its bundle content collector, ported from Altium 26.12: assigned
+    bundles, splice neighbours, twist / shield partners, cables, tie-breaks). This asks
+    Altium for its own bundle content (read-only; a closed drawing is opened and closed
+    again, nothing is saved) and compares, bundle by bundle, the wires (a cable counts
+    as its wires). edit_harness_layout and import_harness_changes run the same check
+    after every save. The harness project must be open in Altium.
+
+    Args:
+        document_path (str): The .LdrDoc.
+
+    Returns:
+        str: JSON with success, matches, bundles (count checked) and mismatches
+             ("bundle B3: Altium also routes W7"); note when Altium holds unsaved
+             changes (then the saved file was compared with Altium's memory).
+    """
+    path = Path(document_path)
+    if path.suffix.lower() != ".ldrdoc" or not path.is_file():
+        return json.dumps({"success": False, "error": f"not a saved .LdrDoc: {document_path}"})
+    layout = parse_ldrdoc(path)
+    check = await _altium_bundle_check(path, layout)
+    return json.dumps({"success": bool(check.get("checked")), **check}, indent=2)
 
 
 DESCRIPTION_VOLATILE_WARNING = (
@@ -3264,9 +3343,12 @@ async def get_harness_data(
     point), connection_points (objects held, bundles), bundles (points, length and drawn
     length in mils and mm, end connection points, wires), coverings (with covering_type and
     closure_type), layout_labels (snapped_to: the bundle a label follows, Altium 26.10+),
-    wires (ends as "P3.12" / "SP1", route = bundles on the shortest path between the
-    connection points of the two ends that runs through every bundle assigned to the wire
-    by hand, via_bundles, or else to its cable, as Altium routes them; routed_length),
+    wires (ends as "P3.12" / "SP1", route = the bundles Altium routes the wire through,
+    computed from the saved file with a port of Altium's own bundle content collector:
+    bundles assigned by hand (via_bundles, or the cable's), wires met at a splice, twist /
+    shield partners, cables first, the shortest route, then document order; a wire whose
+    ends sit in one connection point runs through one of its bundles; check_harness_bundles
+    compares it with Altium itself; routed_length), bundles' wires and cables,
     unrouted_wires, splices, twists, cables and no_connects. A connector view gives its
     rotation_angle (degrees, Altium 26.12's free Model Rotation; the quarter-turn rotation
     of older files). Every connector, connection point, bundle, covering and label lists its
@@ -4208,5 +4290,10 @@ async def _report_harness_import(
         after = parse_ldrdoc(doc)
     entry.update(_layout_import_report(before, after))
     entry.update(_empty_views_report(before, after))
-    if entry["newly_unrouted_wires"] or entry.get("newly_empty_physical_views"):
+    entry["bundle_check"] = await _altium_bundle_check(doc, after)
+    if (
+        entry["newly_unrouted_wires"]
+        or entry.get("newly_empty_physical_views")
+        or entry["bundle_check"].get("mismatches")
+    ):
         entry["success"] = False

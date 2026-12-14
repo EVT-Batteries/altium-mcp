@@ -1989,6 +1989,8 @@ begin
             Result := ExecuteMultiboardDocumentCommand(RequestData);
         'import_harness_changes':
             Result := ExecuteImportHarnessChangesCommand(RequestData);
+        'layout_bundle_content':
+            Result := ExecuteLayoutBundleContentCommand(RequestData);
         'get_active_document':
             Result := GetActiveDocument(ROOT_DIR);
         'get_routing_geometry':

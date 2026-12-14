@@ -1269,3 +1269,17 @@ board. Screenshots not taken (desktop locked). Unit tests 912 -> 933. Skill scri
       library, or sync writes the wrong library link into every part.
     - Write patch and probe scripts with a file-writing tool, not shell heredocs (the shell eats
       backslashes); `< /dev/null` after a heredoc makes Python start a REPL and hang.
+
+### 2026-12-14 (later): D13-D17 accepted; exact routing port; workarounds rechecked
+
+User accepted D13-D17 and asked for an exact 26.12 routing mirror, a guarantee that bundle wire
+assignments are right, version checks for every newer-build feature, and a recheck of every 26.7
+workaround. Done: `harness_routing.py` ports `HarnessBundlesContentCollector` (D14); bridge command
+`layout_bundle_content`, tool `check_harness_bundles` and an automatic `bundle_check` after every
+layout save (D18); `MIN_ALTIUM` / `altium_too_old` (D19); snapped-label warnings (D20). Finding:
+the old shortest-path mirror missed 14 wires of one bundle on a real layout (wires with both ends in
+one connection point run through one adjacent bundle in Altium; their lengths were fixed, so no
+length changed). Live: `check_harness_bundles` on all 8 real layouts, 78 bundles, all match;
+`edit_harness_layout` and `import_harness_changes` on a renamed scratch copy of the largest layout,
+bundle_check 35/35. Workaround recheck (three read-only reviews of the decompiled code): table in
+`references/altium-upgrade.md`; nothing obsolete without a probe, candidates listed. Tests 958.

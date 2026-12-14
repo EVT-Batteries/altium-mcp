@@ -206,7 +206,7 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   (HANDOVER_LOG session 22). Live-checked on a scratch harness project. Not done: closing
   (closing a child subproject closes its whole `.PrjMbd`; the user closes projects).
 
-### 2026-12-14, Altium 26.12.2 review (taken without the user's review of the code: UNREVIEWED)
+### 2026-12-14, Altium 26.12.2 review (reviewed and accepted by the user on 2026-12-14)
 
 Review method and findings: `.agents/skills/altium-mcp-development/references/altium-upgrade.md`.
 
@@ -216,14 +216,21 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   kept and launches would have started a second, older Altium. Alternatives not taken: the newest
   registered build always (overrides a hand-picked older install even when that one runs);
   in memory only (the next launch with no Altium running would start the old build again).
-- **D14 `parse_ldrdoc` routes a wire through its hand-assigned bundles** (`via_bundles`, else its
-  cable's): the shortest simple path holding all of them (exhaustive search, capped at
-  `ROUTE_SEARCH_LIMIT` paths; layout bundle graphs are small), else unrouted with a reason.
-  Mirrors `HarnessBundlesContentCollector` (26.12), which the Assign Objects to Bundle dialog
-  (26.9) feeds. Not verified against a layout with a real assignment (none exists yet); the tie
-  break between equal-length routes may differ from Altium's `HarnessBundlesRoute.CompareTo`.
+- **D14 `parse_ldrdoc` routes wires exactly as Altium does** (user, 2026-12-14: mirror 26.12
+  exactly, and make sure every bundle's wire assignment is right whatever the mirror says).
+  `harness_routing.py` ports `HarnessBundlesContentCollector`, `HarnessBundlesSubLinesContentCollector`
+  and `HarnessBundlesRoute` step for step, in Altium's order (pins held by several points,
+  single-bundle routes inside one point, cables first, splice neighbours, twist / shield
+  partners incl. same-designator ones, shield-pin wires, hand-assigned bundles, length then
+  document-index tie-break, duplicate routes kept as `MultiMapFast` keeps them). It replaced the
+  shortest-path mirror, which since 26.7 had missed Altium's rule that a wire with both ends in
+  one connection point runs through one adjacent bundle: on a real layout 14 short jumpers
+  (fixed lengths, so no length changed) were missing from a bundle. Verified on all 8 real
+  layouts (78 bundles) against Altium's own content. Route enumeration is capped at
+  `ROUTE_LIMIT` (500 000; Altium has none) with a `route_warning`.
 - **D15 Covering type / closure and free view rotation are written through the 26.12 script
-  setters, refused on older builds** (`COVTYPE` / `VIEWANGLE` records; version from X2.EXE's
+  setters, refused on older builds** (user, 2026-12-14: check the version for every tool or
+  option an older build does not support) (`COVTYPE` / `VIEWANGLE` records; version from X2.EXE's
   version resource, `altium_install.exe_version`). An unknown member would pause the bridge
   script mid-edit. "brush" (type 0) is not offered: 0 is not stored, and Altium loads a covering
   without a type as tubing or braiding. Verified live on a scratch layout (saved file re-read).
@@ -238,6 +245,21 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   reported (`altium_exe_env_problem`) and discovery carries on. Named like `ALTIUM_MCP_HOME` /
   `ALTIUM_MCP_TRANSPORT`. Alternative not taken: refusing every command while the variable is
   wrong (a typo would block the server; the status names it instead).
+
+- **D18 Every layout save is checked against Altium's own bundle content** (D14, user
+  requirement): `edit_harness_layout` and `import_harness_changes` end with the read-only bridge
+  command `layout_bundle_content` (per bundle: `GetBundleContent` lines and their wires) and
+  compare it with the saved file (`bundle_check`); a mismatch fails the call. Also a tool,
+  `check_harness_bundles`. Costs one more bridge run per call (0.4 s through the pump). A
+  closed layout is opened and closed again, never saved. Alternative not taken: trusting the
+  port alone (it was wrong twice before).
+- **D19 One version gate for features newer builds added** (D15): `harness_tools.MIN_ALTIUM`
+  maps spec records / bridge commands to the oldest Altium that has their script API;
+  `altium_too_old` refuses them before anything is sent (version from X2.EXE; unreadable =
+  tried). New 26.12-only features register there.
+- **D20 Snapped layout labels warn** (26.10+): moving or turning a label snapped to a bundle, or
+  editing a bundle that carries snapped labels, adds a warning; Altium keeps such labels on
+  their bundle and snapping is not script-callable (no `Rt_` member).
 
 ## Approaches that failed (don't retry)
 

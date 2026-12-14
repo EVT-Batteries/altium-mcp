@@ -87,6 +87,43 @@ No regression found: unit tests, the live smoke test above on 26.12.2 and the so
   length of new pins is 7.5 mm (metric documents). ERC gains custom checks (dynamic symbols,
   generic components) with texts not seen yet.
 - **Routing**: the 26.9 Assign Objects to Bundle dialog writes the wire's (or cable's)
-  `BundleToGoThroughUniqueId<n>` list, which existed before; Altium takes the shortest route
-  holding all of them. `parse_ldrdoc` now does the same (before: shortest path only).
+  `BundleToGoThroughUniqueId<n>` list, which existed before. 26.7 and 26.12 share the same
+  collector (26.12 only checks the assigned bundles later, so it can list every possible route
+  in the dialog). `harness_routing.py` ports it (D14); every layout save is checked against
+  Altium's own bundle content (D18, `check_harness_bundles`).
 - Draftsman and the multi-board schematic model: no change that touches the readers.
+
+## 26.7 workarounds rechecked on 26.12 (2026-12-14)
+
+From the decompiled code of both builds; "probe" = not settled without a live test.
+
+| Workaround | Verdict on 26.12 |
+|---|---|
+| New connectors from a DbLib (`new_connectors`: empty component + `DesignItemId` between `PreProcess/PostProcess_Import_FromUser`; `copy_objects` + `RenewUniqueIds`) | Still needed. Generic components (`Sch:PlaceGenericComponent`) are replaced only from a GUI search result (`IComponentSearchResult`, not constructible by script) |
+| Cavity parts and DbLib links written as parameters (`cavity_crimps`, `cavity_parts`, `sync_harness_library`) | Still needed. The Harness Cavity Library (`.CavityLib`) is a managed (Workspace) cavity model, not a DbLib part picker |
+| Twists / shields / cables link to wires only on load (reopen) | Still needed: no `Rt_` relink, wiring diagram code unchanged |
+| `Sch:ChangeCurrentTemplate` (`FileName`, `Silent=True`) for sheet templates | Still present; probe once that the parameters still work |
+| Net labels invalid on harness sheets | Still so |
+| Pin hot ends from the stored `PinLength` (26.12 default 7.5 mm for new pins) | Nothing to change: no fixed length assumed |
+| Covering / label `Description` dropped on load (D1, D11); Draftsman BOM "Covering" | Still needed (code unchanged) |
+| New physical views: separate runs for reload and library update; keep a view hidden until rendered | Still needed as a sequence (no `Rt_` render call). 26.12 null-guards `GetState_OwnBoundingRectangle`, so the .NET error of a shown view without a picture is probably gone: probe on a scratch copy before relaxing the keep-hidden rule |
+| Bundle ends linked to connection points by position on load (save, close, reopen) | Still needed (`HarnessLayoutDrawingAutoConnector` unchanged) |
+| Connection points keep stale pin ids (`SyncConnectionPointPins`) | Still needed (sync code unchanged) |
+| Coverings start at the leftmost end; empty update before offsets | Still needed (moved into `BundleTreeBase`, same rule) |
+| New bundle texts at the sheet origin | Still needed |
+| Import: open / import / save as standalone runs | Reason gone (the bridge runs a script file since 2026-11-04); moving it into the bridge is optional |
+| Import: stale in-memory model re-creates connectors (D10) | Still needed (synchroniser and model refresh unchanged) |
+| No script setter for wire `LengthOffset`, user length, hand-assigned bundles | Still none: `SCHInterfaces` only; `GetHarnessUtils()` exposes only `ISch_HarnessUtils.DataModelUtils()` |
+| Twisted wires routed together | Still so (association check); now part of the routing port |
+| Draftsman component projections stored by us (CSV DbLib lookup fails) | Still needed (`HarnessDataRetrievalService` unchanged); probe `GetLocalComponentPCBLibraryPath` with a footprint path field |
+| `edit_harness_drawing` edits the file | Still needed; `DraftsmanServer` (unchanged) could set locations, page template, component / side / rotation and cell text on an open drawing only |
+| `render_harness_drawing` publishes through an OutJob PDF | Candidate: `PcbDrawing:ExportToBitmap` (`FileName`, `MaxWidth`, `MaxHeight`) and `ExportToSvg` take no dialog (since 26.7); probe on a scratch drawing |
+| Multi-board schematic edited as JSON | Still needed (script API read-only) |
+| `get_erc_violations` compiles the project | Candidate: 26.12 `DM_ExistingViolationCount` / `DM_ExistingViolations` may read stored violations without a compile; probe |
+| OutJob container paths written to the file | Still needed |
+| DelphiScript quirks (`Modified` via `BoolToStr`, `CloseObject` on projects, path forms) | Scripting engine, not decompiled: assume unchanged |
+
+New since 26.10: a layout label snapped to a bundle is moved back onto it by Altium whenever its
+text, orientation or bundle changes; snapping is not script-callable (D20 warns). Wire stripe
+colours (`ISch_HarnessWire.SecondaryColor` / `TertiaryColor` / `BorderColor`) have had script
+setters since 26.7 and now reach the layout: `sync_harness_library` could draw striped wires.

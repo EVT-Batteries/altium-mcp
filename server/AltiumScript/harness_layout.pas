@@ -1261,6 +1261,86 @@ begin
               '", "was_open": ' + LowerCase(BoolToStr(WasOpen, True)) + '}';
 end;
 
+// layout_bundle_content: "document_path" (.LdrDoc). Read-only: the wires and
+// cables Altium itself routes through every bundle (GetBundleContent), to check
+// a reader's routes against. Opens the drawing when it is closed and closes it
+// again afterwards (never saved).
+function ExecuteLayoutBundleContentCommand(RequestData: TStringList): String;
+var
+    i, k, m     : Integer;
+    BcPath      : String;
+    BcServerDoc : IServerDocument;
+    BcDoc       : ISch_Document;
+    BcIter      : ISch_Iterator;
+    BcBundle    : ISch_GraphicalObject;
+    BcContent   : IDispatch;
+    BcLine      : IDispatch;
+    BcWasOpen   : Boolean;
+    BcModified  : Boolean;
+    BcJson      : String;
+    BcLines     : String;
+    BcWires     : String;
+begin
+    BcPath := '';
+    if (RequestData <> nil) then
+        for i := 0 to RequestData.Count - 1 do
+            if (Pos('"document_path"', RequestData[i]) > 0) then
+                BcPath := JSONLineValue(RequestData[i]);
+    BcPath := StringReplace(BcPath, '/', '\', REPLACEALL);
+    if (SchDocumentKind(BcPath) <> 'HarnessLayoutDrawing') then
+    begin
+        Result := '{"success": false, "error": "document_path must be a .LdrDoc: ' +
+                  JSONEscapeString(BcPath) + '"}';
+        Exit;
+    end;
+    BcServerDoc := FindOpenDocument(BcPath);
+    BcWasOpen := (BcServerDoc <> nil);
+    if not BcWasOpen then
+        BcServerDoc := Client.OpenDocument('HarnessLayoutDrawing', BcPath);
+    BcDoc := SchServer.GetSchDocumentByPath(BcPath);
+    if (BcServerDoc = nil) or (BcDoc = nil) then
+    begin
+        Result := '{"success": false, "error": "Altium could not open ' +
+                  JSONEscapeString(BcPath) + '; open its harness project first"}';
+        Exit;
+    end;
+    BcModified := DocumentModified(BcServerDoc);
+    BcJson := '';
+    BcIter := BcDoc.SchIterator_Create;
+    BcIter.AddFilter_ObjectSet(MkSet(86));
+    BcBundle := BcIter.FirstSchObject;
+    while (BcBundle <> nil) do
+    begin
+        BcContent := BcDoc.GetBundleContent(BcBundle);
+        BcLines := '';
+        if (BcContent <> nil) then
+            for k := 0 to BcContent.GetSubLinesContentCount - 1 do
+            begin
+                BcLine := BcContent.GetSubLineContent(k);
+                BcWires := '';
+                for m := 0 to BcLine.GetSubWiresDataCount - 1 do
+                begin
+                    if (BcWires <> '') then BcWires := BcWires + ', ';
+                    BcWires := BcWires + '"' + JSONEscapeString(BcLine.GetSubWireData(m).GetState_Name) + '"';
+                end;
+                if (BcLines <> '') then BcLines := BcLines + ', ';
+                BcLines := BcLines + '{"name": "' + JSONEscapeString(BcLine.GetName) +
+                           '", "wires": [' + BcWires + ']}';
+            end;
+        if (BcJson <> '') then BcJson := BcJson + ', ';
+        BcJson := BcJson + '{"unique_id": "' + JSONEscapeString(BcBundle.UniqueId) +
+                  '", "lines": [' + BcLines + ']}';
+        BcBundle := BcIter.NextSchObject;
+    end;
+    BcDoc.SchIterator_Destroy(BcIter);
+    if (not BcWasOpen) and (not BcModified) then
+        Client.CloseDocument(BcServerDoc);
+    Result := '{"success": true, "document": "' + JSONEscapeString(BcPath) +
+              '", "was_open": ' + LowerCase(BoolToStr(BcWasOpen, True)) +
+              ', "modified": ' + LowerCase(BoolToStr(BcModified, True)) +
+              ', "bundles": [' + BcJson + ']}';
+end;
+
 // import_harness_changes: "document_path" (.LdrDoc or .HarDwf)
 function ExecuteImportHarnessChangesCommand(RequestData: TStringList): String;
 var

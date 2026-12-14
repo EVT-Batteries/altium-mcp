@@ -951,6 +951,18 @@ class TestParseTexts(unittest.TestCase):
         self.assertEqual(cp2["texts"]["Designator"]["justification"], "bottom_right")
 
 
+def _cp_records(cps, bundle_ends):
+    """Connection point records listing their bundles (ConnectedBundleUniqueId<n>), in
+    the order the bundles are given: Altium walks a point's own bundle list."""
+    out = []
+    for cp in cps:
+        mine = [uid for uid, ends in bundle_ends.items() if cp in ends]
+        rec = {"RECORD": "110", "UniqueID": cp, "ConnectedBundlesUniqueIdsCount": str(len(mine))}
+        rec.update({f"ConnectedBundleUniqueId{i}": u for i, u in enumerate(mine, 1)})
+        out.append(rec)
+    return out
+
+
 class TestTwistRouting(unittest.TestCase):
     """Altium routes the wires of a twist together: twisted wires whose routes
     share no bundle are not routed at all (verified live, 2026-11-04)."""
@@ -963,10 +975,13 @@ class TestTwistRouting(unittest.TestCase):
             {"RECORD": "113", "OwnerIndex": "0", "UniqueID": "UP2", "Designator": "2"},
             {"RECORD": "120", "UniqueID": "UNC1", "Designator": "NC1"},
             {"RECORD": "120", "UniqueID": "UNC2", "Designator": "NC2"},
-            *[
-                {"RECORD": "110", "UniqueID": cp}
-                for cp in ("UCPJ", "UCP4", "UCP5", "UCP6")
-            ],
+            *_cp_records(("UCPJ", "UCP4", "UCP5", "UCP6"), bundle_ends),
+            *(
+                [{"RECORD": "122", "UniqueID": "UTW", "Designator": "TW1",
+                  "ConnectedWiresUniqueIdsCount": "2", "ConnectedWireUniqueId1": "UW1",
+                  "ConnectedWireUniqueId2": "UW2"}]
+                if twisted else []
+            ),
             {
                 "RECORD": "115",
                 "Name": "W1",
@@ -1045,15 +1060,14 @@ class TestAssignedBundleRouting(unittest.TestCase):
         "UB9": ("UCPX", "UCPY"),
     }
 
-    def parse(self, via=(), extra=()):
+    def parse(self, via=(), extra=(), header=None):
         wire_via = {"BundlesToGoThroughUniqueIdsCount": str(len(via))}
         wire_via.update({f"BundleToGoThroughUniqueId{i}": u for i, u in enumerate(via, 1)})
         records = [
             {"RECORD": "106", "UniqueID": "UJ1"},
             {"RECORD": "113", "OwnerIndex": "0", "UniqueID": "UP1", "Designator": "1"},
             {"RECORD": "120", "UniqueID": "UNC1", "Designator": "NC1"},
-            *[{"RECORD": "110", "UniqueID": cp}
-              for cp in ("UCPJ", "UCP4", "UCP6", "UCPX", "UCPY")],
+            *_cp_records(("UCPJ", "UCP4", "UCP6", "UCPX", "UCPY"), self.LOOP),
             {
                 "RECORD": "115",
                 "Name": "W1",
@@ -1079,7 +1093,7 @@ class TestAssignedBundleRouting(unittest.TestCase):
             "UCP4": [{"uid": "UNC1", "pin_count": 0, "pins": []}],
         }
         with (
-            patch("harness_layout.extract_ole_records", return_value=[{}, *records]),
+            patch("harness_layout.extract_ole_records", return_value=[header or {}, *records]),
             patch("harness_layout.read_connection_point_streams", return_value=streams),
         ):
             layout = parse_ldrdoc("x.LdrDoc")
@@ -1109,8 +1123,14 @@ class TestAssignedBundleRouting(unittest.TestCase):
         self.assertEqual(layout["unrouted_wires"], ["W1"])
         self.assertIn("assigned bundles (UB9)", unrouted_reasons(layout)["W1"])
 
-    def test_ids_that_are_not_bundles_are_ignored(self):
+    def test_an_assigned_id_that_is_no_bundle_leaves_the_wire_unrouted(self):
+        # as in Altium: no route holds it
         _, wires = self.parse(via=["UNOTABUNDLE"])
+        self.assertIsNone(wires["W1"]["route"])
+
+    def test_old_files_drop_assigned_ids_that_are_no_bundles(self):
+        # Altium drops them when it loads a file before minor version 9
+        _, wires = self.parse(via=["UNOTABUNDLE"], header={"MinorVersion": "8"})
         self.assertEqual(wires["W1"]["route"], ["UB4"])
 
     def test_wire_without_assignment_follows_its_cable(self):
@@ -1178,6 +1198,74 @@ class TestCoveringTypeAndViewRotationSpec(unittest.TestCase):
             make_layout(), connectors=[{"designator": "J1", "view_rotation": 45}]
         )
         self.assertIn("view_rotation needs a physical view", spec["errors"][0])
+
+
+class TestSnappedLabels(unittest.TestCase):
+    """Altium 26.10+ keeps a label snapped to a bundle on that bundle."""
+
+    def snapped(self):
+        lay = make_layout()
+        lay["layout_labels"][0]["snapped_to"] = "B1"
+        return lay
+
+    def test_moving_a_snapped_label_warns(self):
+        spec = build_layout_spec(self.snapped(), layout_labels=[{"designator": "L1", "x": 100}])
+        self.assertEqual(spec["errors"], [])
+        self.assertIn("snapped to bundle B1", spec["warnings"][0])
+
+    def test_changing_its_bundle_warns(self):
+        spec = build_layout_spec(self.snapped(), bundles=[{"designator": "B1", "length_mm": 300}])
+        self.assertTrue(any("moves the label" in w for w in spec["warnings"]), spec["warnings"])
+
+    def test_text_only_edit_does_not_warn(self):
+        spec = build_layout_spec(self.snapped(), layout_labels=[{"designator": "L1", "text": "NEW"}])
+        self.assertEqual(spec["warnings"], [])
+
+
+class TestBundleCheck(unittest.IsolatedAsyncioTestCase):
+    """Bundle content from the saved file against Altium's own (layout_bundle_content)."""
+
+    LAYOUT: ClassVar = {
+        "bundles": [
+            {"unique_id": "UB1", "designator": "B1", "wires": ["W1"], "cables": ["CB1"]},
+            {"unique_id": "UB2", "designator": "B2", "wires": ["W2"], "cables": []},
+        ],
+        "cables": [{"designator": "CB1", "wires": ["W3", "W4"]}],
+    }
+
+    def test_agreeing_content(self):
+        altium = [
+            {"unique_id": "UB1", "lines": [{"name": "W1", "wires": ["W1"]},
+                                            {"name": "CB1 (W3, W4)", "wires": ["W3", "W4"]}]},
+            {"unique_id": "UB2", "lines": [{"name": "W2", "wires": ["W2"]}]},
+        ]
+        self.assertEqual(harness_layout.compare_bundle_content(self.LAYOUT, altium), [])
+
+    def test_differences_are_named(self):
+        altium = [
+            {"unique_id": "UB1", "lines": [{"name": "W1", "wires": ["W1"]}]},
+            {"unique_id": "UB2", "lines": [{"name": "W2", "wires": ["W2"]},
+                                            {"name": "W9", "wires": ["W9"]}]},
+        ]
+        self.assertEqual(
+            harness_layout.compare_bundle_content(self.LAYOUT, altium),
+            ["bundle B1: Altium does not route W3, W4", "bundle B2: Altium also routes W9"],
+        )
+
+    async def test_check_reports_mismatches_and_never_raises(self):
+        import harness_tools
+
+        reply = {"success": True, "modified": True, "bundles": [
+            {"unique_id": "UB1", "lines": [{"name": "W1", "wires": ["W1", "W3", "W4"]}]},
+            {"unique_id": "UB2", "lines": []},
+        ]}
+        with patch("main._bridge_json", AsyncMock(return_value=(reply, ""))):
+            out = await harness_tools._altium_bundle_check("x.LdrDoc", self.LAYOUT)
+        self.assertEqual(out["mismatches"], ["bundle B2: Altium does not route W2"])
+        self.assertIn("unsaved changes", out["note"])
+        with patch("main._bridge_json", AsyncMock(side_effect=TimeoutError("busy"))):
+            out = await harness_tools._altium_bundle_check("x.LdrDoc", self.LAYOUT)
+        self.assertEqual(out, {"checked": False, "error": "busy"})
 
 
 class TestReleaseTwentySixTwelveFields(unittest.TestCase):
@@ -1267,6 +1355,12 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.spec_patch.start()
         self.lock_patch = patch("main.BRIDGE_LOCK_FILE", tmp / "bridge.lock")
         self.lock_patch.start()
+        # the check against Altium's bundle content has tests of its own
+        self.check_patch = patch(
+            "harness_tools._altium_bundle_check", AsyncMock(return_value={"checked": False})
+        )
+        self.check_patch.start()
+        self.addCleanup(self.check_patch.stop)
 
     async def asyncTearDown(self):
         self.lock_patch.stop()
@@ -1286,7 +1380,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
             )
         data = json.loads(raw)
         self.assertFalse(data["success"])
-        self.assertIn("need Altium 26.12 or newer", data["errors"][0])
+        self.assertIn("needs Altium 26.12 or newer; this Altium is 26.7.1.25", data["errors"][0])
         self.mock_bridge.assert_not_awaited()
 
     async def test_writes_spec_and_verifies(self):
