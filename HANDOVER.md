@@ -45,10 +45,7 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 1. Review the unreviewed D1-D12 and D21 (drawing import refused without a `.BomDoc`) in
    `docs/DECISIONS.md`.
-2. Close the scratch projects `MCP_Test_Hv26.PrjHar` and `MCP_Test_Dwf26.PrjHar` in Altium's
-   Projects panel.
-3. **Restart the MCP server (or the IDE)** so the D21 check runs.
-3. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
+2. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 
 ## Next Steps
 
