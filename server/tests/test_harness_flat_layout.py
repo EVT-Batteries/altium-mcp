@@ -184,6 +184,30 @@ def test_connector_texts_around_the_picture():
     assert "hidden" not in t
 
 
+def test_note_kept_off_its_own_connectors_picture_and_texts():
+    """a note beside a connector moves with it but never ends over that connector's picture
+    or texts (it used to skip all of its own connector's boxes)"""
+    lay = _layout()
+    j2 = next(c for c in lay["connectors"] if c["designator"] == "J2")
+    j2["location"] = {"x": 320, "y": 109}
+    j2["views"] = [{"main": True, "hidden": False, "image": {"x1": 316, "y1": 103, "x2": 324, "y2": 117}}]
+    j2["texts"] = {"Designator": {"x": 300, "y": 120, "hidden": False},
+                   "Comment": {"x": 300, "y": 109, "hidden": False}}
+    j2["part_number"] = "CONN-4P-LONG-NAME"
+    # just under the picture (10 mils gap: not lying on it), wide enough to cover the comment
+    lay["notes"] = [{"unique_id": "N1", "x1": 300, "y1": 92, "x2": 340, "y2": 102}]
+    plan = plan_flat_layout(lay, {"root": "P1"})
+    c = next(c for c in plan["connectors"] if c["designator"] == "J2")
+    off = {m["unique_id"]: m["offset"] for m in plan["move_objects"]}["N1"]
+    note = (3000 + off[0], 920 + off[1], 3400 + off[0], 1020 + off[1])
+    t = c["texts"]
+    occupied = [(c["x"] - 60, c["y"] - 40, c["x"] + 80, c["y"] + 40),                     # picture
+                (t["designator"]["x"], t["designator"]["y"], t["designator"]["x"] + 120, t["designator"]["y"] + 100),
+                (t["comment"]["x"], t["comment"]["y"] - 100, t["comment"]["x"] + 60 * 17, t["comment"]["y"])]
+    for b in occupied:
+        assert not (note[0] < b[2] and b[0] < note[2] and note[1] < b[3] and b[1] < note[3]), (note, b)
+
+
 def test_loop_is_refused():
     lay = _layout()
     lay["bundles"].append(_bundle("B9", "CP_J1", "CP_J2", 10, ["W1"]))

@@ -295,13 +295,24 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
 
 ### 2026-12-14, Next Steps work (taken by the agent: UNREVIEWED)
 
-- **D22 `sync_harness_library` deletes a database column the object's row leaves empty**
-  (`emptied_parameters_deleted`): on wires, connectors, coverings and layout labels (cavity parts
-  already dropped them). After a part change through `wire_designator_map` the old part's value
-  stayed in every column the new row has empty. Comment and Description are kept (Altium shows
-  the one; D1 governs the other), and so are the built-in wire properties. Alternative not taken:
-  reporting them under `stale_parameters` for the user to choose (they are not stale: the column
-  exists, the database says "no value", and the database is the source of truth).
+- **D22 An empty database value is handled by the DbLib's own field options** (revised the same
+  night after the documentation check below; first version in `HANDOVER_LOG.md`, 2026-12-14
+  night). `sync_harness_library` follows what Altium documents for Update Parameters From
+  Database: per column, the `.DbLib`'s Remove From Design ("only if blank in database"
+  deletes, `emptied_parameters_deleted`; "Do not remove" keeps the parameter and, with Update
+  Values on, blanks its value, `emptied_parameters_blanked`), Update Values "Do not update"
+  (an object's value is left as it is) and Add To Design "Do not add" (no parameter is added
+  that the object lacks; both `held_by_field_options`). Read from `[FieldMap<n>]` `Options`,
+  "Default" (0) meaning the file's `[DatabaseLinks]` `AddMode` / `RemoveMode` / `UpdateMode`
+  (`RT_Workspace.TParameter*Mode`); a key missing everywhere, and a single CSV without a
+  `.DbLib`, behave as before (update, add, remove if blank). On wires, connectors, coverings
+  and layout labels; cavity parts are replaced whole. Comment, Description and the built-in
+  wire properties are never blanked or deleted for being empty; an emptied stripe colour is
+  deleted, as Altium removes the parameter for an empty colour name (D26). Live on 26.12
+  (scratch wiring diagram, scratch `.DbLib` with "Do not remove" and one field "only if
+  blank"): the blanked parameter saved with an empty value, the other deleted, the stripe set.
+  Alternative not taken: always deleting (the first version; it overrode a library set to
+  keep blank parameters).
 - **D23 A covering on bundles drawn in the same `edit_harness_layout` call is sent once more
   after the reload** (`after_reload_records`, result `coverings_refreshed`), and a covering whose
   bundles change keeps the offset the call does not give. Live on 26.12: before, the covering's
@@ -316,6 +327,47 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   window reads "WPF box '<title>' ... close it in Altium". Whether the sandbox recovery should
   close Draftsman's / ActiveBOM's WPF "Error" boxes stays open (it would change what the server
   closes without the user).
+
+- **D26 Wire stripe colours come from database columns named as Altium names them**
+  (`Secondary Color`, `Tertiary Color`; `SCHInterfaces.Consts`): `sync_harness_library` copies
+  them as parameters (Altium draws a stripe only while the wire carries the parameter,
+  `HarnessWire.SetPart`) and sets the stripe drawing colours from them (`WIRECOLOR` record,
+  `SetState_SecondaryColor` / `SetState_TertiaryColor`, script members since 26.7, so no
+  version gate); `add_harness_wiring` takes `tcolor_secondary` / `tcolor_tertiary`. Names are
+  mapped like Color (`color_map`). Both names count as built-in wire properties (never stale).
+  Verified live on 26.12: parameter and `SecondaryColor` saved (the drawing not seen: the
+  workstation was locked). Alternative not taken: splitting a Color value such as "Red/White"
+  (Altium shows Color, Secondary and Tertiary joined by "/", so the primary would read twice).
+- **D27 `get_screenshot` refuses while the workstation is locked**: Windows 10/11 draw the lock
+  screen on the user's own desktop (input desktop still "Default", WTS reported the session
+  unlocked, `SwitchDesktop` succeeded: all measured on a locked Windows 11 session), so the
+  capture returned the lock screen as if it were Altium. The test: explorer's full-screen
+  `LockScreenBackstopFrame` window is visible, or the input desktop is not "Default" or cannot
+  be opened. Not yet checked on an unlocked session (the window may exist hidden: only a
+  visible one refuses).
+- **D28 `flat_layout` keeps a note or picture off its own connector's picture and texts**: a
+  cluster used to skip every box of the connector it travels with, so a note could end on that
+  connector's comment (seen live, 2026-12-14). Only the places the connector reserved for its
+  own clusters are skipped now; a cluster lying on the picture from the start is a backdrop
+  and stays, as before.
+
+### Documentation check of the agent's decisions (2026-12-14 night)
+
+Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`
+and its pages on wiring diagrams, layout drawings, manufacturing drawings and validation), the
+Database Library pages (Field Mappings, Updating Components) and the ActiveBOM page.
+
+| Decision | Documentation | Result |
+|---|---|---|
+| D1, D11 | Coverings / layout labels take "the parameters of the chosen component" when one is assigned; nothing on where Description comes from or on its loss | Not covered; the tool already does what is documented (parameters from the part) |
+| D2, D5, D9 | Not described | Not covered |
+| D3 | Tools > Update from Libraries (per object or all) for out-of-date layout objects, documented for Workspace libraries | Agrees: `rerender_views` uses the same refresh, from the DbLib |
+| D10 | Design > Import Wiring Diagram imports later changes too; matching of objects not described | Not covered |
+| D12 | A harness project is added to a multi-board project and shown inside it | Agrees (the tool opens it there) |
+| D21 | An ActiveBOM document must be added before a manufacturing drawing's views; one per project | Agrees (the tool adds one only when none is listed) |
+| D22 | Field options decide: Remove From Design "only if blank", else the blank value is assigned | **Conflicted**: aligned (D22 revised) |
+| D23 | Coverings placed along bundles; offsets and bundle changes not described. A `Length` parameter on a covering overrides its length for the BOM (knowledge base) | Not covered |
+| D24, D25, D7, D4, D6, D8, D13-D20 | Server internals or decompiled behaviour | Not applicable |
 
 ## Approaches that failed (don't retry)
 

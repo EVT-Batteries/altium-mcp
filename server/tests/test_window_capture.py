@@ -65,5 +65,20 @@ class VisibleCrop(unittest.TestCase):
         self.assertEqual(wc.visible_crop(rect, rect, (900, 0, 1000, 100)), (0, 0, 800, 600))
 
 
+class ScreenUnavailable(unittest.TestCase):
+    """A locked workstation shows the lock screen, not Altium: no capture."""
+
+    def test_user_desktop_shown(self):
+        self.assertIsNone(wc.screen_unavailable("Default", False))
+
+    def test_lock_screen_over_the_default_desktop(self):
+        # Windows 10/11: the lock screen is drawn on the user's own desktop
+        self.assertIn("locked", wc.screen_unavailable("Default", True))
+
+    def test_secure_or_unreadable_desktop(self):
+        self.assertIn("Winlogon", wc.screen_unavailable("Winlogon", False))
+        self.assertIn("cannot be read", wc.screen_unavailable(None, False))
+
+
 if __name__ == "__main__":
     unittest.main()

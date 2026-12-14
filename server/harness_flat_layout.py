@@ -218,6 +218,7 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
         return str((c.get("parameters") or {}).get(name) or "") or "x" * 20
 
     conn_k: dict[str, int] = {}             # quarter turns given to each connector
+    conn_reserved_at: dict[str, list] = {}  # the places its clusters take, as last placed
 
     def conn_place(n: str, x: float, y: float) -> tuple[dict[str, Any], list] | None:
         """the request entry of the connector on node n with its connection point at (x, y),
@@ -243,7 +244,8 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
         vbox = _view_box(c, best, nx, ny)
         shown = [(name, t) for name, t in (c.get("texts") or {}).items() if not t.get("hidden")]
         boxes = [vbox] if vbox else [(min(x, nx) - 100, min(y, ny) - 100, max(x, nx) + 100, max(y, ny) + 100)]
-        boxes += reserved(d, best, (nx, ny))
+        conn_reserved_at[d] = reserved(d, best, (nx, ny))
+        boxes += conn_reserved_at[d]
         tx: dict[str, Any] = {}
         if vbox and conn_texts == "around":
             # designator just above the connector's picture, the other shown texts (comment,
@@ -673,8 +675,9 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
             anchor_new[n] = pos[n]
             anchor_k[n] = 0
             cp_at[n] = pos[n]
-    own_boxes = {d: conn_boxes.get(d, []) for d in anchor_new}
-    has_pic = {d for d in anchor_old if d in conns and _view_box(conns[d], 0, 0, 0)}
+    # a cluster keeps clear of its own connector's picture and texts too (one lying on the
+    # picture is a backdrop and stays); only the places its connector reserved are its own
+    own_boxes = {d: conn_reserved_at.get(d, conn_boxes.get(d, [])) for d in anchor_new}
 
     segs = [(p[i], p[i + 1]) for p in bundle_pts.values() for i in range(len(p) - 1)]
 

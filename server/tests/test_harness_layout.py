@@ -1631,6 +1631,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
                         "Manufacturer 1": "Acme",
                     },
                     "delete_parameters": ["OldCol"],
+                    "blank_parameters": ["Finish"],
                 }
             ],
             connection_points=[
@@ -1670,6 +1671,7 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
                 ["OBJPARAM", "UCOV1", "Comment", "SLEEVE-12"],
                 ["OBJPARAM", "UCOV1", "Description", "Braided Sleeve 12 mm"],
                 ["OBJPARAM", "UCOV1", "Manufacturer 1", "Acme"],
+                ["OBJPARAM", "UCOV1", "Finish", ""],
             ],
         )
         self.assertEqual(

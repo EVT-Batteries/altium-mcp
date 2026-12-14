@@ -7844,7 +7844,13 @@ async def get_screenshot(ctx: Context, target: str = None, view_type: str = None
         closed, warnings, and saved_path: the PNG as a file in the server's
         own folder, where the newest 50 captures are kept; copy it to use
         the image elsewhere) plus the PNG image.
+        Refused while the workstation is locked (the capture would show the lock
+        screen).
     """
+    unavailable = window_capture.screen_unavailable(
+        window_capture.input_desktop_name(), window_capture.lock_screen_shown())
+    if unavailable:
+        return json.dumps({"success": False, "error": f"No screenshot: {unavailable}"})
     if isinstance(zoom_to, str) and zoom_to.strip().lower() == "board":
         zoom_to = "board"
         target = target if target and target.strip() else "document"

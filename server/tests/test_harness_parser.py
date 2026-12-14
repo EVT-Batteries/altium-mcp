@@ -1499,6 +1499,76 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         # stale ones are still only reported
         self.assertIn("VoltageRating", res["stale_parameters"])
 
+    async def test_sync_harness_library_follows_the_dblib_field_options(self):
+        """D22 as Altium's update: the DbLib's Remove From Design 'Do not remove'
+        blanks an emptied column instead of deleting it; Update Values 'Do not
+        update' leaves a column's value as it is; Add To Design 'Do not add' adds
+        no parameter the object lacks"""
+        import harness_tools
+        from altium_files import read_altium_text
+        from csv_dblib import load_dblib
+        doc, fake = self._stale_fixture()
+        lib = doc.parent / "lib.DbLib"
+        lib.write_text(
+            lib.read_text(encoding="utf-8").replace(
+                "[DatabaseLinks]\n", "[DatabaseLinks]\nRemoveMode=1\nUpdateMode=2\nAddMode=2\n")
+            + "[FieldMap1]\nOptions=FieldName=wires.csv.Color|TableNameOnly=wires.csv|"
+              "FieldNameOnly=Color|ParameterName=Color|AddMode=1|RemoveMode=0|UpdateMode=0\n"
+              "[FieldMap2]\nOptions=FieldName=parts.csv.Manufacturer 1|TableNameOnly=parts.csv|"
+              "FieldNameOnly=Manufacturer 1|ParameterName=Manufacturer 1|AddMode=0|RemoveMode=0|"
+              "UpdateMode=1\n",
+            encoding="utf-8")
+        table = load_dblib(lib).tables["parts.csv"]
+        self.assertEqual((table.mode("Finish", "remove"), table.mode("manufacturer 1", "update")), (1, 1))
+        wires = doc.parent / "wires.csv"
+        wires.write_text(wires.read_text(encoding="utf-8") + "WB-20,20 AWG,Red,\n", encoding="utf-8")
+        fake["connectors"][0]["parameters"].update({"Finish": "Gold", "Manufacturer 1": "Typed"})
+        self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
+                None, document_path=str(doc), dblib_path=str(lib),
+                wire_designator_map={"W1": "WB-20"}))
+        lines = read_altium_text(self.spec_file).splitlines()
+        # emptied columns blanked, not deleted
+        self.assertIn("UPDATE_WIREPARAM|W1|Insulation|", lines)
+        self.assertIn("UPDATE_COMPPARAM|P1|Finish|", lines)
+        self.assertFalse(any(l.startswith("DELETE_") and l.endswith(("|Insulation", "|Finish"))
+                             for l in lines))
+        self.assertEqual(res["emptied_parameters_blanked"], {"Finish": ["P1"], "Insulation": ["W1"]})
+        self.assertEqual(res["emptied_parameters_deleted"], {})
+        # Color is not on W1 and must not be added; Manufacturer 1 keeps the typed value
+        self.assertFalse(any(l.startswith("UPDATE_WIREPARAM|W1|Color|") for l in lines))
+        self.assertFalse(any(l.startswith("UPDATE_COMPPARAM|P1|Manufacturer 1|") for l in lines))
+        self.assertEqual(res["held_by_field_options"], {"Color": ["W1"], "Manufacturer 1": ["P1"]})
+
+    async def test_sync_harness_library_sets_stripe_colours(self):
+        """'Secondary Color' / 'Tertiary Color' columns (Altium's names) become the wire's
+        parameters and its stripe drawing colours; an emptied stripe is deleted even when
+        the DbLib keeps blank values (an empty colour name is no stripe in Altium)"""
+        import harness_tools
+        from altium_files import read_altium_text
+        doc, fake = self._stale_fixture()
+        (doc.parent / "wires.csv").write_text(
+            "PartNumber,Gauge,Color,Secondary Color,Tertiary Color,Insulation\n"
+            "WB-22,22 AWG,Black,White,,PTFE\nWB-20,20 AWG,Red,,,PTFE\n", encoding="utf-8")
+        lib = doc.parent / "lib.DbLib"
+        lib.write_text(lib.read_text(encoding="utf-8").replace(
+            "[DatabaseLinks]\n", "[DatabaseLinks]\nRemoveMode=1\n"), encoding="utf-8")
+        fake["wires"].append({"designator": "W2", "parameters": {
+            "PartNumber": "WB-20", "Gauge": "20 AWG", "Secondary Color": "Green",
+            "Tertiary Color": "Blue"}})
+        self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
+        with patch("harness_tools.parse_wirdoc", return_value=fake):
+            res = json.loads(await harness_tools.sync_harness_library(
+                None, document_path=str(doc), dblib_path=str(lib)))
+        lines = read_altium_text(self.spec_file).splitlines()
+        self.assertIn("UPDATE_WIREPARAM|W1|Secondary Color|White", lines)
+        self.assertIn("WIRECOLOR|W1|0|16777215", lines)            # black, white stripe
+        self.assertIn("WIRECOLOR|W2|255", lines)
+        self.assertIn("DELETE_WIREPARAM|W2|Secondary Color", lines)
+        self.assertIn("DELETE_WIREPARAM|W2|Tertiary Color", lines)
+        self.assertNotIn("Secondary Color", res["stale_parameters"])
+
     async def test_sync_harness_library_deletes_all_stale_parameters(self):
         import harness_tools
         from altium_files import read_altium_text

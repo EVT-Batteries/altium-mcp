@@ -17,9 +17,68 @@ maximised window at 100 %), so the image is cut to the drawn frame
 
 The choices are pure functions here, tested without windows.
 """
+import ctypes
+import sys
 from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 Rect = Tuple[int, int, int, int]  # left, top, right, bottom
+
+DESKTOP_READOBJECTS = 0x0001
+UOI_NAME = 2
+
+
+def input_desktop_name() -> Optional[str]:
+    """The name of the desktop that receives input ("Default" while the user's
+    session is shown; "Winlogon" on the lock or sign-in screen), or None when
+    it cannot be opened (a locked workstation, a UAC prompt) or off Windows."""
+    if sys.platform != "win32":
+        return "Default"
+    user32 = ctypes.windll.user32
+    handle = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+    if not handle:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        needed = ctypes.c_ulong(0)
+        if not user32.GetUserObjectInformationW(
+            handle, UOI_NAME, buf, ctypes.sizeof(buf), ctypes.byref(needed)
+        ):
+            return None
+        return buf.value
+    finally:
+        user32.CloseDesktop(handle)
+
+
+LOCK_SCREEN_CLASS = "LockScreenBackstopFrame"
+
+
+def lock_screen_shown() -> bool:
+    """True while Windows shows its lock screen over the desktop: explorer's
+    full-screen LockScreenBackstopFrame window is visible (Windows 10/11 draw
+    the lock screen on the user's desktop, so the input desktop stays
+    "Default" and WTS may still report the session unlocked; measured
+    2026-12-14 on a locked Windows 11 session)."""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    hwnd = user32.FindWindowW(LOCK_SCREEN_CLASS, None)
+    return bool(hwnd) and bool(user32.IsWindowVisible(hwnd))
+
+
+def screen_unavailable(desktop_name: Optional[str], lock_screen: bool) -> Optional[str]:
+    """Why nothing of Altium can be captured, from the input desktop's name
+    (input_desktop_name) and lock_screen_shown(), or None: a capture would
+    copy the lock screen or a secure desktop instead of Altium."""
+    if lock_screen:
+        return ("the workstation is locked (Windows shows its lock screen): no Altium window "
+                "to capture; try again once the user's desktop is shown")
+    if desktop_name is None:
+        return ("the input desktop cannot be read (a locked workstation or a UAC prompt): no "
+                "Altium window to capture; try again once the user's desktop is shown")
+    if desktop_name.lower() != "default":
+        return (f"the input desktop is '{desktop_name}' (a sign-in or secure screen), not the "
+                "user's: no Altium window to capture")
+    return None
 
 
 def _area(rect: Rect) -> int:

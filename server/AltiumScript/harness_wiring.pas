@@ -2204,7 +2204,8 @@ begin
             end
             else if (Kind = 'WIRECOLOR') then
             begin
-                // WIRECOLOR|<WireDesignator>|<TColor>; empty designator = last wire placed
+                // WIRECOLOR|<WireDesignator>|<TColor>[|<secondary TColor>|<tertiary TColor>];
+                // empty designator = last wire placed; an empty colour is left as it is
                 WireDes := SpecField(Rec, 1);
                 if (WireDes = '') then
                     Obj := LastWire
@@ -2225,7 +2226,17 @@ begin
                         Misses.Add('wire:' + WireDes);
                 end
                 else
-                    Obj.Color := StrToInt(SpecField(Rec, 2));
+                begin
+                    if (SpecField(Rec, 2) <> '') then
+                        Obj.Color := StrToInt(SpecField(Rec, 2));
+                    // stripe colours (setters since 26.7); Altium draws them while the
+                    // wire carries a 'Secondary Color' / 'Tertiary Color' parameter
+                    if (SpecField(Rec, 3) <> '') then
+                        Obj.SetState_SecondaryColor(StrToInt(SpecField(Rec, 3)));
+                    if (SpecField(Rec, 4) <> '') then
+                        Obj.SetState_TertiaryColor(StrToInt(SpecField(Rec, 4)));
+                    Obj.GraphicallyInvalidate;
+                end;
             end
             else if (Kind = 'WIREKIND') or (Kind = 'WIREPARAMVIS') then
             begin

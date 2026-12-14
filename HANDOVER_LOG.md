@@ -1336,3 +1336,13 @@ instead of refusing; recheck D1-D12 on 26.12 before the review. Scratch project:
 - Step 6c (D24) pump build pruning; 7a (D25) WPF boxes named in the pre-check; 9 (D22) emptied
   database columns deleted by `sync_harness_library` (unit-tested only).
 Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays open in Altium.
+
+## 2026-12-14 night: D22 first version (superseded by the revised D22)
+
+- **D22 `sync_harness_library` deletes a database column the object's row leaves empty**
+  (`emptied_parameters_deleted`): on wires, connectors, coverings and layout labels (cavity parts
+  already dropped them). After a part change through `wire_designator_map` the old part's value
+  stayed in every column the new row has empty. Comment and Description are kept (Altium shows
+  the one; D1 governs the other), and so are the built-in wire properties. Alternative not taken:
+  reporting them under `stale_parameters` for the user to choose (they are not stale: the column
+  exists, the database says "no value", and the database is the source of truth).

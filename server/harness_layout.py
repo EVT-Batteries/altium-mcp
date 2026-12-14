@@ -2036,6 +2036,9 @@ def build_layout_spec(
         for pk, pv in (item.get("parameters") or {}).items():
             if pv is not None and str(pv).strip():
                 param_records.append(["OBJPARAM", cov_ref, str(pk), str(pv)])
+        for pname in item.get("blank_parameters") or []:
+            if str(pname).strip():
+                param_records.append(["OBJPARAM", cov_ref, str(pname).strip(), ""])
         for pname in item.get("delete_parameters") or []:
             if str(pname).strip():
                 param_records.append(["OBJDELPARAM", cov_ref, str(pname).strip()])
@@ -2100,6 +2103,9 @@ def build_layout_spec(
         for pk, pv in (item.get("parameters") or {}).items():
             if pv is not None and str(pv).strip():
                 param_records.append(["OBJPARAM", lbl_ref, str(pk), str(pv)])
+        for pname in item.get("blank_parameters") or []:
+            if str(pname).strip():
+                param_records.append(["OBJPARAM", lbl_ref, str(pname).strip(), ""])
         for pname in item.get("delete_parameters") or []:
             if str(pname).strip():
                 param_records.append(["OBJDELPARAM", lbl_ref, str(pname).strip()])

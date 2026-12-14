@@ -33,7 +33,16 @@ from typing import Any
 import altium_install
 import sheet_spec
 from altium_files import read_altium_text, write_altium_text
-from csv_dblib import color_to_tcolor, find_dblib, load_csv_table, load_dblib
+from csv_dblib import (
+    ADD_NEVER,
+    REMOVE_IF_BLANK,
+    UPDATE_ALWAYS,
+    UPDATE_NEVER,
+    color_to_tcolor,
+    find_dblib,
+    load_csv_table,
+    load_dblib,
+)
 from harness_flat_layout import FlatLayoutError, plan_flat_layout
 from harness_layout import (
     build_layout_spec,
@@ -147,6 +156,20 @@ def _param_pairs(params: dict | None) -> list[tuple[str, str]]:
         for k, v in (params or {}).items()
         if v is not None and str(v).strip()
     ]
+
+
+def _wire_color_line(designator: str, item: dict) -> str | None:
+    """The WIRECOLOR record of a wire entry: its drawing colour (tcolor) and
+    stripe colours (tcolor_secondary / tcolor_tertiary, TColor), each optional;
+    None when the entry gives none."""
+    values = [item.get(k) for k in ("tcolor", "tcolor_secondary", "tcolor_tertiary")]
+    while values and values[-1] is None:
+        values.pop()  # stripes not given: the record keeps its old form
+    if not values:
+        return None
+    return _spec_line(
+        "WIRECOLOR", designator, *("" if v is None else int(v) for v in values)
+    )
 
 
 def _wire_points(item: dict) -> list[int] | None:
@@ -672,6 +695,9 @@ async def add_harness_wiring(
                     "points": [16700, 8400, 11600, 8400, 11600, 13200, 6500, 13200],
                     "parameters": {"Gauge": "22 AWG", "Color": "Orange"},
                     "tcolor": 42495,                 # optional explicit drawing colour (TColor)
+                    # optional stripe colours (TColor); Altium draws a stripe while the wire
+                    # carries a "Secondary Color" / "Tertiary Color" parameter (give it too)
+                    "tcolor_secondary": 16777215,
                     "label_position": "above",       # "above" (default) or "below"
                     "designator_pos": [13500, 8415], # optional [x, y] in mils
                     "comment_pos": [13875, 8415]     # optional [x, y] in mils
@@ -1011,8 +1037,9 @@ async def add_harness_wiring(
             params["Border"] = w["border"]
         for pk, pv in _param_pairs(params):
             lines.append(_spec_line("WIREPARAM", pk, pv))
-        if w.get("tcolor") is not None:
-            lines.append(_spec_line("WIRECOLOR", "", int(w["tcolor"])))
+        line = _wire_color_line("", w)
+        if line:
+            lines.append(line)
         try:
             lines.extend(_wire_extra_lines("", w))
         except ValueError as e:
@@ -1096,10 +1123,13 @@ async def add_harness_wiring(
         w_des = str(wu.get("designator", "")).strip()
         for pk, pv in _param_pairs(wu.get("parameters")):
             lines.append(_spec_line("UPDATE_WIREPARAM", w_des, pk, pv))
+        for pk in wu.get("blank_parameters") or []:
+            lines.append(_spec_line("UPDATE_WIREPARAM", w_des, str(pk), ""))
         for pk in wu.get("delete_parameters") or []:
             lines.append(_spec_line("DELETE_WIREPARAM", w_des, str(pk)))
-        if wu.get("tcolor") is not None:
-            lines.append(_spec_line("WIRECOLOR", w_des, int(wu["tcolor"])))
+        line = _wire_color_line(w_des, wu)
+        if line:
+            lines.append(line)
         try:
             lines.extend(_wire_extra_lines(w_des, wu))
         except ValueError as e:
@@ -1234,6 +1264,8 @@ async def add_harness_wiring(
         c_des = str(cu.get("designator", "")).strip()
         for pk, pv in _param_pairs(cu.get("parameters")):
             lines.append(_spec_line("UPDATE_COMPPARAM", c_des, pk, pv))
+        for pk in cu.get("blank_parameters") or []:
+            lines.append(_spec_line("UPDATE_COMPPARAM", c_des, str(pk), ""))
         for pk in cu.get("delete_parameters") or []:
             lines.append(_spec_line("DELETE_COMPPARAM", c_des, str(pk)))
         for key, text in (("show_comment", "Comment"), ("show_designator", "Designator")):
@@ -2318,6 +2350,8 @@ NON_DATABASE_PARAMETERS = {
     "min. bending radius",
     "thickness",
     "include cut",
+    "secondary color",
+    "tertiary color",
 }
 
 
@@ -2327,9 +2361,24 @@ def _awg(text: str | None) -> str | None:
     return match.group(1) if match else None
 
 
-# Database columns never deleted for being empty in the row: Altium shows them
-# (Comment) or keeps them only until the next load (Description, D1)
+# Database columns Altium draws as a wire's stripes (SCHInterfaces.Consts
+# cSecondaryColorParameterName / cTertiaryColorParameterName) and the update keys
+# that carry their drawing colours
+STRIPE_COLUMNS = (("Secondary Color", "tcolor_secondary"), ("Tertiary Color", "tcolor_tertiary"))
+# an empty stripe colour is no stripe: Altium's SetState_SecondaryColorName('')
+# removes the parameter, so an emptied one is deleted, never blanked
+STRIPE_NAMES = {c.lower() for c, _ in STRIPE_COLUMNS}
+
+# Database columns never deleted or blanked for being empty in the row: Altium
+# shows them (Comment) or keeps them only until the next load (Description, D1)
 EMPTIED_KEPT = {"comment", "description"}
+
+
+def _table_mode(table: Any, column: str, kind: str, fallback: int) -> int:
+    """The DbLib field option of a column (csv_dblib.DbTable.mode); fallback
+    for a table without options (a test double)."""
+    mode = getattr(table, "mode", None)
+    return mode(column, kind) if mode else fallback
 
 
 def _stale_parameters(
@@ -2343,25 +2392,41 @@ def _stale_parameters(
     stale: dict[str, list[str]],
     stale_deleted: dict[str, list[str]],
     emptied: dict[str, list[str]],
+    blanked: dict[str, list[str]] | None = None,
+    to_blank: list[str] | None = None,
 ) -> list[str]:
     """The parameters of one synced object to delete, recording each in
     stale / stale_deleted / emptied under where. Stale: no column of its
     database table (a column renamed or deleted since the last sync, or a
-    part of another table), deleted only when delete_stale says so. Emptied
-    (only when new, the parameters its row gives, is passed): a column the
-    row leaves empty, always deleted, since the database is the source of
-    truth and after a part change it would keep the old part's value."""
+    part of another table), deleted only when delete_stale says so. A column
+    the row leaves empty (only when new, the parameters its row gives, is
+    passed) is handled as Altium's Update Parameters From Database does, by
+    the DbLib's field options (D22): Remove From Design "only if blank in
+    database" deletes it (emptied); otherwise, with Update Values on, its value
+    is blanked (appended to to_blank, recorded in blanked); else it stays."""
     columns = {c.lower() for c in table.columns}
     given = {n.lower() for n in (new or {})}
     to_delete = []
     for name in params:
         low = name.lower()
-        if low in not_stale:
+        if low in not_stale and not (low in STRIPE_NAMES and low in columns):
             continue
         if low in columns:
             if new is not None and low not in given and low not in EMPTIED_KEPT:
-                emptied.setdefault(name, []).append(where)
-                to_delete.append(name)
+                if (
+                    _table_mode(table, name, "remove", REMOVE_IF_BLANK) == REMOVE_IF_BLANK
+                    or low in STRIPE_NAMES
+                ):
+                    emptied.setdefault(name, []).append(where)
+                    to_delete.append(name)
+                elif (
+                    str(params[name] or "").strip()
+                    and _table_mode(table, name, "update", UPDATE_ALWAYS) == UPDATE_ALWAYS
+                    and to_blank is not None
+                ):
+                    to_blank.append(name)
+                    if blanked is not None:
+                        blanked.setdefault(name, []).append(where)
             continue
         if delete_stale is True or (delete_names is not None and low in delete_names):
             stale_deleted.setdefault(name, []).append(where)
@@ -2369,6 +2434,34 @@ def _stale_parameters(
         else:
             stale.setdefault(name, []).append(where)
     return to_delete
+
+
+def _apply_field_options(
+    where: str,
+    table: Any,
+    write: dict[str, str],
+    current: dict[str, str],
+    held: dict[str, list[str]],
+) -> None:
+    """Drop from write the database columns the DbLib's field options keep
+    out, as Altium's update does: Update Values "Do not update" for a
+    parameter the object has, Add To Design "Do not add" for one it lacks
+    (blank values are never written). The table's key column (the part link)
+    is always written. Each one dropped is recorded in held under where."""
+    columns = {c.lower() for c in getattr(table, "columns", [])}
+    key = str(getattr(table, "key", "")).lower()
+    have = {k.lower() for k in current}
+    for name in list(write):
+        low = name.lower()
+        if low not in columns or low == key:
+            continue
+        if low in have:
+            out = _table_mode(table, name, "update", UPDATE_ALWAYS) == UPDATE_NEVER
+        else:
+            out = _table_mode(table, name, "add", 0) == ADD_NEVER
+        if out:
+            del write[name]
+            held.setdefault(name, []).append(where)
 
 
 async def _sync_harness_from_library(
@@ -2416,17 +2509,23 @@ async def _sync_harness_from_library(
     stale: dict[str, list[str]] = {}
     stale_deleted: dict[str, list[str]] = {}
     emptied: dict[str, list[str]] = {}
+    blanked: dict[str, list[str]] = {}
+    held: dict[str, list[str]] = {}
 
     def stale_in(
-        where: str, table: Any, params: dict[str, str], new: dict[str, str] | None = None
+        where: str,
+        table: Any,
+        params: dict[str, str],
+        new: dict[str, str] | None = None,
+        to_blank: list[str] | None = None,
     ) -> list[str]:
         """Record the stale parameter names of one object; return those to delete.
         With new (the parameters its database row gives), a column of the table
-        the row leaves empty is deleted too (emptied): after a part change it
-        would keep the old part's value."""
+        the row leaves empty is deleted or blanked by the DbLib's field options
+        (D22): after a part change it would keep the old part's value."""
         return _stale_parameters(
             where, table, params, new, not_stale, delete_stale_parameters,
-            delete_names, stale, stale_deleted, emptied,
+            delete_names, stale, stale_deleted, emptied, blanked, to_blank,
         )
 
     wire_updates = []
@@ -2480,10 +2579,14 @@ async def _sync_harness_from_library(
             params["Source Table"] = table.name
             if src_lib:
                 params["Source Library"] = src_lib
+            _apply_field_options(des, table, params, wp, held)
             update: dict[str, Any] = {"designator": des, "parameters": params}
-            to_delete = stale_in(des, table, wp, params)
+            to_blank: list[str] = []
+            to_delete = stale_in(des, table, wp, with_aliases(table.parameters(row)), to_blank)
             if to_delete:
                 update["delete_parameters"] = to_delete
+            if to_blank:
+                update["blank_parameters"] = to_blank
             tcolor = color_to_tcolor(row.get("Color", ""), color_map)
             if tcolor is not None:
                 update["tcolor"] = tcolor
@@ -2491,6 +2594,18 @@ async def _sync_harness_from_library(
                 warnings.append(
                     f"{des}: no drawing colour for {row['Color']!r}; pass color_map"
                 )
+            # stripes: Altium's own parameter names, drawn while the wire carries them
+            for column, key in STRIPE_COLUMNS:
+                name = next((c for c in row if c.lower() == column.lower()), None)
+                if not name or not row[name] or name not in params:
+                    continue
+                stripe = color_to_tcolor(row[name], color_map)
+                if stripe is not None:
+                    update[key] = stripe
+                else:
+                    warnings.append(
+                        f"{des}: no drawing colour for {column} {row[name]!r}; pass color_map"
+                    )
             wire_updates.append(update)
 
     def library_parts(
@@ -2683,13 +2798,18 @@ async def _sync_harness_from_library(
                 for name, value in table.parameters(row).items()
                 if name in current and current[name] != value
             }
-            to_delete = stale_in(c["designator"], table, current, table.parameters(row))
-            if changed or to_delete:
+            _apply_field_options(c["designator"], table, changed, current, held)
+            to_blank = []
+            to_delete = stale_in(
+                c["designator"], table, current, table.parameters(row), to_blank
+            )
+            if changed or to_delete or to_blank:
                 component_updates.append(
                     {
                         "designator": c["designator"],
                         "parameters": changed,
                         "delete_parameters": to_delete,
+                        **({"blank_parameters": to_blank} if to_blank else {}),
                     }
                 )
 
@@ -2770,6 +2890,12 @@ async def _sync_harness_from_library(
         "emptied_parameters_deleted": {
             name: sorted(set(w)) for name, w in sorted(emptied.items())
         },
+        "emptied_parameters_blanked": {
+            name: sorted(set(w)) for name, w in sorted(blanked.items())
+        },
+        "held_by_field_options": {
+            name: sorted(set(w)) for name, w in sorted(held.items())
+        },
         "parameters_deleted_count": res_json.get("parameters_deleted", 0),
         "hidden_pin_cavity_parts_removed": hidden_parts,
         "unresolved": unresolved,
@@ -2815,13 +2941,19 @@ async def _sync_layout_from_library(
     stale: dict[str, list[str]] = {}
     stale_deleted: dict[str, list[str]] = {}
     emptied: dict[str, list[str]] = {}
+    blanked: dict[str, list[str]] = {}
+    held: dict[str, list[str]] = {}
 
     def stale_in(
-        where: str, table: Any, params: dict[str, str], new: dict[str, str] | None = None
+        where: str,
+        table: Any,
+        params: dict[str, str],
+        new: dict[str, str] | None = None,
+        to_blank: list[str] | None = None,
     ) -> list[str]:
         return _stale_parameters(
             where, table, params, new, not_stale, delete_stale_parameters,
-            delete_names, stale, stale_deleted, emptied,
+            delete_names, stale, stale_deleted, emptied, blanked, to_blank,
         )
 
     def build_param_update(
@@ -2841,7 +2973,11 @@ async def _sync_layout_from_library(
         params["Source Table"] = table.name
         if src_lib:
             params["Source Library"] = src_lib
-        to_delete = stale_in(where, table, current_params, params)
+        to_blank: list[str] = []
+        to_delete = stale_in(
+            where, table, current_params, with_aliases(table.parameters(row)), to_blank
+        )
+        _apply_field_options(where, table, params, current_params, held)
         update: dict[str, Any] = {
             "part_number": pn,
             "source_library": src_lib,
@@ -2850,6 +2986,8 @@ async def _sync_layout_from_library(
         }
         if to_delete:
             update["delete_parameters"] = to_delete
+        if to_blank:
+            update["blank_parameters"] = to_blank
         return update
 
     cov_updates = []
@@ -2986,6 +3124,12 @@ async def _sync_layout_from_library(
         "emptied_parameters_deleted": {
             name: sorted(set(w)) for name, w in sorted(emptied.items())
         },
+        "emptied_parameters_blanked": {
+            name: sorted(set(w)) for name, w in sorted(blanked.items())
+        },
+        "held_by_field_options": {
+            name: sorted(set(w)) for name, w in sorted(held.items())
+        },
         "parameters_deleted_count": res_json.get("parameters_deleted", 0),
         "unresolved": unresolved,
         "warnings": warnings,
@@ -3040,10 +3184,17 @@ async def sync_harness_library(
     - are listed under "stale_parameters" ({name: [objects]}) and kept. Ask the user whether to
     keep or delete them, then run again with delete_stale_parameters. The library link, Comment,
     Description, Net, SystemDesignUniqueId and Altium's built-in wire properties (Gauge,
-    Color, Border, Min. Bending Radius, Thickness, Include Cut) are never stale.
-    A column of the table that the object's database row leaves empty (e.g. after a part
-    change through wire_designator_map, the old part's value) is deleted from the object and
-    listed under "emptied_parameters_deleted" (Comment and Description are kept).
+    Color, Secondary / Tertiary Color, Border, Min. Bending Radius, Thickness, Include Cut) are
+    never stale. Database columns named "Secondary Color" / "Tertiary Color" also set the wire's
+    stripe drawing colours (names as for Color, color_map applies).
+    The .DbLib's field options (Field Mappings / Default Actions) apply as in Altium's
+    Update Parameters From Database: a column the object's database row leaves empty (e.g.
+    after a part change through wire_designator_map, the old part's value) is deleted
+    ("emptied_parameters_deleted") when Remove From Design is "only if blank in database",
+    else blanked ("emptied_parameters_blanked") when Update Values is on; Comment and
+    Description are kept. Update Values "Do not update" keeps an object's value, Add To Design
+    "Do not add" adds no parameter it lacks ("held_by_field_options"). Cavity parts are
+    replaced whole and take every column. A single CSV (no .DbLib) updates, adds and removes.
 
     Args:
         document_path: Target .WirDoc or .LdrDoc path. Required.
@@ -3079,7 +3230,8 @@ async def sync_harness_library(
             only reports them. Only ever applied to stale parameters.
 
     Returns:
-        str: JSON with counts, stale_parameters, stale_parameters_deleted, unresolved items,
+        str: JSON with counts, stale_parameters, stale_parameters_deleted,
+        emptied_parameters_deleted / _blanked, held_by_field_options, unresolved items,
         warnings and Altium's report.
     """
     if not document_path or not Path(document_path).exists():

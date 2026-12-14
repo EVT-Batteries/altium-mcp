@@ -22,6 +22,17 @@ from pathlib import Path
 # Columns that drive Altium's library lookup rather than describe the part
 SYSTEM_COLUMNS = {"Library Ref", "Library Path", "Footprint Ref", "Footprint Path"}
 
+# A DbLib's field options (Field Mappings tab: Update Values, Add To Design,
+# Remove From Design), as RT_Workspace's TParameterUpdateMode / AddMode /
+# RemoveMode store them: per field in [FieldMap<n>] Options, 0 there meaning
+# the library's Default Actions ([DatabaseLinks] UpdateMode / AddMode /
+# RemoveMode). A key missing everywhere: the values below, which are what the
+# tools did before they read the options (update, add, remove if blank).
+UPDATE_NEVER, UPDATE_ALWAYS = 1, 2
+ADD_NEVER, ADD_ALWAYS, ADD_IF_NOT_BLANK = 1, 2, 3
+REMOVE_NEVER, REMOVE_IF_BLANK = 1, 2
+MODE_FALLBACK = {"update": UPDATE_ALWAYS, "add": ADD_ALWAYS, "remove": REMOVE_IF_BLANK}
+
 
 @dataclass
 class DbTable:
@@ -33,6 +44,16 @@ class DbTable:
     system_columns: set[str] = field(default_factory=set)
     # Every column of the table, in file order
     columns: list[str] = field(default_factory=list)
+    # Field options: {column (lower case): {"update"|"add"|"remove": mode}}
+    # for columns whose field map sets one, and the library's defaults
+    field_modes: dict[str, dict[str, int]] = field(default_factory=dict)
+    default_modes: dict[str, int] = field(default_factory=lambda: dict(MODE_FALLBACK))
+
+    def mode(self, column: str, kind: str) -> int:
+        """The column's Update Values / Add To Design / Remove From Design
+        option (kind "update" / "add" / "remove"), its Default resolved."""
+        own = self.field_modes.get(column.lower(), {}).get(kind, 0)
+        return own or self.default_modes.get(kind) or MODE_FALLBACK[kind]
 
     def parameters(self, row: dict[str, str]) -> dict[str, str]:
         """The row's columns that become component parameters."""
@@ -101,7 +122,19 @@ def load_dblib(path: Path | str) -> DbLib:
     if not csv_dir.is_dir():
         csv_dir = path.parent
 
+    def as_mode(text: str | None) -> int:
+        try:
+            return int(text or 0)
+        except ValueError:
+            return 0
+
+    defaults = {
+        kind: as_mode(ini.get("DatabaseLinks", f"{kind.capitalize()}Mode", fallback=""))
+        or MODE_FALLBACK[kind]
+        for kind in MODE_FALLBACK
+    }
     system_columns: dict[str, set[str]] = {}
+    field_modes: dict[str, dict[str, dict[str, int]]] = {}
     for section in ini.sections():
         if not section.startswith("FieldMap"):
             continue
@@ -110,6 +143,13 @@ def load_dblib(path: Path | str) -> DbLib:
             for part in ini.get(section, "Options", fallback="").split("|")
             if "=" in part
         )
+        modes = {
+            kind: as_mode(opts.get(f"{kind.capitalize()}Mode")) for kind in MODE_FALLBACK
+        }
+        if any(modes.values()):
+            field_modes.setdefault(opts.get("TableNameOnly", ""), {})[
+                opts.get("FieldNameOnly", "").lower()
+            ] = {k: v for k, v in modes.items() if v}
         param = opts.get("ParameterName", "")
         if param.startswith("[") and param != "[Description]":
             system_columns.setdefault(opts.get("TableNameOnly", ""), set()).add(
@@ -128,6 +168,8 @@ def load_dblib(path: Path | str) -> DbLib:
             tables[name] = _read_csv_table(
                 table_path, name, system_columns.get(name, set())
             )
+            tables[name].field_modes = field_modes.get(name, {})
+            tables[name].default_modes = dict(defaults)
     return DbLib(path=path, name=path.name, tables=tables)
 
 
