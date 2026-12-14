@@ -325,7 +325,13 @@ Script setters (26.12, verified live): `Covering.SetState_CoveringType(n)`,
   the file must exist; then `GetComponentByName(Pattern)` and `SaveModelToFile(.brep)`. On
   failure it keeps the old stored lines (`context.OldData`), so a first failure stores an empty
   entry that blocks every later attempt. With a CSV DbLib whose footprints are found by
-  search path (no `Footprint Path` field), every drawing tested had an empty entry. The layout
+  search path (no `Footprint Path` field), every drawing tested had an empty entry. Why,
+  isolated live on 26.12 (2026-12-14, `GetLocalComponentPCBLibraryPath` called from DelphiScript
+  on the open harness document's server document, `Client.GetDocumentByPath`): with the empty
+  table name Draftsman passes, a multi-table CSV DbLib returns '' for every part; with the
+  table name the same call returns Altium's extracted footprint (`%TEMP%\~*.pcbcf`). The
+  lookup needs the table and Draftsman never gives it, so a `Footprint Path` field cannot help
+  and the stored projections stay (untested: a DbLib with one table). The layout
   drawing's physical views do not use this lookup (they store `LibraryPath=*` + `ModelName`).
 - **Projection frame** (`ProjectionByOCC.CalculateProjectionParams`, orthographic, visible
   edges only, lines only): dir / up = Top (0,0,1)/(0,1,0), Bottom (0,0,-1)/(0,1,0), Front

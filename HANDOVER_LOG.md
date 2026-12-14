@@ -1346,3 +1346,23 @@ Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays
   the one; D1 governs the other), and so are the built-in wire properties. Alternative not taken:
   reporting them under `stale_parameters` for the user to choose (they are not stale: the column
   exists, the database says "no value", and the database is the source of truth).
+
+## 2026-12-14 night (agent alone, user away; commits made at the user's request)
+
+- Documentation check of the agent's decisions against Altium's harness, DbLib and ActiveBOM
+  pages (table in `docs/DECISIONS.md`): D22 conflicted (Altium follows the DbLib's field
+  options) and was aligned; D3, D12, D21 agree; the rest is not covered by the docs.
+- Done: D22 aligned (field options, live on a scratch DbLib); wire stripe colours from
+  `Secondary Color` / `Tertiary Color` columns (D26, live: parameter and colour saved);
+  `get_screenshot` refuses on a locked workstation (D27, live while locked); `flat_layout`
+  keeps notes off their own connector's picture and texts (D28, reproduced offline, unit
+  test); `keep_aspect` on twists / shields / cables and `segment_view` on bundles (26.12,
+  live); moved connectors drag their wires (D29, live on a two-part connector, 16 wires);
+  D5 live on a multi-part connector.
+- Probes: manual bundle assignment through the harness utilities fails (Rt interface only);
+  Draftsman's footprint lookup fails with the empty table name it passes, works with the
+  table name; the flattened wiring diagram not exposed (nothing the file reader lacks).
+- Not done (need the user, a visual check, or risk a crash): pump hang test, hand
+  assignment, shown-view probe, transport robustness items, DraftsmanServer, upstream PRs.
+- Tests 979 passed, 7 skipped. Real documents untouched; scratch projects left open in Altium.
+
