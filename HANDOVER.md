@@ -10,7 +10,7 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 and D18-D20 **unreviewed**; D13-D17 accepted), approaches that failed (**don't retry them**) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**; D13-D20 accepted), approaches that failed, each tagged with the Altium build it was last tried on |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
 | [`references/wirdoc-format.md`](.agents/skills/altium-mcp-development/references/wirdoc-format.md) | File formats: wiring diagrams, layout drawings (26.12 additions), views, Draftsman |
@@ -42,7 +42,7 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 ## Waiting on the user
 
 1. **Restart the MCP server (or the IDE)** so the new code (routing port, bundle check) runs.
-2. Review D18-D20 (new on 2026-12-14) and the older unreviewed D1-D12 in `docs/DECISIONS.md`.
+2. Review the unreviewed D1-D12 in `docs/DECISIONS.md`.
 3. Close the scratch project `MCP_Test_Main26.PrjHar` in Altium's Projects panel.
 4. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 

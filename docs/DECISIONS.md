@@ -206,7 +206,7 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   (HANDOVER_LOG session 22). Live-checked on a scratch harness project. Not done: closing
   (closing a child subproject closes its whole `.PrjMbd`; the user closes projects).
 
-### 2026-12-14, Altium 26.12.2 review (reviewed and accepted by the user on 2026-12-14)
+### 2026-12-14, Altium 26.12.2 review (D13-D20 reviewed and accepted by the user on 2026-12-14)
 
 Review method and findings: `.agents/skills/altium-mcp-development/references/altium-upgrade.md`.
 
@@ -263,7 +263,10 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
 
 ## Approaches that failed (don't retry)
 
-- **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its
+Each entry names the Altium build it was last tried on: `[26.7]` = found on 26.7 or an
+earlier build and not retried since; `[26.12: ...]` = the result of a retry on 26.12.
+
+- [26.7] **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its
   ActiveBOM document** (2026-12-02): `import_harness_changes` raised "missing ActiveBOM
   document" boxes, again and again after each was closed (Altium had to be ended in Task
   Manager), and wedged the executor (`PcbDrawing:UpdateBoard`, no result after 180 s). The
@@ -271,53 +274,53 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   needs its `.BomDoc` too; better, test drawing imports on a project whose drawing was made
   there, with the user present.
 
-- WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil; `Internal_GetState_*`,
+- [26.7] WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil; `Internal_GetState_*`,
   `ShieldPinLocation`, `Obj.Designator` on twists/shields, `DatabaseTableName` on cables.
-- **Automatic router** (`reroute_harness_wiring`, removed session 8): stacked wires on shared
+- [26.7] **Automatic router** (`reroute_harness_wiring`, removed session 8): stacked wires on shared
   channels, ran channels through connector pins, looped same-side wires through bodies.
 - **LdrDoc (session 3):**
-  - `Doc.GetBundleContent` without argument: runtime error. `Doc.GetBundleContent(Bundle)` returned
+  - [26.7] `Doc.GetBundleContent` without argument: runtime error. `Doc.GetBundleContent(Bundle)` returned
     an object with 0 sub-lines for a bundle carrying no wires, and **crashed** (even `if X = nil`)
     for a bundle carrying wires. Don't use it; compute routes in Python.
-  - Covering `SetState_StartPointDistance` / `GetState_StartPointDistance` / `SetStartPoint` /
+  - [26.7] Covering `SetState_StartPointDistance` / `GetState_StartPointDistance` / `SetStartPoint` /
     `SetEndPoint` / `VerticesCount`: runtime errors (not in the script interface). Use
     `SetState_PhysicalStartPointDistance` / `...End...` inside `BeginUpdate` / `EndUpdate`.
-  - `CP.Designator` (connection point): runtime error; use the child designator (ObjectId 25).
-  - Ctrl+C on Altium's `TMessageForm` to read its text: copies nothing.
-  - `keybd_event` Ctrl+F3 without scan codes: ignored by Altium.
-  - `TStringList.AddObject(uid, Obj)` then `List.Objects[i]`: pauses the script; keep objects in
+  - [26.7] `CP.Designator` (connection point): runtime error; use the child designator (ObjectId 25).
+  - [26.7] Ctrl+C on Altium's `TMessageForm` to read its text: copies nothing.
+  - [26.7] `keybd_event` Ctrl+F3 without scan codes: ignored by Altium.
+  - [26.7] `TStringList.AddObject(uid, Obj)` then `List.Objects[i]`: pauses the script; keep objects in
     the sandbox `Obj*` variables or act inside the iterator loop.
 - **LdrDoc session 4:**
-  - Calling `SCHInterfaces` methods from DelphiScript (`Conn.GetMainPhysicalModel`,
+  - [26.7] Calling `SCHInterfaces` methods from DelphiScript (`Conn.GetMainPhysicalModel`,
     `UpdatePhysicalModel`, `AddImageParameter`, `SetState_IsMainModel`): runtime error. Only the
     `Rt_Schematic.ISch_*` members are callable, even though the objects implement the others.
-  - A new image parameter is never the main model by itself (`IsMainModel` defaults to False and
+  - [26.7] A new image parameter is never the main model by itself (`IsMainModel` defaults to False and
     its text is re-written from the data fields at every save, so `Text := '...MainModel=True'`
     is useless). Closing + reopening the **document** does not reload it from disk (no import
     runs); only closing + reopening the **project** does.
-  - Wire `LengthOffset`, `UserLength` / length type "user", `BundlesToGoThroughUniqueIds`: no
+  - [26.7] Wire `LengthOffset`, `UserLength` / length type "user", `BundlesToGoThroughUniqueIds`: no
     script setter anywhere (wire data `ISch_HarnessWireData` has only `SetState_Length`).
-  - `X2.EXE -REditScript:Stop` while Altium shows a modal .NET error: a second X2 starts and shows
+  - [26.7] `X2.EXE -REditScript:Stop` while Altium shows a modal .NET error: a second X2 starts and shows
     "There is another instance of running, but it is busy" - recovery then waits on that dialog.
 - **LdrDoc session 6:**
-  - Routing wires by connector (the parser before session 6): Altium routes by the pin ids a
+  - [26.7] Routing wires by connector (the parser before session 6): Altium routes by the pin ids a
     connection point lists, so the parser reported routes Altium did not have.
-  - New view + project reload + library update in **one** script run: .NET error. Rendering a
+  - [26.7] New view + project reload + library update in **one** script run: .NET error. Rendering a
     connector whose wires are routed while its new main view is shown without a picture: .NET
     error (`SchHarnessComponent.GetState_OwnBoundingRectangle`), and a file saved in that state
     crashes Altium on opening. Keep new views hidden until rendered; split into runs.
-  - Shell heredocs for patch scripts: the shell ate backslashes (`'\'` in Pascal anchors,
+  - [26.7] Shell heredocs for patch scripts: the shell ate backslashes (`'\'` in Pascal anchors,
     `\b` in paths). Write such scripts with the Write tool.
-- Sandbox (upstream's since session 10): scratch variables `S1..S9`, `I1..I9`, `B1..B3`,
+- [26.7] Sandbox (upstream's since session 10): scratch variables `S1..S9`, `I1..I9`, `B1..B3`,
   `F1..F4`, `Obj1..Obj9`, `List1..List3` (nil until you create them), `IntMan`, `DbDoc`; an
   undeclared name is refused before Altium runs. `GetFieldFromPipeString` not available.
-- Harness wire `ComponentKind` is no DelphiScript property ("Undeclared identifier"): use
+- [26.7] Harness wire `ComponentKind` is no DelphiScript property ("Undeclared identifier"): use
   `GetState_ComponentKind` / `SetState_ComponentKind` (session 12).
-- Passing a `TList` item straight into a typed routine parameter (`Proc(List[j], ...)`) paused the
+- [26.7] Passing a `TList` item straight into a typed routine parameter (`Proc(List[j], ...)`) paused the
   script; assign it to a variable first (session 12).
-- **Pump as one bundled script file with a sibling `.dfm`** (`RunScriptFile`, 2026-12-01):
+- [26.7] **Pump as one bundled script file with a sibling `.dfm`** (`RunScriptFile`, 2026-12-01):
   "Undeclared identifier: AmcpPumpForm"; a file run loads no form. **Pump started hidden**
   (hidden through VCL by its start procedure): no window to post to. **Form created in
   code** (no `.dfm`): not tried, run-time `OnClick` binding unverified and a wake into freed
   script code may crash X2.EXE. Use the generated script project.
-- `pdftoppm` missing; render PDF pages with `uv run --with pymupdf python -I -c "..."`.
+- [26.7] `pdftoppm` missing; render PDF pages with `uv run --with pymupdf python -I -c "..."`.
