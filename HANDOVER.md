@@ -23,7 +23,7 @@ anything.
 | Item | State |
 |---|---|
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`) tested; 26.7.1 still installed beside it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
-| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: `3b6afa4` (26.12 review, D13-D16), `2fc88ee` (`ALTIUM_MCP_EXE`, D17); not committed (2026-12-14): the exact routing port and the bundle check (D14, D18), the version gate (D19), snapped-label warnings (D20), the workaround recheck |
+| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed (2026-12-14): `3b6afa4` (26.12 review, D13-D16), `2fc88ee` (`ALTIUM_MCP_EXE`, D17), `b82d964` (exact routing port and bundle check D14 / D18, version gate D19, snapped-label warnings D20, workaround recheck) |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
 | Unit tests | 958 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
