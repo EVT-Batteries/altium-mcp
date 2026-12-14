@@ -10,7 +10,7 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D16 **unreviewed**), approaches that failed (**don't retry them**) |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D17 **unreviewed**), approaches that failed (**don't retry them**) |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
 | [`references/wirdoc-format.md`](.agents/skills/altium-mcp-development/references/wirdoc-format.md) | File formats: wiring diagrams, layout drawings (26.12 additions), views, Draftsman |
@@ -23,9 +23,8 @@ anything.
 | Item | State |
 |---|---|
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`) tested; 26.7.1 still installed beside it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
-| Branch | `feature/harness-support`, pushed up to `2526ad5` (2026-12-09) |
-| Not committed (2026-12-14) | Running Altium wins over the saved path (D13); routing through hand-assigned bundles (D14); `edit_harness_layout` `covering_type` / `closure_type` / `view_rotation` and their reads (D15, D16); skill scripts `decompile_altium.py`, `altium_api_diff.py`, `record_fields_diff.py`; docs |
-| Unit tests | 933 passed, 7 skipped (no Altium, no design files) |
+| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: the 26.12 review (`3b6afa4`: D13-D16) and `ALTIUM_MCP_EXE` (D17) |
+| Unit tests | 940 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -41,13 +40,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. **Restart the MCP server (or the IDE)** so the new code runs. The running server still holds
-   the old Altium path in memory and could launch the old 26.7 install while 26.12 runs;
-   `config.json` itself already names the 26.12 install.
-2. Review the unreviewed decisions D1-D16 in `docs/DECISIONS.md` (D13-D16 new on 2026-12-14).
-3. Close the scratch project `MCP_Test_AD26.PrjHar` (and old `MCP_Test_*` / `AmcpPump_<hash>`
-   script projects) in Altium's Projects panel.
-4. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
+1. **Restart the MCP server (or the IDE)** so the new code runs and reads `ALTIUM_MCP_EXE`.
+2. Review the unreviewed decisions D1-D17 in `docs/DECISIONS.md` (D13-D17 new on 2026-12-14).
+3. The user-present pump check (Next Steps 6), then decide on `DEFAULT_MODE = auto`.
 
 ## Next Steps
 
@@ -97,8 +92,8 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **One Altium operation at a time.** Announce "using Altium now" / "Altium free" around live
   bursts. On `executor_wedged: true` or "Altium did not start the command (not executed)", stop
   and ask the user to clear Altium.
-- **Several Altium builds installed**: the server follows the running one (D13);
-  `get_server_status` shows `altium_exe`. Files saved by 26.12 (wiring MinorVersion 12, layout
+- **Several Altium builds installed**: `ALTIUM_MCP_EXE` pins one (D17); without it the server
+  follows the running one (D13). `get_server_status` shows `altium_exe` and its source. Files saved by 26.12 (wiring MinorVersion 12, layout
   17) may not open in older builds.
 - **26.12-only setters** (`covering_type`, `closure_type`, `view_rotation`) are refused on older
   builds; any new 26.12 member must be guarded the same way (an unknown member pauses the script).

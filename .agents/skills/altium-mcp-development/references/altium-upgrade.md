@@ -32,8 +32,10 @@ its findings are at the end.
 Several builds can be installed side by side (`HKLM\SOFTWARE\Altium\Builds`: `Version`,
 `ProgramsInstallPath`); the old one is the baseline.
 
-1. **Paths**: the server drives the running Altium even when `config.json` names another
-   install (`altium_install.running_instead_of`); `get_server_status` shows `altium_exe`.
+1. **Paths**: `ALTIUM_MCP_EXE` (the MCP client's `env`) pins a build; without it the server
+   drives the running Altium even when `config.json` names another install
+   (`altium_install.running_instead_of`). `get_server_status` shows `altium_exe` and
+   `altium_exe_source`. Point the variable at the new install when moving to it.
 2. **Release notes**: `altium.com/documentation/altium-designer/public-release-notes` and
    `.../new` for every release since the baseline; harness, multi-board, Draftsman, scripting,
    file format, defaults changed.

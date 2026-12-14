@@ -316,6 +316,12 @@ def _tool(read_only: bool = False):
 class AltiumConfig:
     def __init__(self):
         self.altium_exe_path = ""
+        # Where altium_exe_path came from: "env" (ALTIUM_MCP_EXE, never saved),
+        # "config.json", "running" (a running Altium of another install) or
+        # "discovered"; config_exe_path is what config.json holds
+        self.exe_source = "config.json"
+        self.config_exe_path = ""
+        self.env_exe_problem = ""
         self.script_path = str(DEFAULT_SCRIPT_PATH)
         # "launch" | "pump" | "auto" as written in config.json (see
         # bridge_transport.resolve_mode); None when the file names none
@@ -330,6 +336,7 @@ class AltiumConfig:
                 with open(source, "r") as f:
                     config = json.load(f)
                 self.altium_exe_path = config.get("altium_exe_path", "")
+                self.config_exe_path = self.altium_exe_path
                 self.bridge_transport = config.get(bridge_transport.CONFIG_KEY)
                 # Only a hand-picked script project is persisted. A saved path
                 # that no longer exists (old install folder) falls back to the
@@ -355,7 +362,10 @@ class AltiumConfig:
         self.save_config()
 
     def _as_dict(self):
-        config = {"altium_exe_path": self.altium_exe_path}
+        # A path from ALTIUM_MCP_EXE is never written down: config.json keeps its own
+        from_env = getattr(self, "exe_source", "") == "env"
+        exe = self.config_exe_path if from_env else self.altium_exe_path
+        config = {"altium_exe_path": exe}
         # The default script project belongs to whichever install is running
         # (extension folder or a dev checkout), so it is never written down:
         # both share this file and must not steal each other's scripts.
@@ -377,6 +387,7 @@ class AltiumConfig:
             with open(CONFIG_FILE, "w") as f:
                 json.dump(config, f, indent=2)
             self._saved = config
+            self.config_exe_path = config["altium_exe_path"]
             logger.info(f"Saved configuration to {CONFIG_FILE}")
         except Exception as e:
             logger.error(f"Error saving configuration: {e}")
@@ -386,16 +397,32 @@ class AltiumConfig:
 
         Never asks the user, so it is safe at import time. Called again
         before commands, so an Altium started after the server, or one
-        updated to a new folder, is picked up without a restart. A running
-        Altium of another install replaces the saved path (an update to a
-        new folder leaves the old X2.EXE in place; launching it would start
-        a second, older Altium).
+        updated to a new folder, is picked up without a restart.
+        ALTIUM_MCP_EXE (the executable or its install folder) wins over
+        everything and is not saved. Otherwise a running Altium of another
+        install replaces the saved path (an update to a new folder leaves
+        the old X2.EXE in place; launching it would start a second, older
+        Altium).
         """
+        env_exe, problem = altium_install.exe_from_env()
+        if problem and problem != self.env_exe_problem:
+            logger.warning(f"{problem}; finding Altium without it")
+        self.env_exe_problem = problem
+        if env_exe:
+            if env_exe != self.altium_exe_path or self.exe_source != "env":
+                logger.info(f"Using Altium from {altium_install.ENV_VAR}: {env_exe}")
+            if self.exe_source != "env":
+                self.config_exe_path = self.altium_exe_path
+            self.altium_exe_path, self.exe_source = env_exe, "env"
+            return True
+        if self.exe_source == "env":
+            # The variable went away: back to what config.json holds
+            self.altium_exe_path, self.exe_source = self.config_exe_path, "config.json"
         running = altium_install.running_instead_of(self.altium_exe_path)
         if running:
             logger.info(f"Using the running Altium at {running} "
                         f"instead of {self.altium_exe_path or '(none saved)'}")
-            self.altium_exe_path = running
+            self.altium_exe_path, self.exe_source = running, "running"
             self.save_config()
             return True
         if self.altium_exe_path and os.path.exists(self.altium_exe_path):
@@ -404,7 +431,7 @@ class AltiumConfig:
         if not found:
             return False
         logger.info(f"Automatically found Altium at: {found}")
-        self.altium_exe_path = found
+        self.altium_exe_path, self.exe_source = found, "discovered"
         self.save_config()
         return True
 
@@ -439,6 +466,7 @@ class AltiumConfig:
                 filetypes=[("Executable files", "*.exe")],  # Only allow .exe files
                 initialdir="C:/Program Files/Altium"
             )
+            self.exe_source = "config.json"
 
             if not self.altium_exe_path:
                 logger.error("No Altium executable selected. Some functionality may not work.")
@@ -622,8 +650,9 @@ class AltiumBridge:
         what = missing()
         if what == "altium_exe_path":
             return (f"Altium Designer was not found (looked in the registry, at running "
-                    f"processes and under C:\\Program Files\\Altium). Set \"altium_exe_path\" "
-                    f"in {CONFIG_FILE} to the full path of X2.EXE, then retry. The folder "
+                    f"processes and under C:\\Program Files\\Altium). Set the "
+                    f"{altium_install.ENV_VAR} environment variable (or \"altium_exe_path\" "
+                    f"in {CONFIG_FILE}) to the full path of X2.EXE, then retry. The folder "
                     f"holding config.json can be changed with the ALTIUM_MCP_HOME "
                     f"environment variable.")
         if what == "script_path":
@@ -10018,6 +10047,9 @@ async def get_server_status(ctx: Context) -> str:
         "server_started": SERVER_STARTED,
         "altium_exe": altium_bridge.config.altium_exe_path,
         "script_path": altium_bridge.config.script_path,
+        "altium_exe_source": altium_bridge.config.exe_source,
+        **({"altium_exe_env_problem": altium_bridge.config.env_exe_problem}
+           if altium_bridge.config.env_exe_problem else {}),
         "altium_found": os.path.exists(altium_bridge.config.altium_exe_path),
         "script_found": os.path.exists(altium_bridge.config.script_path),
         "bridge_transport": await asyncio.to_thread(_transport_status),

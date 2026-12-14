@@ -94,6 +94,94 @@ class FindAltiumExeTest(unittest.TestCase):
             self.assertEqual(altium_install.find_altium_exe(), "")
 
 
+class ExeFromEnvTest(unittest.TestCase):
+    """ALTIUM_MCP_EXE: the executable or its install folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = os.path.join(self.tmp.name, "ADNew")
+        self.exe = _make_exe(self.folder)
+
+    def test_unset_gives_nothing(self):
+        self.assertEqual(altium_install.exe_from_env({}), ("", ""))
+        self.assertEqual(altium_install.exe_from_env({"ALTIUM_MCP_EXE": "  "}), ("", ""))
+
+    def test_executable_or_install_folder(self):
+        for value in (self.exe, self.folder, f'"{self.folder}"'):
+            path, problem = altium_install.exe_from_env({"ALTIUM_MCP_EXE": value})
+            self.assertEqual((os.path.normcase(path), problem), (os.path.normcase(self.exe), ""))
+
+    def test_missing_path_is_a_problem(self):
+        path, problem = altium_install.exe_from_env(
+            {"ALTIUM_MCP_EXE": os.path.join(self.tmp.name, "nothing")}
+        )
+        self.assertEqual(path, "")
+        self.assertIn("names no X2.EXE", problem)
+
+
+class DiscoverWithEnvTest(unittest.TestCase):
+    """AltiumConfig.discover_altium with ALTIUM_MCP_EXE set: it wins, and it
+    is never written into config.json."""
+
+    def setUp(self):
+        import json
+
+        import main
+
+        self.main, self.json = main, json
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.saved = _make_exe(os.path.join(self.tmp.name, "ADOld"))
+        self.chosen = _make_exe(os.path.join(self.tmp.name, "ADNew"))
+        self.config_file = os.path.join(self.tmp.name, "config.json")
+        with open(self.config_file, "w", encoding="utf-8") as f:
+            json.dump({"altium_exe_path": self.saved}, f)
+        for target, value in (
+            (main, {"CONFIG_FILE": __import__("pathlib").Path(self.config_file)}),
+            (altium_install, {"running_installs": lambda: []}),
+        ):
+            patcher = mock.patch.multiple(target, **value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def config_on_disk(self):
+        with open(self.config_file, encoding="utf-8") as f:
+            return self.json.load(f)["altium_exe_path"]
+
+    def test_env_wins_and_is_not_saved(self):
+        config = self.main.AltiumConfig()
+        with mock.patch.dict(os.environ, {"ALTIUM_MCP_EXE": self.chosen}):
+            self.assertTrue(config.discover_altium())
+            self.assertEqual(os.path.normcase(config.altium_exe_path), os.path.normcase(self.chosen))
+            self.assertEqual(config.exe_source, "env")
+            config.save_config()
+        self.assertEqual(self.config_on_disk(), self.saved)
+
+    def test_env_wins_over_a_running_altium(self):
+        config = self.main.AltiumConfig()
+        with mock.patch.dict(os.environ, {"ALTIUM_MCP_EXE": self.chosen}), \
+                mock.patch.object(altium_install, "running_installs", lambda: [self.saved]):
+            config.discover_altium()
+        self.assertEqual(os.path.normcase(config.altium_exe_path), os.path.normcase(self.chosen))
+
+    def test_bad_env_falls_back_and_says_why(self):
+        config = self.main.AltiumConfig()
+        with mock.patch.dict(os.environ, {"ALTIUM_MCP_EXE": os.path.join(self.tmp.name, "x")}):
+            self.assertTrue(config.discover_altium())
+        self.assertEqual(config.altium_exe_path, self.saved)
+        self.assertEqual(config.exe_source, "config.json")
+        self.assertIn("names no X2.EXE", config.env_exe_problem)
+
+    def test_unset_env_returns_to_config(self):
+        config = self.main.AltiumConfig()
+        with mock.patch.dict(os.environ, {"ALTIUM_MCP_EXE": self.chosen}):
+            config.discover_altium()
+        with mock.patch.dict(os.environ, {"ALTIUM_MCP_EXE": ""}):
+            config.discover_altium()
+        self.assertEqual((config.altium_exe_path, config.exe_source), (self.saved, "config.json"))
+
+
 class RunningInsteadOfTest(unittest.TestCase):
     """A saved path naming an install other than the running Altium."""
 

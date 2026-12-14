@@ -90,6 +90,23 @@ def scanned_installs(base: str = PROGRAM_FILES_ALTIUM) -> list:
     return [os.path.join(folder, "X2.EXE") for folder in folders]
 
 
+ENV_VAR = "ALTIUM_MCP_EXE"
+
+
+def exe_from_env(env=None) -> tuple:
+    """(X2.EXE path, problem) from ALTIUM_MCP_EXE: the executable or its
+    install folder. ('', '') when the variable is not set; ('', why) when it
+    names nothing usable."""
+    env = os.environ if env is None else env
+    value = str(env.get(ENV_VAR, "") or "").strip().strip('"')
+    if not value:
+        return "", ""
+    path = os.path.join(value, "X2.EXE") if os.path.isdir(value) else value
+    if os.path.isfile(path):
+        return os.path.abspath(path), ""
+    return "", f"{ENV_VAR}={value!r} names no X2.EXE (give the executable or its install folder)"
+
+
 def exe_version(exe: str) -> tuple:
     """(major, minor, patch, build) of an X2.EXE from its version resource,
     e.g. (26, 12, 2, 9); () when it cannot be read."""

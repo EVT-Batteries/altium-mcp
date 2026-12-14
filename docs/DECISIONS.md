@@ -231,6 +231,14 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   box is not modelled for non-quarter turns); `harness_flat_layout` and the drawing review then
   use the whole box. A free angle rounds to the nearest quarter turn for the rest.
 
+- **D17 `ALTIUM_MCP_EXE` pins the Altium build** (user request, 2026-12-14: change the path in
+  the MCP configuration, not in code or `config.json`). The executable or its install folder; it
+  wins over `config.json` and over a running Altium of another install (an explicit choice), is
+  never saved, and is read again before every command. A value naming no `X2.EXE` is logged and
+  reported (`altium_exe_env_problem`) and discovery carries on. Named like `ALTIUM_MCP_HOME` /
+  `ALTIUM_MCP_TRANSPORT`. Alternative not taken: refusing every command while the variable is
+  wrong (a typo would block the server; the status names it instead).
+
 ## Approaches that failed (don't retry)
 
 - **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its
