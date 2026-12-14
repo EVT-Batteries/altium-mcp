@@ -7,10 +7,13 @@ wire through the bundles between the connection points of its two ends (the
 shortest path unless the designer assigned another one) and derives the wire
 lengths from the bundle lengths.
 
-Record types (Altium 26.7, FileHeader stream; API ObjectId in brackets):
+Record types (Altium 26.7 to 26.12, FileHeader stream; API ObjectId in brackets):
   106 connector (81), 113 pin (88), 109 layout label (84),
   110 connection point (85), 111 bundle (86), 115 wire, 116 splice,
-  120 no-connect, 122 twist, 128 covering (104).
+  120 no-connect, 122 twist, 128 covering (104). Altium 26.12 adds records
+  that are not read here: 139-144 cavity library objects, 145 / 146 bundle
+  segment view and its items, 147 connection table, 149-152 dynamic symbols
+  and generic components.
 Every object copied from the wiring diagram carries WiringDiagramOriginUniqueId,
 the UniqueID of its .WirDoc original. Which components a connection point
 holds is stored in the compressed 'HarnessConnectionPointConnector' stream.
@@ -43,6 +46,48 @@ CP_STYLES = {0: "circle", 1: "square", 2: "insulator"}
 # THarnessWireLengthType: calculated = routed length + LengthOffset, user =
 # UserLength, mcad = LengthLong (what a script's SetState_Length sets)
 WIRE_LENGTH_TYPES = {0: "calculated", 1: "user", 2: "mcad"}
+# TCoveringType / TCoveringClosureType (Altium 26.12+): covering record fields
+# HarnessLayoutCoveringType / HarnessLayoutCoveringClosureType (0 is not stored)
+COVERING_TYPES = {
+    0: "brush", 1: "tubing", 2: "corrugated_tubing", 3: "spiral_wrap", 4: "tape",
+    5: "braiding",
+}
+COVERING_CLOSURES = {0: "standard", 1: "slit", 2: "shrinkable"}
+# THarnessBrush (HarnessLayoutBraidBrush): 1-3 are the black / yellow / red weaves
+
+
+# Names a caller may set -> stored value ("brush" is not settable: type 0 is
+# not stored, and Altium loads a covering without a type as tubing or braiding)
+COVERING_TYPE_VALUES = {v: k for k, v in COVERING_TYPES.items() if k}
+COVERING_CLOSURE_VALUES = {v: k for k, v in COVERING_CLOSURES.items()}
+VIEW_QUARTER_TURNS = {"eRotate90": 1, "eRotate180": 2, "eRotate270": 3}
+
+
+def _view_angle(view: dict[str, str]) -> float:
+    """A physical view's own rotation in degrees (0 <= angle < 360): its
+    RotationAngle (Altium 26.9+, free angle), else its quarter-turn Rotation
+    (files saved before; Altium falls back the same way)."""
+    try:
+        angle = float(view["RotationAngle"])
+    except (KeyError, ValueError):
+        angle = float("nan")
+    if angle != angle:  # NaN: not stored
+        angle = 90.0 * VIEW_QUARTER_TURNS.get(view.get("Rotation", ""), 0)
+    return round(angle % 360, 6)
+
+
+def covering_type(props: dict[str, str]) -> tuple[str, str]:
+    """(type, closure) of a covering record, as Altium loads it: without a
+    stored type (a file saved before 26.12, or type 0) a weave brush means
+    braiding and anything else tubing (SetCoveringTypeFromHarnessBrush)."""
+    closure = COVERING_CLOSURES.get(
+        int(props.get("HarnessLayoutCoveringClosureType", 0) or 0), "standard"
+    )
+    if "HarnessLayoutCoveringType" not in props:
+        weave = int(props.get("HarnessLayoutBraidBrush", 0) or 0) in (1, 2, 3)
+        return ("braiding" if weave else "tubing"), "standard"
+    value = int(props["HarnessLayoutCoveringType"] or 0)
+    return COVERING_TYPES.get(value, str(value)), closure
 # Copies of wiring-diagram objects: RECORD -> output key
 SYNCED_OBJECTS = {
     "116": "splices",
@@ -287,11 +332,11 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     """Layout drawing objects of a saved .LdrDoc.
 
     Coordinates are DXP units (1 = 10 mils), lengths are given in mils and mm.
-    Wire routes are computed the way Altium assigns wires by default: the
-    shortest bundle path between the connection points of the wire's two
-    ends (a wire routed differently by hand in Altium is not detected). The
-    wires of a twist must share a bundle, or Altium routes none of them
-    (their "unrouted_reason" says so).
+    Wire routes are computed the way Altium assigns them: the shortest bundle
+    path between the connection points of the wire's two ends that runs
+    through every bundle assigned to the wire by hand ("via_bundles", from
+    Altium's Assign Objects to Bundle). The wires of a twist must share a
+    bundle, or Altium routes none of them (their "unrouted_reason" says so).
     """
     raw = extract_ole_records(file_path, "FileHeader")
     records = raw[1:]
@@ -402,13 +447,19 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "part_number": _text(props, "DesignItemId"),
                 "source_library": _text(props, "SourceLibraryName"),
                 "unique_id": props.get("UniqueID", ""),
+                # Altium 26.10+: a label snapped to a bundle follows it
+                # (UniqueID here, bundle designator after the read)
+                "snapped_to": props.get("CoveredItemId", "") or None,
                 "parameters": {},
                 "texts": {},
             }
         elif rtype == "128" and not owned:
             count = int(props.get("CoveredItemsCount", 0) or 0)
+            kind, closure = covering_type(props)
             coverings[idx] = {
                 "designator": "",
+                "covering_type": kind,
+                "closure_type": closure,
                 "part_number": _text(props, "DesignItemId"),
                 "source_library": _text(props, "SourceLibraryName"),
                 "thickness": int(props.get("Thickness", 0) or 0),
@@ -458,6 +509,13 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "wire_uids": _uid_list(
                     props, "ConnectedWiresUniqueIdsCount", "ConnectedWireUniqueId"
                 ),
+                # a cable's bundles assigned by hand bind the wires without
+                # their own assignment
+                "via_bundle_uids": _uid_list(
+                    props,
+                    "BundlesToGoThroughUniqueIdsCount",
+                    "BundleToGoThroughUniqueId",
+                ),
             }
         elif rtype == "30" and owned and int(props["OwnerIndex"]) in image_views:
             image_views[int(props["OwnerIndex"])]["image"] = {
@@ -474,7 +532,12 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 # True: the stored picture shows no part (see image_stats)
                 image_views[int(props["OwnerIndex"])]["image"]["empty"] = stats["empty"]
             ext = stats.get("extent")
-            if ext:
+            # a view turned by a free angle (not a quarter turn): its picture's
+            # extent within the box is not modelled, so no content_half
+            free_angle = (
+                image_views[int(props["OwnerIndex"])].get("rotation_angle", 0) % 90 != 0
+            )
+            if ext and not free_angle:
                 # the visible part, about the box centre (DXP units): half width / height
                 # as drawn. Altium turns the stored picture with the connector (and the
                 # view's rotation); the image record's own Orientation does not follow
@@ -514,16 +577,19 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                     view = dict(
                         part.split("=", 1) for part in val.split("|") if "=" in part
                     )
+                    # the view's own rotation in degrees: RotationAngle (Altium
+                    # 26.9+, any angle) or else the quarter turn of Rotation
+                    angle = _view_angle(view)
                     # quarter turns the picture is drawn with: the connector's
-                    # orientation plus the view's own rotation
-                    view_turns[idx] = int(connectors[owner].get("orientation", 0) or 0) // 90 + {
-                        "eRotate90": 1, "eRotate180": 2, "eRotate270": 3
-                    }.get(view.get("Rotation", ""), 0)
+                    # orientation plus the view's own rotation (a free angle
+                    # rounds to the nearest quarter turn)
+                    view_turns[idx] = int(connectors[owner].get("orientation", 0) or 0) // 90 + round(angle / 90)
                     image_views[idx] = {
                         "name": view.get("ViewName", ""),
                         "type": view.get("ViewType", ""),
                         "side": view.get("ViewSide", ""),
                         "rotation": view.get("Rotation", ""),
+                        "rotation_angle": angle,
                         "zoom": view.get("Zoom", ""),
                         "main": view.get("MainModel") == "True",
                         # hidden views = the connector shows its symbol
@@ -603,6 +669,10 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 chain_ends += [bundle_by_uid[uid]["end1_uid"], bundle_by_uid[uid]["end2_uid"]]
         cov["items"] = items
         cov["start_at"], cov["end_at"] = _covering_ends(chain_ends, cp_by_uid)
+    for lab in labels.values():
+        snapped = lab["snapped_to"]
+        if snapped in bundle_by_uid:
+            lab["snapped_to"] = bundle_by_uid[snapped]["designator"] or snapped
 
     # Wire ends -> "J1.3" / "SP1", and their connection points
     def end_of(uid: str) -> tuple[str, str | None]:
@@ -622,15 +692,35 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             graph.setdefault(b["end1_uid"], []).append((weight, b["end2_uid"], b))
             graph.setdefault(b["end2_uid"], []).append((weight, b["end1_uid"], b))
 
+    def bundle_names(uids: list[str]) -> list[str]:
+        return [(bundle_by_uid[u]["designator"] or u) if u in bundle_by_uid else u for u in uids]
+
+    cable_via: dict[str, list[str]] = {}
+    for s in synced.values():
+        via = s.pop("via_bundle_uids")
+        if s["kind"] != "cables":
+            continue
+        s["via_bundles"] = bundle_names(via)
+        for uid in s["wire_uids"] if via else ():
+            cable_via.setdefault(uid, via)
+
     routes: dict[int, list[dict[str, Any]] | None] = {}
     for idx, w in wires.items():
         (end1, cp1), (end2, cp2) = end_of(w["end1_uid"]), end_of(w["end2_uid"])
         w["end1"], w["end2"] = end1, end2
-        w["via_bundles"] = [
-            (bundle_by_uid[u]["designator"] or u) if u in bundle_by_uid else u
-            for u in w.pop("via_bundle_uids")
-        ]
-        routes[idx] = _shortest_route(graph, cp1, cp2)
+        via_uids = w.pop("via_bundle_uids") or cable_via.get(
+            w["unique_id"], cable_via.get(w["origin_uid"], [])
+        )
+        w["via_bundles"] = bundle_names(via_uids)
+        # Bundles assigned by hand (Altium's "Assign Objects to Bundle"):
+        # Altium takes the shortest route that runs through all of them
+        required = {u for u in via_uids if u in bundle_by_uid}
+        routes[idx] = _shortest_route(graph, cp1, cp2, required)
+        if routes[idx] is None and required and _shortest_route(graph, cp1, cp2):
+            w["unrouted_reason"] = (
+                "no bundle path between its ends runs through all its assigned "
+                f"bundles ({', '.join(w['via_bundles'])})"
+            )
 
     # Altium routes the wires of a twist together: when their routes share no
     # bundle (they part at the connection point they start from), it routes
@@ -1197,6 +1287,8 @@ def build_layout_spec(
     errors: list[str] = []
     warnings: list[str] = []
     view_records: list[list[Any]] = []
+    # connector designator -> view rotation in degrees
+    expect_view_angles: dict[str, float] = {}
     expect_views: dict[str, str] = {}
 
     conns = {c["designator"]: c for c in layout["connectors"]}
@@ -1384,6 +1476,17 @@ def build_layout_spec(
                 render = view == "physical" and not _rendered_main_view(conn["views"])
                 view_records.append(["VIEW", conn["unique_id"], view, _flag(render)])
             expect_views[des] = view
+        if item.get("view_rotation") is not None:
+            try:
+                angle = round(float(item["view_rotation"]) % 360, 6)
+            except (TypeError, ValueError):
+                errors.append(f"connector '{des}': view_rotation must be degrees")
+                continue
+            if not conn["views"] and view != "physical":
+                errors.append(f"connector '{des}': view_rotation needs a physical view")
+                continue
+            view_records.append(["VIEWANGLE", conn["unique_id"], angle])
+            expect_view_angles[des] = angle
         # A connector's hidden parameters can be shown too: names unchecked
         text_records += _text_records(
             conn["unique_id"], item.get("texts"), f"connector '{des}'", errors
@@ -1714,6 +1817,8 @@ def build_layout_spec(
     covering_records: list[list[Any]] = []
     # covering (UniqueID, or designator of a new one) -> {"start"/"end": mm}
     expect_cov_offsets: dict[str, dict[str, float]] = {}
+    # covering -> {"covering_type" / "closure_type": name}
+    expect_cov_types: dict[str, dict[str, str]] = {}
     for item in coverings or []:
         key = item_key(item)
         if ambiguous(key):
@@ -1766,6 +1871,29 @@ def build_layout_spec(
                 *(refs if refs is not None else []),
             ]
         )
+        kinds = {}
+        for field, names in (
+            ("covering_type", COVERING_TYPE_VALUES),
+            ("closure_type", COVERING_CLOSURE_VALUES),
+        ):
+            if item.get(field) is not None:
+                name = str(item[field]).strip().lower().replace(" ", "_")
+                if name not in names:
+                    errors.append(
+                        f"covering '{key}': {field} must be one of {sorted(names)}"
+                    )
+                else:
+                    kinds[field] = name
+        if kinds:
+            covering_records.append(
+                [
+                    "COVTYPE",
+                    cov_ref,
+                    COVERING_TYPE_VALUES.get(kinds.get("covering_type"), ""),
+                    COVERING_CLOSURE_VALUES.get(kinds.get("closure_type"), ""),
+                ]
+            )
+            expect_cov_types[key if cov is None else cov["unique_id"]] = kinds
         if item.get("comment") is not None:
             param_records.append(["OBJPARAM", cov_ref, "Comment", str(item["comment"])])
         for pk, pv in (item.get("parameters") or {}).items():
@@ -1900,6 +2028,8 @@ def build_layout_spec(
             "views": expect_views,
             "wire_lengths": expect_lengths,
             "covering_offsets": expect_cov_offsets,
+            "covering_types": expect_cov_types,
+            "view_angles": expect_view_angles,
         },
     }
 
@@ -2027,6 +2157,26 @@ def check_layout(
                     f"covering {c['designator'] or key}: {side} offset is "
                     f"{c[f'{side}_offset']['mm']} mm in the saved drawing, not {mm} mm"
                 )
+    for key, kinds in expect.get("covering_types", {}).items():
+        c = coverings.get(key)
+        if c is None:
+            problems.append(f"covering {key}: not in the saved drawing")
+            continue
+        for field, name in kinds.items():
+            if c.get(field) != name:
+                problems.append(
+                    f"covering {c['designator'] or key}: {field} is {c.get(field)} "
+                    f"in the saved drawing, not {name}"
+                )
+    by_des = {c["designator"]: c for c in layout.get("connectors", [])}
+    for des, angle in expect.get("view_angles", {}).items():
+        views = (by_des.get(des) or {}).get("views") or []
+        wrong = [v["rotation_angle"] for v in views if abs(v.get("rotation_angle", 0) - angle) > 1e-3]
+        if not views or wrong:
+            problems.append(
+                f"connector {des}: view rotation is {wrong or 'not stored'} in the saved "
+                f"drawing, not {angle}"
+            )
     return problems, found
 
 
@@ -2034,11 +2184,18 @@ def _shortest_route(
     graph: dict[str, list[tuple[int, str, dict[str, Any]]]],
     start: str | None,
     goal: str | None,
+    required: set[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Bundles on the shortest path between two connection points ([] when
-    both ends share one), or None when no bundle path connects them."""
+    both ends share one), or None when no bundle path connects them.
+
+    required: bundle UniqueIDs the route must run through (a wire's bundles
+    assigned by hand); the shortest simple path holding all of them, or None.
+    """
     if not start or not goal:
         return None
+    if required:
+        return _shortest_route_through(graph, start, goal, required)
     if start == goal:
         return []
     best = {start: 0}
@@ -2057,3 +2214,44 @@ def _shortest_route(
                 tie += 1
                 heapq.heappush(queue, (nd, tie, nxt, path + [bundle]))
     return None
+
+
+# Simple paths searched for a wire with assigned bundles before giving up
+ROUTE_SEARCH_LIMIT = 200_000
+
+
+def _shortest_route_through(
+    graph: dict[str, list[tuple[int, str, dict[str, Any]]]],
+    start: str,
+    goal: str,
+    required: set[str],
+) -> list[dict[str, Any]] | None:
+    """Shortest simple bundle path from start to goal that holds every bundle
+    in required, or None. Layout bundle graphs are small (mostly trees), so
+    the simple paths are searched exhaustively, cut short by the best length
+    found so far and by ROUTE_SEARCH_LIMIT."""
+    best: list[Any] = [None, None]  # length, path
+    visited = {start}
+    path: list[dict[str, Any]] = []
+    steps = 0
+
+    def walk(node: str, dist: int) -> None:
+        nonlocal steps
+        steps += 1
+        if steps > ROUTE_SEARCH_LIMIT or (best[0] is not None and dist >= best[0]):
+            return
+        if node == goal:
+            if required <= {b["unique_id"] for b in path}:
+                best[0], best[1] = dist, list(path)
+            return
+        for weight, nxt, bundle in graph.get(node, []):
+            if nxt in visited:
+                continue
+            visited.add(nxt)
+            path.append(bundle)
+            walk(nxt, dist + weight)
+            path.pop()
+            visited.discard(nxt)
+
+    walk(start, 0)
+    return best[1]

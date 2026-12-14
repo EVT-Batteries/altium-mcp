@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+import harness_layout  # noqa: E402
 from harness_layout import (
     _follow_end,
     _wire_length,
@@ -1030,6 +1031,187 @@ class TestTwistRouting(unittest.TestCase):
         self.assertEqual(wires["W2"]["route"], ["UB6", "UB8"])
 
 
+class TestAssignedBundleRouting(unittest.TestCase):
+    """A wire's bundles assigned by hand (Altium 26.9+ Assign Objects to
+    Bundle, stored as BundleToGoThroughUniqueId<n> on the wire record) bind
+    its route: the shortest path that runs through all of them."""
+
+    # J1's connection point UCPJ reaches UCP4 directly (UB4) or by a detour
+    # over UCP6 (UB6 + UB7); UB9 joins two connection points off every path
+    LOOP: ClassVar = {
+        "UB4": ("UCPJ", "UCP4"),
+        "UB6": ("UCPJ", "UCP6"),
+        "UB7": ("UCP6", "UCP4"),
+        "UB9": ("UCPX", "UCPY"),
+    }
+
+    def parse(self, via=(), extra=()):
+        wire_via = {"BundlesToGoThroughUniqueIdsCount": str(len(via))}
+        wire_via.update({f"BundleToGoThroughUniqueId{i}": u for i, u in enumerate(via, 1)})
+        records = [
+            {"RECORD": "106", "UniqueID": "UJ1"},
+            {"RECORD": "113", "OwnerIndex": "0", "UniqueID": "UP1", "Designator": "1"},
+            {"RECORD": "120", "UniqueID": "UNC1", "Designator": "NC1"},
+            *[{"RECORD": "110", "UniqueID": cp}
+              for cp in ("UCPJ", "UCP4", "UCP6", "UCPX", "UCPY")],
+            {
+                "RECORD": "115",
+                "Name": "W1",
+                "UniqueID": "UW1",
+                "EndVertex1ConnectedObjectUniqueID": "UP1",
+                "EndVertex2ConnectedObjectUniqueID": "UNC1",
+                **wire_via,
+            },
+            *[
+                {
+                    "RECORD": "111",
+                    "UniqueID": uid,
+                    "LengthLong": "1000000",
+                    "EndVertex1ConnectedObjectUniqueID": a,
+                    "EndVertex2ConnectedObjectUniqueID": b,
+                }
+                for uid, (a, b) in self.LOOP.items()
+            ],
+            *extra,
+        ]
+        streams = {
+            "UCPJ": [{"uid": "UJ1", "pin_count": 1, "pins": ["UP1"]}],
+            "UCP4": [{"uid": "UNC1", "pin_count": 0, "pins": []}],
+        }
+        with (
+            patch("harness_layout.extract_ole_records", return_value=[{}, *records]),
+            patch("harness_layout.read_connection_point_streams", return_value=streams),
+        ):
+            layout = parse_ldrdoc("x.LdrDoc")
+        return layout, {w["designator"]: w for w in layout["wires"]}
+
+    def test_without_assignment_the_shortest_path_is_taken(self):
+        _, wires = self.parse()
+        self.assertEqual(wires["W1"]["route"], ["UB4"])
+        self.assertEqual(wires["W1"]["via_bundles"], [])
+
+    def test_assigned_bundle_forces_the_detour(self):
+        layout, wires = self.parse(via=["UB7"])
+        self.assertEqual(wires["W1"]["route"], ["UB6", "UB7"])
+        self.assertEqual(wires["W1"]["via_bundles"], ["UB7"])
+        self.assertEqual(layout["unrouted_wires"], [])
+        self.assertEqual(
+            {b["unique_id"]: b["wires"] for b in layout["bundles"]}["UB4"], []
+        )
+
+    def test_assignment_on_the_shortest_path_changes_nothing(self):
+        _, wires = self.parse(via=["UB4"])
+        self.assertEqual(wires["W1"]["route"], ["UB4"])
+
+    def test_assigned_bundle_off_every_path_leaves_the_wire_unrouted(self):
+        layout, wires = self.parse(via=["UB9"])
+        self.assertIsNone(wires["W1"]["route"])
+        self.assertEqual(layout["unrouted_wires"], ["W1"])
+        self.assertIn("assigned bundles (UB9)", unrouted_reasons(layout)["W1"])
+
+    def test_ids_that_are_not_bundles_are_ignored(self):
+        _, wires = self.parse(via=["UNOTABUNDLE"])
+        self.assertEqual(wires["W1"]["route"], ["UB4"])
+
+    def test_wire_without_assignment_follows_its_cable(self):
+        cable = {
+            "RECORD": "127", "UniqueID": "UCB1", "Designator": "CB1",
+            "ConnectedWiresUniqueIdsCount": "1", "ConnectedWireUniqueId1": "UW1",
+            "BundlesToGoThroughUniqueIdsCount": "1", "BundleToGoThroughUniqueId1": "UB7",
+        }
+        layout, wires = self.parse(extra=[cable])
+        self.assertEqual(wires["W1"]["route"], ["UB6", "UB7"])
+        self.assertEqual(layout["cables"][0]["via_bundles"], ["UB7"])
+
+
+class TestCoveringTypeAndViewRotationSpec(unittest.TestCase):
+    """covering_type / closure_type and view_rotation (Altium 26.12 script API)."""
+
+    def test_covering_type_record_and_check(self):
+        spec = build_layout_spec(
+            make_layout(),
+            coverings=[{"designator": "COV1", "covering_type": "Spiral wrap",
+                        "closure_type": "slit"}],
+        )
+        self.assertEqual(spec["errors"], [])
+        self.assertEqual(records_of(spec, "COVTYPE"), [["COVTYPE", "UCOV1", 3, 1]])
+        self.assertEqual(
+            spec["expect"]["covering_types"],
+            {"UCOV1": {"covering_type": "spiral_wrap", "closure_type": "slit"}},
+        )
+        saved = make_layout()
+        saved["coverings"][0].update(covering_type="spiral_wrap", closure_type="standard")
+        problems, _ = check_layout(saved, spec["expect"])
+        self.assertEqual(
+            problems,
+            ["covering COV1: closure_type is standard in the saved drawing, not slit"],
+        )
+
+    def test_closure_only_keeps_the_type(self):
+        spec = build_layout_spec(
+            make_layout(), coverings=[{"designator": "COV1", "closure_type": "standard"}]
+        )
+        self.assertEqual(records_of(spec, "COVTYPE"), [["COVTYPE", "UCOV1", "", 0]])
+
+    def test_unknown_or_brush_covering_type_is_refused(self):
+        for kind in ("brush", "velcro"):
+            spec = build_layout_spec(
+                make_layout(), coverings=[{"designator": "COV1", "covering_type": kind}]
+            )
+            self.assertIn("covering_type must be one of", spec["errors"][0])
+
+    def test_view_rotation_record_and_check(self):
+        spec = build_layout_spec(
+            make_layout(), connectors=[{"designator": "P1", "view_rotation": -30}]
+        )
+        self.assertEqual(spec["errors"], [])
+        self.assertEqual(records_of(spec, "VIEWANGLE"), [["VIEWANGLE", "UP1", 330.0]])
+        saved = make_layout()
+        saved["connectors"][1]["views"][0]["rotation_angle"] = 0.0
+        problems, _ = check_layout(saved, spec["expect"])
+        self.assertIn("connector P1: view rotation is [0.0]", problems[0])
+        saved["connectors"][1]["views"][0]["rotation_angle"] = 330.0
+        self.assertEqual(check_layout(saved, spec["expect"])[0], [])
+
+    def test_view_rotation_needs_a_physical_view(self):
+        spec = build_layout_spec(
+            make_layout(), connectors=[{"designator": "J1", "view_rotation": 45}]
+        )
+        self.assertIn("view_rotation needs a physical view", spec["errors"][0])
+
+
+class TestReleaseTwentySixTwelveFields(unittest.TestCase):
+    """Fields Altium 26.9-26.12 writes into a layout drawing."""
+
+    def test_covering_type_and_closure(self):
+        self.assertEqual(
+            harness_layout.covering_type(
+                {"HarnessLayoutCoveringType": "4", "HarnessLayoutCoveringClosureType": "2"}
+            ),
+            ("tape", "shrinkable"),
+        )
+        # type 1, closure 0 (not stored): tubing, standard
+        self.assertEqual(
+            harness_layout.covering_type({"HarnessLayoutCoveringType": "1"}),
+            ("tubing", "standard"),
+        )
+
+    def test_covering_without_type_is_derived_from_the_brush(self):
+        self.assertEqual(harness_layout.covering_type({}), ("tubing", "standard"))
+        self.assertEqual(
+            harness_layout.covering_type({"HarnessLayoutBraidBrush": "2"}),
+            ("braiding", "standard"),
+        )
+
+    def test_view_angle_prefers_rotation_angle(self):
+        angle = harness_layout._view_angle
+        self.assertEqual(angle({"Rotation": "eRotate90", "RotationAngle": "37.5"}), 37.5)
+        self.assertEqual(angle({"Rotation": "eRotate270"}), 270.0)
+        self.assertEqual(angle({"RotationAngle": "NaN", "Rotation": "eRotate180"}), 180.0)
+        self.assertEqual(angle({"RotationAngle": "-90"}), 270.0)
+        self.assertEqual(angle({}), 0.0)
+
+
 class TestCheckLayout(unittest.TestCase):
     def test_expected_and_lost_connections(self):
         before = make_layout()
@@ -1092,6 +1274,20 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.bridge.stop()
         self.parse.stop()
         self.tmp.cleanup()
+
+    async def test_covering_type_refused_on_an_older_altium(self):
+        import harness_tools
+
+        with patch("altium_install.exe_version", return_value=(26, 7, 1, 25)):
+            raw = await harness_tools.edit_harness_layout(
+                None,
+                document_path=str(self.doc),
+                coverings=[{"designator": "COV1", "covering_type": "tape"}],
+            )
+        data = json.loads(raw)
+        self.assertFalse(data["success"])
+        self.assertIn("need Altium 26.12 or newer", data["errors"][0])
+        self.mock_bridge.assert_not_awaited()
 
     async def test_writes_spec_and_verifies(self):
         import harness_tools

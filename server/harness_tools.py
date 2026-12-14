@@ -30,6 +30,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import altium_install
 import sheet_spec
 from altium_files import read_altium_text, write_altium_text
 from csv_dblib import color_to_tcolor, find_dblib, load_csv_table, load_dblib
@@ -1442,6 +1443,11 @@ async def edit_harness_layout(
             its pins in the layout get new UniqueIDs, wires stay linked). Refused, with
             nothing rendered, while a document of that project has unsaved changes. A new
             view's side and zoom are Altium's defaults (change them in Altium).
+            "view_rotation": degrees (any angle, counter-clockwise) turns the connector's
+            physical views by that free angle, as the Properties panel's Model Rotation
+            does (Altium 26.12+; refused on an older Altium), e.g. [{"designator": "P2",
+            "view_rotation": 30}]; it is added to the connector's own orientation.
+            get_harness_data reports views[].rotation_angle.
         rerender_views (list | str): Render the shown physical view of existing connectors
             again from their library part, e.g. ["P2", "J4"], "empty" (every connector
             whose stored picture shows no part: get_harness_data empty_physical_views) or
@@ -1485,6 +1491,10 @@ async def edit_harness_layout(
             order the bundles were drawn in: get_harness_data reports each covering's
             start_at / end_at connection points; inset the connector end with the
             offset of that side. "bundles" replaces the covered bundles.
+            "covering_type" (tubing, corrugated_tubing, spiral_wrap, tape, braiding) and
+            "closure_type" (standard, slit, shrinkable) set what Altium 26.12+ draws and
+            lists for it (refused on an older Altium); a new covering is tubing, standard.
+            get_harness_data reports both for every covering.
         layout_labels (list): New or existing layout labels, e.g.
             [{"designator": "L1", "text": "LABEL", "x": 10000, "y": 17300,
               "orientation": 0, "alignment": 1, "show_only_first_line": False,
@@ -1579,9 +1589,10 @@ async def edit_harness_layout(
     reports trunk, scale, extent, centered_by_mils and branches_not_clear (branches that
     found no clear lane; placed at their farthest try).
     Not supported (Altium's script interface has no setter): wire length offsets
-    ("Offset Length", calculated type), user-defined wire lengths and manual wire paths.
-    get_harness_data reports all of them once set in Altium (length_type, length_offset,
-    via_bundles, length).
+    ("Offset Length", calculated type), user-defined wire lengths and manual wire paths
+    (Altium's Assign Objects to Bundle). get_harness_data reports all of them once set in
+    Altium (length_type, length_offset, via_bundles, length) and routes wires through
+    their assigned bundles.
 
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
@@ -1627,6 +1638,15 @@ async def edit_harness_layout(
     except (KeyError, TypeError, ValueError, IndexError) as e:
         return json.dumps({"success": False, "error": f"invalid request: {e!r}"})
     rerender = _rerender_targets(layout, rerender_views, spec["errors"])
+    # Covering types and free view angles exist in Altium 26.12's script API
+    # only: on an older Altium the call would stop the script mid-edit
+    newer = sorted({r[0] for r in spec["records"]} & {"COVTYPE", "VIEWANGLE"})
+    version = altium_install.exe_version(altium_bridge.config.altium_exe_path)
+    if newer and version and version < (26, 12):
+        spec["errors"].append(
+            f"covering_type / closure_type / view_rotation need Altium 26.12 or newer; "
+            f"this Altium is {'.'.join(map(str, version))}"
+        )
     if spec["errors"]:
         return json.dumps(
             {"success": False, "errors": spec["errors"], "warnings": spec["warnings"]},
@@ -3242,10 +3262,14 @@ async def get_harness_data(
 
     A layout drawing (.LdrDoc) gives connectors (location, orientation, views, connection
     point), connection_points (objects held, bundles), bundles (points, length and drawn
-    length in mils and mm, end connection points, wires), coverings, layout_labels, wires
-    (ends as "P3.12" / "SP1", route = bundles on the shortest path between the connection
-    points of the two ends, routed_length), unrouted_wires, splices, twists and
-    no_connects. Every connector, connection point, bundle, covering and label lists its
+    length in mils and mm, end connection points, wires), coverings (with covering_type and
+    closure_type), layout_labels (snapped_to: the bundle a label follows, Altium 26.10+),
+    wires (ends as "P3.12" / "SP1", route = bundles on the shortest path between the
+    connection points of the two ends that runs through every bundle assigned to the wire
+    by hand, via_bundles, or else to its cable, as Altium routes them; routed_length),
+    unrouted_wires, splices, twists, cables and no_connects. A connector view gives its
+    rotation_angle (degrees, Altium 26.12's free Model Rotation; the quarter-turn rotation
+    of older files). Every connector, connection point, bundle, covering and label lists its
     texts (designator, comment, a bundle's length; a connector's shown parameters) with
     position, hidden flag and justification (the corner or edge the position names); a
     connection point's show_name is whether its Designator text is shown. Edit it with

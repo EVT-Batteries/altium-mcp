@@ -301,21 +301,15 @@ connector while Altium routes by pin, so it reported every wire routed while Alt
 Altium's documentation of its script API and file formats is thin. Read its code instead of
 guessing:
 
-- **Decompile** the .NET assemblies with ILSpy's command line (NuGet package `ilspycmd`, e.g.
-  9.0.0.7889; unzip the `.nupkg` and run it with the installed .NET 8 runtime, no SDK needed):
-  `dotnet <pkg>/tools/net8.0/any/ilspycmd.dll -p -o <out dir> <dll>`, then grep the C#. Keep
-  both outside any temp or session folder, which cleanups wipe: the package in
-  `~/.altium-mcp/decomp/ilspycmd/`, each assembly's output in `~/.altium-mcp/decomp/src/<assembly>/`
-  (look there first; decompile again after an Altium update, the code changes). Useful
-  assemblies in `C:\Program Files\Altium\ADAgile\System\`: `Altium.Sch.DataModel` (engine
-  objects, file import/export, physical models), `Altium.Har.Core` (wiring -> layout sync, bundle
-  content, BOM bridges), `Altium.Har.LayoutDrawing`, `InteractiveProperties.Providers.Harness.*`
-  (what the Properties panel does: the GUI's own way to change something), and
-  `Altium.Edp.Interfaces`. Draftsman (fabrication drawings) is an extension:
-  `C:\ProgramData\Altium\Altium Designer <...>\Extensions\Draftsman\Altium.Designer.PcbDrawing.dll`.
-- **Only `Rt_Schematic.ISch_*` members are callable from DelphiScript.** The objects also
-  implement `SCHInterfaces.*`, but calling those members is a runtime error. Check a member exists
-  in `Altium.Edp.Interfaces/Rt_Schematic/<interface>.cs` before probing it.
+- **Decompile** the .NET assemblies with `scripts/decompile_altium.py "<Altium install>"`
+  (ILSpy's `ilspycmd`; output in `~/.altium-mcp/decomp/src/<version>/<assembly>/`, look there
+  first), then grep the C#. Which assemblies hold what, and the **checklist for a new Altium
+  build** (release notes, `.rcs` diffs, `scripts/altium_api_diff.py`, source diffs, live smoke
+  test, `scripts/record_fields_diff.py`) with the last review's findings:
+  `references/altium-upgrade.md`.
+- **Only `Rt_*` members (`Rt_Schematic.ISch_*`, ...) are callable from DelphiScript.** The
+  objects also implement `SCHInterfaces.*`, but calling those members is a runtime error. Check a
+  member exists in `Altium.Edp.Interfaces/Rt_Schematic/<interface>.cs` before probing it.
 - **Map a .NET error dialog to its method.** The dialog says "Object reference not set to an
   instance of an object at <address>. <dll>, Base Address: <base>". The assemblies are
   ReadyToRun (precompiled), so `<address> - <base>` names a method:

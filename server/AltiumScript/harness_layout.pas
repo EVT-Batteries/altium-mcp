@@ -311,6 +311,9 @@ end;
 //   OBJPARAM|owner ref|name|value     OBJDELPARAM|owner ref|name
 //   CPASSOC|cp ref|part|library|table|description[|name|value...]
 //   VIEW|connector uid|physical or symbol|render 1/0
+//   VIEWANGLE|connector uid|degrees   (free rotation of its views, Altium 26.12+)
+//   COVTYPE|covering ref|type|closure (TCoveringType / TCoveringClosureType,
+//                                      '' = keep; Altium 26.12+)
 //   WIRELEN|wire data uid|length (0 = calculated from the bundles)
 //   TEXT|owner ref|text name|x|y|hidden 1/0  (designator, comment, length, ...)
 //   RELOADPROJECT                     (alone: close + reopen the project)
@@ -756,6 +759,22 @@ begin
                         CovUpdated := CovUpdated + 1;
                 end;
             end
+            else if (Kind = 'COVTYPE') then
+            begin
+                // What the Properties panel's Covering Type / Closure Type set;
+                // Altium keeps the covering's brush in step with the type
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj = nil) or (Obj.ObjectId <> 104) then
+                    Misses.Add('covering_type:' + SpecField(Rec, 1))
+                else
+                begin
+                    if (SpecField(Rec, 2) <> '') then
+                        Obj.SetState_CoveringType(StrToInt(SpecField(Rec, 2)));
+                    if (SpecField(Rec, 3) <> '') then
+                        Obj.SetState_CoveringClosureType(StrToInt(SpecField(Rec, 3)));
+                    Obj.GraphicallyInvalidate;
+                end;
+            end
             else if (Kind = 'LABEL') then
             begin
                 IsNew := (SpecField(Rec, 1) = '');
@@ -858,6 +877,37 @@ begin
                     end;
                     Obj.GraphicallyInvalidate;
                     ViewsChanged := ViewsChanged + 1;
+                end;
+            end
+            else if (Kind = 'VIEWANGLE') then
+            begin
+                // The Properties panel's Model Rotation: every view (image
+                // parameter) of the connector, its picture turned in place
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj = nil) or (Obj.ObjectId <> 81) then
+                    Misses.Add('connector_view_rotation:' + SpecField(Rec, 1))
+                else
+                begin
+                    n := 0;
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                    ChildIter := Obj.SchIterator_Create;
+                    ChildIter.AddFilter_ObjectSet(MkSet(100));
+                    Item := ChildIter.FirstSchObject;
+                    while (Item <> nil) do
+                    begin
+                        Item.SetState_RotationAngle(StrToFloat(SpecField(Rec, 2)));
+                        n := n + 1;
+                        Item := ChildIter.NextSchObject;
+                    end;
+                    Obj.SchIterator_Destroy(ChildIter);
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+                    if (n = 0) then
+                        Misses.Add('connector_view_rotation:' + SpecField(Rec, 1))
+                    else
+                    begin
+                        Obj.GraphicallyInvalidate;
+                        ViewsChanged := ViewsChanged + 1;
+                    end;
                 end;
             end
             else if (Kind = 'RENDER') then

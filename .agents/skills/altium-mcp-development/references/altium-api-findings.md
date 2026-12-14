@@ -186,7 +186,7 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
   the text "Covering" for every covering (`HarnessComponentBridgeToLayoutCovering.
   GetComponentDescription` returns `Resources.Covering`): no parameter changes that cell.
 - Script-facing interfaces are `Rt_Schematic.ISch_Harness*` in
-  `C:\Program Files\Altium\ADAgile\System\Altium.Edp.Interfaces.dll` (not the `SCH.*` SDK ones, not
+  `<Altium install>\System\Altium.Edp.Interfaces.dll` (not the `SCH.*` SDK ones, not
   `SCHInterfaces.*`). Dump members / signatures with the scratch scripts in §7
   (`dump_meta.ps1 <dll> '<type regex>' -Members`, `sig.ps1 <dll> '<type regex>' '<method regex>'`;
   ECMA type codes: 08 = I4, 0a = I8, 05 = U1, 02 = bool, 0e = string).
@@ -221,9 +221,8 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
     import runs once more; replaced again, nothing is saved.
 
 ## Physical views and wire lengths (session 4, from decompiling + live probes)
-Decompiled with ILSpy (`ilspycmd` 9.0 NuGet package run with the installed .NET 8 runtime:
-`dotnet <pkg>/tools/net8.0/any/ilspycmd.dll -p -o <out> <dll>`). Useful assemblies in
-`C:\Program Files\Altium\ADAgile\System\`: `Altium.Sch.DataModel` (engine objects, file format
+Decompiled with ILSpy (`scripts/decompile_altium.py`, `references/altium-upgrade.md`). Useful
+assemblies in `<Altium install>\System\`: `Altium.Sch.DataModel` (engine objects, file format
 `FileFormatV5`, `PhysicalModelUtils`, `SchPhysicalModelsOwnerImplementation`, `FootprintRetriever`,
 `SchDataImporterDocumentV5`), `Altium.Har.Core` (wiring -> layout sync), `Altium.Har.LayoutDrawing`
 (server document: `FileSave` -> `UpdatePhysicalModels` only embeds model files),

@@ -94,5 +94,47 @@ class FindAltiumExeTest(unittest.TestCase):
             self.assertEqual(altium_install.find_altium_exe(), "")
 
 
+class RunningInsteadOfTest(unittest.TestCase):
+    """A saved path naming an install other than the running Altium."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.old = _make_exe(os.path.join(self.tmp.name, "ADOld"))
+        self.new = _make_exe(os.path.join(self.tmp.name, "ADNew"))
+
+    def _running(self, paths):
+        if isinstance(paths, Exception):
+            def fail():
+                raise paths
+            return mock.patch.object(altium_install, "running_installs", fail)
+        return mock.patch.object(altium_install, "running_installs", lambda: list(paths))
+
+    def test_running_install_replaces_another_saved_one(self):
+        with self._running([self.new]):
+            self.assertEqual(altium_install.running_instead_of(self.old), self.new)
+
+    def test_saved_install_that_runs_is_kept(self):
+        with self._running([self.new, self.old]):
+            self.assertEqual(altium_install.running_instead_of(self.old.upper()), "")
+
+    def test_nothing_running_keeps_saved(self):
+        with self._running([]):
+            self.assertEqual(altium_install.running_instead_of(self.old), "")
+
+    def test_no_saved_path_takes_the_running_one(self):
+        with self._running([self.new]):
+            self.assertEqual(altium_install.running_instead_of(""), self.new)
+
+    def test_unreadable_process_list_keeps_saved(self):
+        with self._running(OSError("snapshot failed")):
+            self.assertEqual(altium_install.running_instead_of(self.old), "")
+
+    def test_running_path_that_does_not_exist_is_ignored(self):
+        gone = os.path.join(self.tmp.name, "gone", "X2.EXE")
+        with self._running([gone]):
+            self.assertEqual(altium_install.running_instead_of(self.old), "")
+
+
 if __name__ == "__main__":
     unittest.main()

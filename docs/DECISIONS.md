@@ -206,6 +206,31 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   (HANDOVER_LOG session 22). Live-checked on a scratch harness project. Not done: closing
   (closing a child subproject closes its whole `.PrjMbd`; the user closes projects).
 
+### 2026-12-14, Altium 26.12.2 review (taken without the user's review of the code: UNREVIEWED)
+
+Review method and findings: `.agents/skills/altium-mcp-development/references/altium-upgrade.md`.
+
+- **D13 A running Altium wins over the saved `altium_exe_path`** when the two differ
+  (`altium_install.running_instead_of`, `AltiumConfig.discover_altium`, saved to `config.json`).
+  An update into a new folder leaves the old `X2.EXE`, which still exists, so the saved path was
+  kept and launches would have started a second, older Altium. Alternatives not taken: the newest
+  registered build always (overrides a hand-picked older install even when that one runs);
+  in memory only (the next launch with no Altium running would start the old build again).
+- **D14 `parse_ldrdoc` routes a wire through its hand-assigned bundles** (`via_bundles`, else its
+  cable's): the shortest simple path holding all of them (exhaustive search, capped at
+  `ROUTE_SEARCH_LIMIT` paths; layout bundle graphs are small), else unrouted with a reason.
+  Mirrors `HarnessBundlesContentCollector` (26.12), which the Assign Objects to Bundle dialog
+  (26.9) feeds. Not verified against a layout with a real assignment (none exists yet); the tie
+  break between equal-length routes may differ from Altium's `HarnessBundlesRoute.CompareTo`.
+- **D15 Covering type / closure and free view rotation are written through the 26.12 script
+  setters, refused on older builds** (`COVTYPE` / `VIEWANGLE` records; version from X2.EXE's
+  version resource, `altium_install.exe_version`). An unknown member would pause the bridge
+  script mid-edit. "brush" (type 0) is not offered: 0 is not stored, and Altium loads a covering
+  without a type as tubing or braiding. Verified live on a scratch layout (saved file re-read).
+- **D16 A view turned by a free angle gets no `content_half`** (the picture's extent inside its
+  box is not modelled for non-quarter turns); `harness_flat_layout` and the drawing review then
+  use the whole box. A free angle rounds to the nearest quarter turn for the rest.
+
 ## Approaches that failed (don't retry)
 
 - **Draftsman import into a renamed scratch copy of a `.HarDwf` in a project without its

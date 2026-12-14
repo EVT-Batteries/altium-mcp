@@ -90,6 +90,55 @@ def scanned_installs(base: str = PROGRAM_FILES_ALTIUM) -> list:
     return [os.path.join(folder, "X2.EXE") for folder in folders]
 
 
+def exe_version(exe: str) -> tuple:
+    """(major, minor, patch, build) of an X2.EXE from its version resource,
+    e.g. (26, 12, 2, 9); () when it cannot be read."""
+    if not exe or not os.path.isfile(exe):
+        return ()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        version = ctypes.WinDLL("version", use_last_error=True)
+        size = version.GetFileVersionInfoSizeW(exe, None)
+        if not size:
+            return ()
+        buf = ctypes.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(exe, 0, size, buf):
+            return ()
+        info = ctypes.c_void_p()
+        length = wintypes.UINT()
+        if not version.VerQueryValueW(buf, "\\", ctypes.byref(info), ctypes.byref(length)):
+            return ()
+        # VS_FIXEDFILEINFO: dwSignature, dwStrucVersion, dwFileVersionMS, dwFileVersionLS
+        fields = ctypes.cast(info, ctypes.POINTER(wintypes.DWORD * 4)).contents
+        ms, ls = fields[2], fields[3]
+        return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+    except (OSError, AttributeError):
+        return ()
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def running_instead_of(saved: str) -> str:
+    """X2.EXE of a running Altium to use instead of saved, or '' to keep saved.
+
+    With several builds installed side by side (an update to a new folder
+    leaves the old one in place), a saved path can name an install other than
+    the Altium the user is running. Launching it would start a second Altium
+    instead of reaching the open one, so a running install wins over saved.
+    """
+    try:
+        running = [exe for exe in running_installs() if os.path.isfile(exe)]
+    except OSError:
+        return ""
+    if not running or (saved and any(_same_path(saved, exe) for exe in running)):
+        return ""
+    return running[0]
+
+
 def find_altium_exe() -> str:
     """X2.EXE of the newest Altium found, or '' if there is none."""
     for source in (registry_installs, running_installs, scanned_installs):

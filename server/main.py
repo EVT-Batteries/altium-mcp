@@ -54,6 +54,7 @@ from altium_files import (
     spec_with_long_library,
     write_altium_text,
 )
+import altium_install
 from altium_install import find_altium_exe
 from exchange_lock import ExchangeLock
 from harness_parser import (
@@ -385,8 +386,18 @@ class AltiumConfig:
 
         Never asks the user, so it is safe at import time. Called again
         before commands, so an Altium started after the server, or one
-        updated to a new folder, is picked up without a restart.
+        updated to a new folder, is picked up without a restart. A running
+        Altium of another install replaces the saved path (an update to a
+        new folder leaves the old X2.EXE in place; launching it would start
+        a second, older Altium).
         """
+        running = altium_install.running_instead_of(self.altium_exe_path)
+        if running:
+            logger.info(f"Using the running Altium at {running} "
+                        f"instead of {self.altium_exe_path or '(none saved)'}")
+            self.altium_exe_path = running
+            self.save_config()
+            return True
         if self.altium_exe_path and os.path.exists(self.altium_exe_path):
             return True
         found = find_altium_exe()

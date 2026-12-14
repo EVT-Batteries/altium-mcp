@@ -10,7 +10,7 @@ offset = address - base is an RVA; this maps it through the R2R runtime-function
 the method entry points to Type::Method.
 
     uv run .agents/skills/altium-mcp-development/scripts/r2r_method_at.py \
-        "C:/Program Files/Altium/ADAgile/System/Altium.Sch.DataModel.dll" 28B842
+        "<Altium install>/System/Altium.Sch.DataModel.dll" 28B842
 
 Several offsets may be given. Methods of generic instantiations are not resolved.
 """

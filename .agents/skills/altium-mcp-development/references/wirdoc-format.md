@@ -264,6 +264,27 @@ makes from the routed total (`HarnessComponentBridgeToLine`: sum of the route's 
 lengths + offset, or the fixed length) and which ignores a "Length" parameter on the wire.
 Fallback when the BOM has no row: `GetState_TotalLength`. So set branch lengths on bundles.
 
+### Altium 26.12 additions (decompiled `FileFormatV5` + a scratch layout saved by 26.12.2, 2026-12-14)
+
+The notes above still hold; 26.12 only adds. Header `MinorVersion`: wiring diagram 12 (was 11),
+layout drawing 17 (was 15).
+
+| Record | Field(s) | Meaning |
+|---|---|---|
+| 115 wire data | `BundlesToGoThroughUniqueIdsCount`, `BundleToGoThroughUniqueId<n>` (1-based) | bundles assigned by hand (Assign Objects to Bundle, 26.9+); also on cable data. Altium routes the wire on the shortest path holding all of them; a wire without its own list takes its cable's |
+| 115 wire data | `SecondaryColor`, `TertiaryColor`, `BorderColor` | wire stripe colours, copied from the wiring diagram on import |
+| 128 covering | `HarnessLayoutCoveringType` (0 brush, 1 tubing, 2 corrugated tubing, 3 spiral wrap, 4 tape, 5 braiding), `HarnessLayoutCoveringClosureType` (0 standard, 1 slit, 2 shrinkable), `HarnessLayoutBraidBrush` (0 none, 1-3 black / yellow / red weave) | bytes, 0 not stored. Without a type Altium loads tubing, or braiding for a weave brush; braiding writes a weave brush |
+| 41 image parameter (`LayoutDrawingSymbolModel*`) | `Text` keys `RotationAngle` (degrees, any angle), `CavityViewType`, `IsDefinedView` | `RotationAngle` replaces the quarter-turn `Rotation` key (still written; older files fall back to it). The picture is drawn at `RotationAngle` + the connector's orientation |
+| 30 image (the rendered picture) | `RotationAngle` | the picture's own turn |
+| 109 layout label | `CoveredItemId`, `RotationAngle`, `CoveredBundleDistanceToBundleStart` | the bundle a snapped label follows (26.10+) |
+| 121 / 122 / 127 shield / twist / cable (wiring diagram) | `KeepAspect` | stored **inverted**: `T` = free width / height, absent = fixed ratio |
+| 145 / 146 (new) | `Location`, `Radius`, `Zoom`; items: `HarnessSegmentItem*`, colours | bundle segment view (child of the bundle) and its wire items |
+| 139-144, 147-152 (new) | | cavity library objects, connection table, reference symbols, dynamic symbols, generic components |
+
+Script setters (26.12, verified live): `Covering.SetState_CoveringType(n)`,
+`SetState_CoveringClosureType(n)`; view (image parameter, ObjectId 100)
+`SetState_RotationAngle(degrees)` turns the stored picture in place, no re-render.
+
 ### Draftsman drawings (.HarDwf) (verified on Altium 26.7, 2026-10-29)
 
 - **Update from the layout**: Draftsman stores the BOM, wiring list and connection table data

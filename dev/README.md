@@ -3,7 +3,7 @@
 ## Safety rules
 
 - **Never save anything on the shared library drive.** It hosts the
-  company's shared symbol/footprint libraries and component database.
+  shared symbol/footprint libraries and component database.
   Reading is fine (config, symbol scans, SELECT queries); writing is not.
 - A script that opens a library to read a symbol makes that library the
   *current document*. Never register or add objects while a library is
@@ -11,6 +11,23 @@
   33 = `eSchLib`) and abort otherwise. `place_part_from_spec.pas` does this.
 
 Tools for developing new Altium API functionality. Not part of the MCP server.
+
+## What is here
+
+Since the MCP server gained its own sandbox (`run_altium_script`, `server/SandboxScript/`)
+and recovery, most of these are kept as references for how a technique was found.
+
+| File | Purpose |
+|---|---|
+| `sandbox_runner.py`, `sandbox/` | run a DelphiScript experiment in the standalone `dev/sandbox/Sandbox.PrjScr` (below) |
+| `unwedge.py` | stop a paused script (`-REditScript:Stop`) and confirm with a probe run |
+| `capture_window.py`, `render_sheet.py` | window capture and headless sheet render (below) |
+| `focus_probe.py` | measure whether / when a script launch takes the foreground |
+| `db_search.py` | read-only search of the database behind a `.DbLib` |
+| `make_part_spec.py`, `place_part_from_spec.pas`, `verify_placement.py` | place a DbLib part from a generated spec and check it against database-placed parts |
+| `dump_sheet.pas`, `netlist.py`, `overlap.py`, `check_connectivity.pas` | read-only sheet dump, pin-to-net map / compare, text-overlap audit, connectivity check |
+| `build_circuit.pas`, `duplicate_sheet.pas`, `harvest_param_placement.pas`, `verify_pin_convention.pas` | sheet rebuild and duplication experiments (`SHEET_DUPLICATION.md`, `SCHEMATIC_CONVENTIONS.md`) |
+| `altium_process_catalog.txt` | every registered Altium process (`server|command|summary`), enumerated live with `IClient.GetServerRecord` (2026-07); new builds add processes (the `.rcs` / `.ins` files in `<Altium install>\System\` list them) |
 
 ## Why
 
@@ -117,7 +134,7 @@ frame.
 Experiments cannot use constants/helpers defined in the production units
 (`REPLACEALL`, `TrimJSON`, `AddJSONProperty`, ...) - those live in
 `server/AltiumScript/*.pas`, which this project does not include. Declare
-what you need in `Sandbox.pas`. An undefined constant compiles fine and then
+what you need in `dev/sandbox/Sandbox.pas`. An undefined constant compiles fine and then
 kills the script at runtime.
 
 ## sandbox_runner.py
@@ -130,7 +147,7 @@ broken experiment can never break the working MCP tooling.
 python dev/sandbox_runner.py my_experiment.pas [timeout] [--auto-restart]
 ```
 
-- Injects the body between the BEGIN/END EXPERIMENT markers of `Sandbox.pas`
+- Injects the body between the BEGIN/END EXPERIMENT markers of `dev/sandbox/Sandbox.pas`
 - `SandboxLog()` flushes to disk after **every** call, so if the script dies
   silently the last logged step identifies the statement that killed it
 - Detects and closes both dialog classes Altium uses (`#32770` task dialogs
@@ -139,7 +156,7 @@ python dev/sandbox_runner.py my_experiment.pas [timeout] [--auto-restart]
   Altium work is lost), waits for readiness, and retries the experiment once
 
 Experiment body rules: assign findings to `ResultText`; Pascal has no inline
-declarations, so reuse the scratch variables declared in `Sandbox.pas`
+declarations, so reuse the scratch variables declared in `dev/sandbox/Sandbox.pas`
 (`S1..S5`, `I1..I5`, `B1`, `Obj1..Obj7`, `List1`, `List2`, `IntMan`, `DbDoc`)
 or add more there.
 
