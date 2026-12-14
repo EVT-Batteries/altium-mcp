@@ -627,6 +627,68 @@ def _rotation(item: dict) -> str:
     return "" if rot is None else str(int(rot) % 4)
 
 
+def _dragged_wires(
+    doc: dict[str, Any], moves: list[dict], skip: set[str]
+) -> tuple[list[dict], list[str]]:
+    """Reroutes that keep the wires on the pins of moved connectors, as Altium's
+    drag does: each wire end on a pin of a moved connector (or part) moves with
+    it, the rest of the wire stays (the end segment may turn diagonal). Without
+    them a moved connector leaves its wires' ends where they were, off its pins.
+    doc is parse_wirdoc of the saved sheet, moves the connectors entries (mils;
+    "drag_wires": False skips one), skip the wire designators the call places,
+    reroutes or removes. Returns (reroutes, designators of wires that could not
+    be dragged because their designator is not unique on the sheet)."""
+    shift_by_pin: dict[str, tuple[float, float]] = {}
+    shift_by_hot: dict[tuple[float, float], tuple[float, float]] = {}
+    for move in moves:
+        if move.get("drag_wires") is False:
+            continue
+        des = str(move.get("designator", "")).strip()
+        parts = [c for c in doc.get("connectors", []) if c["designator"] == des]
+        if move.get("part") not in (None, ""):
+            pid = _part_id(move["part"])
+            parts = [c for c in parts if c.get("current_part_id", 1) == pid]
+        if not parts:
+            continue
+        part = parts[0]  # as the script: the first part found without "part"
+        dx = int(move.get("x", 0)) - part["location"]["x"] * 10
+        dy = int(move.get("y", 0)) - part["location"]["y"] * 10
+        if not dx and not dy:
+            continue
+        for pin in part.get("pins", []):
+            shift_by_pin[pin["unique_id"]] = (dx, dy)
+            shift_by_hot[(pin["hot_end"]["x"], pin["hot_end"]["y"])] = (dx, dy)
+    if not shift_by_pin:
+        return [], []
+    names = [w["designator"] for w in doc.get("wires", [])]
+    reroutes: list[dict] = []
+    ambiguous: list[str] = []
+    for w in doc.get("wires", []):
+        pts = w.get("points") or []
+        if len(pts) < 4 or w["designator"] in skip:
+            continue
+        ends = []
+        for i, uid_key in ((0, "end_vertex1_conn_uid"), (len(pts) - 2, "end_vertex2_conn_uid")):
+            shift = shift_by_pin.get(w.get(uid_key) or "") or shift_by_hot.get((pts[i], pts[i + 1]))
+            if shift:
+                ends.append((i, shift))
+        if not ends:
+            continue
+        if names.count(w["designator"]) > 1:
+            ambiguous.append(w["designator"])
+            continue
+        mils = [round(v * 10) for v in pts]
+        for i, (dx, dy) in ends:
+            mils[i] += round(dx)
+            mils[i + 1] += round(dy)
+        entry: dict[str, Any] = {"designator": w["designator"], "points": mils}
+        for key in ("designator_pos", "comment_pos"):
+            if w.get(key):
+                entry[key] = [round(w[key]["x"] * 10), round(w[key]["y"] * 10)]
+        reroutes.append(entry)
+    return reroutes, sorted(set(ambiguous))
+
+
 def _wire_label_positions(item: dict, pts: list[int]) -> tuple[list, list]:
     from harness_check import label_positions
 
@@ -914,7 +976,11 @@ async def add_harness_wiring(
             "y": 8000}] (mils). A multi-part connector (each part its own object, e.g. a
             fuse holder's sockets 1-10 and 11-20) moves the part given by "part" ("A",
             "B", or 1, 2, ...); without it the first part found. associated_parts take
-            "part" the same way.
+            "part" the same way. The ends of the wires on a moved connector's pins move
+            with it, as Altium's drag does (the rest of each wire stays, so an end
+            segment may turn diagonal: re-route it), unless the call places, reroutes or
+            removes that wire, or the entry has "drag_wires": False (the ends then stay
+            off the pins). The result lists them under "wires_dragged".
         component_updates (list): Parameters to upsert on placed connectors/components, and
             names of parameters to delete from them, e.g.:
             [{"designator": "P1", "parameters": {"Max Operating Temperature": "105°C"},
@@ -1062,7 +1128,23 @@ async def add_harness_wiring(
         except ValueError as e:
             return json.dumps({"success": False, "error": str(e)})
 
-    for rr in reroutes or []:
+    # wires on the pins of moved connectors follow them (rubber band)
+    dragged: list[dict] = []
+    not_dragged: list[str] = []
+    if connectors and document_path and Path(document_path).is_file():
+        skip = {str(w.get("designator", "")).strip() for w in [*(wires or []), *(reroutes or [])]}
+        skip |= {
+            str(r.get("designator", "")).strip()
+            for r in remove_objects or []
+            if str(r.get("type", "")).lower() == "wire"
+        }
+        try:
+            dragged, not_dragged = _dragged_wires(
+                parse_wirdoc(str(Path(document_path).resolve())), connectors, skip
+            )
+        except (OSError, ValueError, KeyError) as e:
+            not_dragged = [f"(sheet not read: {e})"]
+    for rr in [*(reroutes or []), *dragged]:
         pts = _wire_points(rr)
         if pts is None:
             return json.dumps(
@@ -1332,6 +1414,14 @@ async def add_harness_wiring(
         _check_text_visibility(result, document_path, vis)
     if isinstance(result, dict) and (sheet_template or sheet_style):
         _check_sheet_template(result, document_path, template_path, sheet_style)
+    if isinstance(result, dict) and (dragged or not_dragged):
+        result["wires_dragged"] = sorted(r["designator"] for r in dragged)
+        if not_dragged:
+            result["wires_not_dragged"] = not_dragged
+            result.setdefault("warnings", []).append(
+                "wires_not_dragged: their designator is not unique on the sheet (or the "
+                "sheet could not be read); their ends stay where they were: reroute them"
+            )
     return json.dumps(result, indent=2)
 
 

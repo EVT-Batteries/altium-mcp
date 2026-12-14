@@ -154,7 +154,8 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   `component_updates[].show_comment` / `show_designator` (`COMP_TEXTVIS`, every part of a
   multi-part connector), checked against the saved file (parser `comment_hidden` /
   `designator_hidden`). Verified live on a scratch wiring diagram (three lug / flag connectors
-  hidden, the others untouched, no other record changed); a multi-part connector not tried.
+  hidden, the others untouched, no other record changed) and, 2026-12-14, on a two-part
+  connector (both parts hidden, nothing else changed).
 - **D6 Library file names split at '/' too** (`FileNameOf`), kept as a harmless guard: live, the
   old code already named a library opened by a `C:/...` path right, so it was not the cause.
 - **D8 Library tools pass `long_path(library_path)`** (`get_symbol_primitives`,
@@ -350,6 +351,18 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   connector's comment (seen live, 2026-12-14). Only the places the connector reserved for its
   own clusters are skipped now; a cluster lying on the picture from the start is a backdrop
   and stays, as before.
+- **D29 Moving a connector drags the wires on its pins** (`add_harness_wiring` `connectors`):
+  the bridge moves a connector with `MoveByXY`, which left every wire end on its pins where it
+  was, off the pins, and the saved sheet lost those attachments (found live 2026-12-14 on a
+  multi-part connector: 16 wires detached). The tool now reroutes, in the same call, each wire
+  with an end on a pin of a moved connector or part: that end moves with it, the rest stays,
+  as Altium's drag does (an end segment may turn diagonal; the routing procedure re-routes
+  it). Not for wires the call places, reroutes or removes; `"drag_wires": False` keeps the old
+  behaviour; a wire whose designator is not unique on the sheet is listed under
+  `wires_not_dragged` (`REROUTE` finds wires by designator). Verified live: 16 wires followed,
+  attachments and UniqueIDs unchanged, and moving back restored the sheet exactly.
+  Alternative not taken: moving the wire ends in the script (the Python reader already knows
+  each wire's pin, and the reroute record is verified).
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
@@ -432,7 +445,13 @@ and stays here for its history.
     data fields at every save, so `Text := '...MainModel=True'` is useless). Closing +
     reopening the **document** does not reload it from disk (no import runs); only closing +
     reopening the **project** does.
-  - [26.12: still fails, static] Wire `LengthOffset`, `UserLength` / length type "user",
+  - [26.12: fails, live] **`GetWorkspace.DM_GetHarnessCoreAccess.GetHarnessUtils.DataModelUtils`
+  for manual bundle assignment** (`CreateBundleAssignmentModel`, the model behind Assign Objects
+  to Bundle): the chain reaches the object (none nil), but `CreateBundleAssignmentModel` is
+  "Undeclared identifier": the class also implements `Rt_Schematic.ISch_HarnessDataModelUtils`,
+  and DelphiScript dispatches only that interface's members (`GetComponentSubPartsInfo`).
+  Same rule as every other `SCHInterfaces` call.
+- [26.12: still fails, static] Wire `LengthOffset`, `UserLength` / length type "user",
     `BundlesToGoThroughUniqueIds`: no script setter anywhere. `ISch_HarnessWireData` has
     `SetState_Length` and only getters for the hand-assigned bundles
     (`BundleToGoThroughUniqueId`, `...AssignmentsCount`); `ISch_HarnessUtils.DataModelUtils()`
