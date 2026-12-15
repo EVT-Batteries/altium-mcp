@@ -13,45 +13,73 @@ import re
 from typing import Any
 
 # edit_harness_drawing operations Altium's Draftsman API can apply itself
-# (drawing_edit): an item's location, a text item's text. Others have no
-# setter, or a setter that refreshes nothing (a component view's designator
-# keeps its old projection), and stay file edits.
-API_OPS = frozenset({"move_item", "set_text", "refresh_template"})
+# (drawing_edit): an item's location, a text item's text, a note element's
+# text, a connection table's component, a layout / wiring view's border and
+# auto size, a page's template refresh. Others have no setter, or a setter
+# that refreshes nothing (a component view's designator keeps its old
+# projection), and stay file edits.
+API_OPS = frozenset({"move_item", "set_text", "set_note_text", "set_table_component",
+                     "set_view_options", "refresh_template"})
 # ... of which these only Altium can do (the file route refuses them)
 API_ONLY_OPS = frozenset({"refresh_template"})
 
+# Draftsman's MeasurementSystem enum (MeasurementSystemV2 in the file, 26.12)
+# and one unit in mm (MeasurementUtils): the API reads and writes locations
+# and sizes in the drawing's unit, the tools in mm.
+UNITS = ("mm", "mil", "in", "cm", "m", "ft")
+MM_PER_UNIT = {"mm": 1.0, "mil": 0.0254, "in": 25.4, "cm": 10.0, "m": 1000.0, "ft": 304.8}
+# the older MeasurementSystem element (read when V2 is missing or unknown)
+_LEGACY_UNITS = {"Metric": "mm", "Imperial": "mil", "Inches": "in"}
 
-def drawing_in_mm(xml: str) -> bool:
-    """True when the drawing's measurement system is millimetres (the API
-    reads and writes positions in the drawing's unit; the tools use mm).
-    MeasurementSystemV2 is Draftsman's MeasurementSystem enum (0 =
-    Millimeters); older files give only MeasurementSystem (Metric)."""
+
+def drawing_unit(xml: str) -> str:
+    """The drawing's measurement unit, as Draftsman reads it on load:
+    MeasurementSystemV2 when it names a unit, else the older
+    MeasurementSystem, else mm (Draftsman's default)."""
     m = re.search(r"<MeasurementSystemV2>(\d+)</MeasurementSystemV2>", xml)
-    if m:
-        return m.group(1) == "0"
+    if m and int(m.group(1)) < len(UNITS):
+        return UNITS[int(m.group(1))]
     m = re.search(r"<MeasurementSystem>(\w+)</MeasurementSystem>", xml)
-    return bool(m) and m.group(1) == "Metric"
+    return _LEGACY_UNITS.get(m.group(1), "mm") if m else "mm"
 
 
-def edit_records(results: list[dict[str, Any]]) -> list[list[Any]]:
+def _to_unit(mm: Any, unit: str) -> str:
+    # 9 decimals: 1e-9 m or ft is still far below Draftsman's precision
+    return f"{float(mm) / MM_PER_UNIT[unit]:.9f}"
+
+
+def edit_records(results: list[dict[str, Any]], unit: str = "mm") -> list[list[Any]]:
     """drawing_edit records for the results of apply_operations (API_OPS
-    only): ["MOVE", id, x_mm, y_mm] and ["TEXT", id, text]."""
+    only), positions converted into the drawing's unit: ["MOVE", id, x, y],
+    ["TEXT", id, text], ["NOTE", id, index (0-based), text],
+    ["COMPONENT", id, designator], ["BORDER" | "AUTOSIZE", id, 0 | 1],
+    ["TEMPLATE", page, path]."""
     records: list[list[Any]] = []
     for r in results:
-        if r.get("op") == "move_item":
-            records.append(["MOVE", r["item_id"], f"{float(r['x_mm']):.4f}", f"{float(r['y_mm']):.4f}"])
-        elif r.get("op") == "set_text":
+        op = r.get("op")
+        if op == "move_item":
+            records.append(["MOVE", r["item_id"], _to_unit(r["x_mm"], unit), _to_unit(r["y_mm"], unit)])
+        elif op == "set_text":
             records.append(["TEXT", r["item_id"], str(r.get("text", ""))])
-        elif r.get("op") == "refresh_template":
+        elif op == "set_note_text":
+            records.append(["NOTE", r["item_id"], int(r["index"]) - 1, str(r.get("text", ""))])
+        elif op == "set_table_component":
+            records.append(["COMPONENT", r["item_id"], str(r.get("component", ""))])
+        elif op == "set_view_options":
+            for key, kind in (("show_border", "BORDER"), ("auto_size", "AUTOSIZE")):
+                if key in r:
+                    records.append([kind, r["item_id"], 1 if r[key] else 0])
+        elif op == "refresh_template":
             records.extend(["TEMPLATE", pg["page"], pg["template"]] for pg in r["pages"])
         else:
-            raise ValueError(f"{r.get('op')} is no Altium API operation")
+            raise ValueError(f"{op} is no Altium API operation")
     return records
 
 # TBoardViewSide, in the order of harness_drawing.VIEW_SIDES
 VIEW_SIDES = ("Top", "Bottom", "Left", "Right", "Front", "Back")
 # TDrawingDocumentItemType ordinals the check looks at more closely
-COMPONENT_VIEW, CONNECTION_TABLE, TEXT = 41, 40, 21
+COMPONENT_VIEW, CONNECTION_TABLE, TEXT, NOTE = 41, 40, 21, 16
+WIRING_VIEW, LAYOUT_VIEW = 37, 38
 POSITION_TOLERANCE_MM = 0.01
 
 
@@ -75,22 +103,40 @@ def _close(a: Any, b: Any) -> bool:
         return False
 
 
-def compare_items(review: dict[str, Any], altium: dict[str, Any]) -> dict[str, Any]:
+def _lines(text: Any) -> str:
+    # the bridge's JSON gives a CRLF line break as "\n"; the file keeps CRLF
+    return str(text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _in_mm(item: dict[str, Any], unit: str) -> dict[str, Any]:
+    scale = MM_PER_UNIT[unit]
+    out = dict(item)
+    for key in ("x", "y", "width", "height"):
+        try:
+            out[key] = float(item[key]) * scale
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+def compare_items(review: dict[str, Any], altium: dict[str, Any], unit: str = "mm") -> dict[str, Any]:
     """altium_check for get_harness_drawing_data(live=True).
 
-    review: review_drawing of the saved file; altium: the drawing_items result.
+    review: review_drawing of the saved file; altium: the drawing_items result,
+    its locations and sizes in the drawing's unit (drawing_unit).
     Compares, per item the file lists: page, position and size (mm; a size
     only when both sides give one: Altium gives none for texts, the file none
     for an empty component view), title (when both give one), a component
-    view's designator and side, a connection table's component, a text's
-    text. Callouts have no position in the file and are compared by presence.
+    view's designator and side, a connection table's component, a layout /
+    wiring view's border and auto size, a text's text, a note's element texts.
+    Callouts have no position in the file and are compared by presence.
     """
     if not altium.get("open"):
         return {"checked": False, "open": False,
                 "note": "the drawing is not open in Altium: only the saved file was read"}
     file_items = {str(it["id"]): (page.get("page"), it)
                   for page in review.get("pages", []) for it in page.get("items", [])}
-    live = {str(it.get("id")): it for it in altium.get("items", [])}
+    live = {str(it.get("id")): _in_mm(it, unit) for it in altium.get("items", [])}
     differences: list[dict[str, Any]] = []
 
     def differ(item_id: str, field: str, saved: Any, held: Any) -> None:
@@ -123,13 +169,23 @@ def compare_items(review: dict[str, Any], altium: dict[str, Any]) -> dict[str, A
         elif kind == CONNECTION_TABLE:
             if it.get("component") is not None and it["component"] != a.get("component"):
                 differ(item_id, "component", it["component"], a.get("component"))
+        elif kind in (WIRING_VIEW, LAYOUT_VIEW):
+            for field in ("show_border", "auto_size"):
+                if it.get(field) is not None and a.get(field) is not None and it[field] != a[field]:
+                    differ(item_id, field, it[field], a[field])
         elif kind == TEXT:
-            if it.get("text") is not None and a.get("text") is not None and it["text"] != a["text"]:
+            if it.get("text") is not None and a.get("text") is not None \
+                    and _lines(it["text"]) != _lines(a["text"]):
                 differ(item_id, "text", it["text"], a["text"])
+        elif kind == NOTE:
+            if it.get("notes") is not None and a.get("notes") is not None \
+                    and [_lines(n) for n in it["notes"]] != [_lines(n) for n in a["notes"]]:
+                differ(item_id, "notes", it["notes"], a["notes"])
     missing = sorted(set(file_items) - set(live), key=lambda s: (len(s), s))
     out: dict[str, Any] = {
         "checked": True,
         "open": True,
+        "unit": unit,
         "modified_in_altium": bool(altium.get("modified")),
         "items_compared": len(set(file_items) & set(live)),
         "matches": not differences and not missing,

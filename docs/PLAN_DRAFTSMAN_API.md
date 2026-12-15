@@ -44,7 +44,8 @@ so.
 |---|---|
 | `render_harness_drawing` | Done: OutJob PDF, `ExportToBitmap` fallback (D31, D32) |
 | `get_harness_drawing_data` | Stays file-based (works without Altium, on closed files; projections, sources, page sizes, tables only there). Add a live cross-check of item positions / sizes / view fields when the drawing is open (step 1) |
-| `edit_harness_drawing` `move_item`, `set_text`, `set_component_view` (designator, side; plus rotation) | API candidates when the drawing is open (step 2); the file route stays for closed drawings |
+| `edit_harness_drawing` `move_item`, `set_text`, `set_note_text`, `set_table_component`, `set_view_options` | API when the drawing is open (D36, D38); the file route for closed drawings |
+| `set_component_view` (designator, side) | File only: the API setters refresh nothing (inert) |
 | `set_template` / `refresh_template` | `set_template` re-points the path in the file; `refresh_template` re-applies the template's items and parameters through Altium (D37) |
 | `set_view_scale`, `set_view_title`, `set_component_projection`, `remove_component_projection`, `set_view_source`, `copy_item`, `add_text`, `add_callout`, `delete_item`, `copy_table_format` | File only (no API member) |
 | `import_harness_changes` on a drawing | Already `PcbDrawing:UpdateBoard` |
@@ -63,7 +64,7 @@ so.
 - Units: mm from the page's bottom-left corner on a drawing in mm; locations and sizes of
   views and tables equal `get_harness_drawing_data`'s to the rounding (e.g. a layout view at
   143.48 / 132.16, 334.06 x 133.35 in both). Texts, lines and notes report size 0 (the file
-  has their box). Not yet tried: a drawing set to mil / inch.
+  has their box). A copy set to mil gave mil (all 17 items matched after conversion, D38).
 - Template items (about 155 per page here: texts 21, lines 1, rectangles 17 / 18, pictures
   22) are listed with the drawing's own and carry no flag; the cross-check should compare
   only ids the file reader lists without `from_template`.
@@ -95,12 +96,17 @@ so.
 3. **Done (D37)**: `refresh_template` through `SetState_Template`. Finding: it re-applies
    the template's items and parameters but keeps the page's template path and size (it is
    no template switch; `set_template` re-points the path in the file).
-4. Re-check the inert setters on each new Altium build (`references/altium-upgrade.md`).
+4. **Done (D38)**: every unit (mm, mil, in, cm, m, ft: `drawing_unit`, conversion in
+   `edit_records` / `compare_items`; live on a mil copy), and three more operations on
+   both routes: `set_table_component`, `set_view_options` (border, auto size),
+   `set_note_text`. Left with no API member or an inert setter: see the mapping table.
+5. Re-check the inert setters on each new Altium build (`references/altium-upgrade.md`).
 
 Risks: the drawing has to be open (opening makes it Altium's active tab; the tool shows the
 previous document again, as D31 does); modal progress forms and WPF boxes on updates; a crash
 after closing a drawing (D32): never close one the call opened; no undo for API writes, so
-take the same file backup first.
+take the same file backup first. A second `ExportToBitmap` of a drawing in one Altium
+session crashed Altium (D32): look with one export, or the OutJob PDF.
 
 ## Other file readers (same study, 2026-12-15)
 

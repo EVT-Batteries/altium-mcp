@@ -544,20 +544,21 @@ end;
 // read through DraftsmanServer. Items are read late bound (IDispatch): the
 // item interfaces differ per type and all calls below were probed on 26.12.
 // Only the ids the request lists are reported (template items carry no
-// flag); location and size in the drawing's unit (mm from the page's
-// bottom-left corner), title, and per type: harness component view (41)
-// designator / side / rotation, connection table (40) component, layout /
-// wiring view (38 / 37) border / auto size, BOM (15) data source / view
-// mode, text (21) text. GetState_DocumentData matches the path exactly as
+// flag); location and size in the drawing's unit (mm, mil, in, cm, m or ft,
+// from the page's bottom-left corner), title, and per type: harness
+// component view (41) designator / side / rotation, connection table (40)
+// component, layout / wiring view (38 / 37) border / auto size, BOM (15)
+// data source / view mode, text (21) text, note (16) its element texts. GetState_DocumentData matches the path exactly as
 // Altium holds it, so the open document's own FileName is used. Nothing is
 // opened: a drawing that is not open gives open = false.
 function ExecuteDrawingItems(RequestData: TStringList): String;
 var
-    i, P, K, T   : Integer;
+    i, P, K, T, E : Integer;
     Path         : String;
     Ids          : TStringList;
     Items        : TStringList;
     ItemProps    : TStringList;
+    Notes        : TStringList;
     Props        : TStringList;
     Doc          : IServerDocument;
     DSrv         : IDraftsman_ServerInterface;
@@ -572,6 +573,7 @@ begin
     Ids := TStringList.Create;
     Items := TStringList.Create;
     ItemProps := TStringList.Create;
+    Notes := TStringList.Create;
     Props := TStringList.Create;
     try
         for i := 0 to RequestData.Count - 1 do
@@ -642,7 +644,14 @@ begin
                     AddJSONInteger(ItemProps, 'view_mode', DItem.GetState_ViewMode);
                 end
                 else if T = 21 then
-                    AddJSONProperty(ItemProps, 'text', DItem.GetState_Text);
+                    AddJSONProperty(ItemProps, 'text', DItem.GetState_Text)
+                else if T = 16 then
+                begin
+                    Notes.Clear;
+                    for E := 0 to DItem.GetState_ElementCount - 1 do
+                        Notes.Add('"' + JSONEscapeString(DItem.GetState_ElementText(E)) + '"');
+                    ItemProps.Add(BuildJSONArray(Notes, 'notes', 1));
+                end;
                 Items.Add(BuildJSONObject(ItemProps, 1));
             end;
         end;
@@ -653,7 +662,34 @@ begin
         Ids.Free;
         Items.Free;
         ItemProps.Free;
+        Notes.Free;
         Props.Free;
+    end;
+end;
+
+// drawing_edit: can a record of kind Kind apply to the item? TEXT needs a
+// text item (21), NOTE a note (16) with element Arg (0-based), COMPONENT a
+// connection table (40), BORDER / AUTOSIZE a wiring diagram or layout view
+// (37 / 38); MOVE any item.
+function DrawingEditFits(Kind: String; DItem: IDispatch; Arg: String): Boolean;
+var
+    T, N : Integer;
+begin
+    T := DItem.GetState_ItemType;
+    Result := False;
+    if Kind = 'MOVE' then
+        Result := True
+    else if Kind = 'TEXT' then
+        Result := (T = 21)
+    else if Kind = 'COMPONENT' then
+        Result := (T = 40)
+    else if (Kind = 'BORDER') or (Kind = 'AUTOSIZE') then
+        Result := (T = 37) or (T = 38)
+    else if Kind = 'NOTE' then
+    begin
+        N := StrToIntDef(Arg, -1);
+        if T = 16 then
+            Result := (N >= 0) and (N < DItem.GetState_ElementCount);
     end;
 end;
 
@@ -661,7 +697,9 @@ end;
 // DraftsmanServer and save it in place (Altium keeps its own model; no
 // close / write / reopen). Records, SpecField-encoded: MOVE|id|x|y (the
 // item's location in the drawing's unit), TEXT|id|text (a text item, type
-// 21) and TEMPLATE|page|path (re-apply that sheet template's items and
+// 21), NOTE|id|index|text (a note's element, 0-based), COMPONENT|id|name (a
+// connection table's connector, "" for all), BORDER|id|0/1 and
+// AUTOSIZE|id|0/1 (a wiring diagram / layout view), TEMPLATE|page|path (re-apply that sheet template's items and
 // parameters to the 1-based page: SetState_Template clears the page's
 // template items and clones the template's; it keeps the page's template
 // path and size, and does nothing for a missing file). Every id is looked up
@@ -674,6 +712,7 @@ var
     i, P, K, E   : Integer;
     Path         : String;
     Rec          : String;
+    Kind         : String;
     Id           : String;
     Edits        : TStringList;
     Missing      : TStringList;
@@ -728,9 +767,10 @@ begin
             for E := 0 to Edits.Count - 1 do
             begin
                 Rec := Edits[E];
+                Kind := SpecField(Rec, 0);
                 Id := SpecField(Rec, 1);
                 Hit := False;
-                if SpecField(Rec, 0) = 'TEMPLATE' then
+                if Kind = 'TEMPLATE' then
                 begin
                     P := StrToIntDef(Id, 0) - 1;
                     Hit := (P >= 0) and (P < DData.GetState_PageCount);
@@ -750,26 +790,34 @@ begin
                     begin
                         DItem := DPage.GetState_Item(K);
                         if IntToStr(DItem.GetState_Id) <> Id then Continue;
-                        if (SpecField(Rec, 0) = 'TEXT') and (DItem.GetState_ItemType <> 21) then Break;
+                        if not DrawingEditFits(Kind, DItem, SpecField(Rec, 2)) then Break;
                         Hit := True;
                         if Pass = 2 then
                         begin
-                            if SpecField(Rec, 0) = 'MOVE' then
+                            if Kind = 'MOVE' then
                                 DItem.SetState_Location(SafeStrToFloat(SpecField(Rec, 2)), SafeStrToFloat(SpecField(Rec, 3)))
-                            else if SpecField(Rec, 0) = 'TEXT' then
-                                DItem.SetState_Text(SpecField(Rec, 2));
+                            else if Kind = 'TEXT' then
+                                DItem.SetState_Text(SpecField(Rec, 2))
+                            else if Kind = 'NOTE' then
+                                DItem.SetState_ElementText(StrToIntDef(SpecField(Rec, 2), 0), SpecField(Rec, 3))
+                            else if Kind = 'COMPONENT' then
+                                DItem.SetState_Component(SpecField(Rec, 2))
+                            else if Kind = 'BORDER' then
+                                DItem.SetState_ShowBorder(SpecField(Rec, 2) = '1')
+                            else if Kind = 'AUTOSIZE' then
+                                DItem.SetState_AutoSize(SpecField(Rec, 2) = '1');
                             Applied := Applied + 1;
                         end;
                         Break;
                     end;
                 end;
                 if (Pass = 1) and (not Hit) then
-                    Missing.Add(SpecField(Rec, 0) + ':' + Id);
+                    Missing.Add(Kind + ':' + Id);
             end;
             if (Pass = 1) and (Missing.Count > 0) then
             begin
                 AddJSONBoolean(Props, 'success', False);
-                AddJSONProperty(Props, 'error', 'items or pages not found (or not text items): ' + Missing.CommaText);
+                AddJSONProperty(Props, 'error', 'items or pages not found (or of another type, or no such note element): ' + Missing.CommaText);
                 AddJSONBoolean(Props, 'saved', False);
                 Result := BuildJSONObject(Props);
                 Exit;

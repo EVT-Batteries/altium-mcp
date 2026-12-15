@@ -772,7 +772,10 @@ class TestLaunchHandles(unittest.TestCase):
         import main
         import sandbox
 
-        with patch("subprocess.Popen") as popen:
+        # an Altium runs (the Stop is sent only then, D33), whether or not
+        # one runs on this machine
+        with patch("subprocess.Popen") as popen, \
+                patch("sandbox.altium_running", return_value=True):
             main._launch_altium('"X2.EXE" -REditScript:Stop', shell=True)
             sb = sandbox.Sandbox(
                 altium_exe="X2.EXE",

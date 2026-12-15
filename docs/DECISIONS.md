@@ -404,7 +404,13 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   exports of a just-opened drawing in one sandbox run; three bridge runs had opened, exported
   and closed without harm. The result says `opened_and_left_open`. Alternative not taken:
   closing after `PcbDrawing:WaitForRenderIdle` (unproven, and a crash loses the user's open
-  projects).
+  projects). **Second crash, without a close** (2026-12-15 09:10): two bridge exports of the
+  same open drawing two minutes apart (`render_harness_drawing(method="bitmap")`, page 2,
+  then an area: pages 2484 px wide); the second wrote all its pages, then Altium hung and
+  died 46 s later in the same driver (`nvwgf2umx.dll`, c0000005). Two failed `get_screenshot`
+  attempts had shown the drawing between the two. So the export itself, repeated in one
+  Altium session, is the likely trigger, not the close. Open: whether the bitmap fallback
+  stays automatic (Waiting on the user in HANDOVER).
 - **D33 Nothing is sent to Altium after it exited**: every `X2.EXE -R...` (EditScript:Stop,
   the recovery's probe run) starts a new, empty Altium when none runs, so after the crash
   above the recovery hid the crash and left the user an Altium without their projects.
@@ -419,7 +425,7 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   result `no_connects_dragged`. `"drag_wires": False` keeps them too. Verified live: 6
   no-connects followed, saved on the pins.
 
-### 2026-12-15, Draftsman API (user: transition the Draftsman tooling; D35, D36 taken by the agent: UNREVIEWED)
+### 2026-12-15, Draftsman API (user: transition the Draftsman tooling; D35-D38 taken by the agent: UNREVIEWED)
 
 - **D35 `get_harness_drawing_data(live=True)` checks the saved file against Altium**: bridge
   command `drawing_items` reads the drawing's own items (ids from the file reader; template
@@ -452,6 +458,27 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   file edit. Verified live on 26.12 with a scratch copy of a template: 155 template items
   re-created, the page's path kept, saved, file and Altium matching. Alternative not taken:
   rebuilding template items in the file (copying Altium's clone and parameter merge).
+- **D38 The Altium route takes every unit and three more operations** (2026-12-15):
+  - Units: the API reads and writes in the drawing's `MeasurementSystem`
+    (`DrawingDocumentItemAdapter.UnitsToPoints` / `PointsToValue`; mm, mil, in, cm, m, ft;
+    `MeasurementSystemV2` in the file, else the older `MeasurementSystem` Metric / Imperial /
+    Inches, else mm, as Draftsman loads it). `draftsman_live.drawing_unit` reads it;
+    `drawing_edit` records carry positions in that unit (9 decimals) and `altium_check`
+    converts Altium's values to mm. The file stores 1/96 inch whatever the unit. Verified
+    live: a scratch copy set to mil matched the file on all 17 items.
+  - New operations, both routes (file edit when the drawing is closed):
+    `set_table_component` (a connection table's connector, `""` for all;
+    `ConnectionTable.SetState_Component`), `set_view_options` (a layout / wiring view's
+    `ShowBorder`, `AutoSize`), `set_note_text` (a note's element, 1-based;
+    `NoteItem.SetState_ElementText`). The review now lists views' `show_border` /
+    `auto_size` and a note's `notes`, and `altium_check` compares them (line breaks
+    normalised: the bridge's JSON gives CRLF as `\n`). The GUI's property panel sets the same
+    model properties (`ExecutePropertyChangeCommand`). Verified live on 26.12: the three in
+    one call saved, file and Altium matching; the retargeted table drew the other
+    connector's rows at once. The border was not checked by eye (the export that would have
+    shown it crashed Altium, D32).
+  - Not taken: BOM data source / view mode and a component view's designator / side through
+    the API (their setters refresh nothing, `UpdateBoardInformation` never runs with a UI).
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
@@ -499,6 +526,9 @@ and stays here for its history.
 - [26.12: crashed Altium, live] **Closing a just-opened Draftsman drawing right after
   exporting it** (two `ExportToBitmap` in one sandbox run, then `Client.CloseDocument`,
   2026-12-15): access violation in the display driver, Altium gone (D32).
+- [26.12: crashed Altium, live] **A second `ExportToBitmap` of the same drawing in one
+  Altium session** (two `render_harness_drawing(method="bitmap")` calls, 2026-12-15): pages
+  written, then a hang and the same display-driver crash (D32).
 
 - [26.7, not retried: GUI] WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil.
 - [26.12: still fails, static] `Internal_GetState_*`, `Obj.Designator` on twists / shields,

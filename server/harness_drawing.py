@@ -246,6 +246,8 @@ _VIEW_TYPES = {
     "LayoutDrawingViewData",
     "WiringDiagramViewData",
 }
+# views with a border and auto size (Draftsman's ShowBorder / AutoSize)
+BORDERED_VIEWS = ("LayoutDrawingViewData", "WiringDiagramViewData")
 
 
 class DrawingEditError(ValueError):
@@ -398,6 +400,16 @@ class DrawingItem:
             )
         if self.type == "ConnectionTableData":
             out["component"] = _child_text(e, "Component")
+        if self.type in BORDERED_VIEWS:
+            for key, tag in (("show_border", "ShowBorder"), ("auto_size", "AutoSize")):
+                value = _child_text(e, tag)
+                if value is not None:
+                    out[key] = value == "true"
+        if self.type == "Note":
+            elements = next((c for c in e if _local(c.tag) == "Elements"), None)
+            if elements is not None:
+                out["notes"] = [_child_text(n, "Text") or "" for n in elements
+                                if _local(n.tag) == "NoteElement"]
         if self.type == "Callout":
             out["text"] = _child_text(e, "Sources", "CalloutSource", "CustomText")
             out["target_item"] = _child_text(e, "TargetAnchor", "SnapTargetItemId")
@@ -1921,6 +1933,91 @@ def _op_set_text(doc: HarnessDrawing, op: dict) -> dict:
     return {"item_id": item.id, "text": op.get("text", "")}
 
 
+def _op_set_table_component(doc: HarnessDrawing, op: dict) -> dict:
+    """The connector a connection table lists ("" lists every connector);
+    Draftsman fills the rows from the layout, none are stored."""
+    item = doc.item(op.get("item_id"))
+    if item.type != "ConnectionTableData":
+        raise DrawingEditError(
+            f"item {item.id} is a {item.type}; set_table_component edits connection tables"
+        )
+    if "component" not in op or op["component"] is None:
+        raise DrawingEditError("component is required (\"\" for every connector)")
+    component = str(op["component"]).strip()
+    doc._set_child(item, ["Component"], component)
+    return {"item_id": item.id, "component": component}
+
+
+def _bool_option(op: dict, key: str) -> bool | None:
+    value = op.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if str(value).strip().lower() in ("true", "1", "yes"):
+        return True
+    if str(value).strip().lower() in ("false", "0", "no"):
+        return False
+    raise DrawingEditError(f"{key} must be true or false: {value!r}")
+
+
+def _op_set_view_options(doc: HarnessDrawing, op: dict) -> dict:
+    """A layout or wiring diagram view's border and auto size (the view's box
+    follows its content)."""
+    item = doc.item(op.get("item_id"))
+    if item.type not in BORDERED_VIEWS:
+        raise DrawingEditError(
+            f"item {item.id} is a {item.type}; set_view_options edits layout and "
+            "wiring diagram views"
+        )
+    out: dict = {"item_id": item.id}
+    for key, tag in (("show_border", "ShowBorder"), ("auto_size", "AutoSize")):
+        value = _bool_option(op, key)
+        if value is not None:
+            doc._set_child(doc.item(item.id), [tag], "true" if value else "false")
+            out[key] = value
+    if len(out) == 1:
+        raise DrawingEditError("give show_border and / or auto_size")
+    return out
+
+
+def _note_element_spans(doc: HarnessDrawing, item: DrawingItem) -> list[tuple[int, int]]:
+    span = _child_span(doc.xml, item.start, item.end, "Elements")
+    spans: list[tuple[int, int]] = []
+    if not span or doc.xml[span[1] - 2] == "/":
+        return spans
+    pos = doc.xml.index(">", span[0]) + 1
+    close = span[1] - len("</Elements>")
+    for m in re.finditer(r"<NoteElement(?=[\s>/])", doc.xml[pos:close]):
+        start = pos + m.start()
+        if spans and start < spans[-1][1]:
+            continue  # nested (none seen), skip
+        spans.append((start, _element_end(doc.xml, start, "NoteElement")))
+    return spans
+
+
+def _op_set_note_text(doc: HarnessDrawing, op: dict) -> dict:
+    """The text of a note's numbered element (index 1-based, as Draftsman
+    numbers them)."""
+    item = doc.item(op.get("item_id"))
+    if item.type != "Note":
+        raise DrawingEditError(f"item {item.id} is a {item.type}; set_note_text edits notes")
+    spans = _note_element_spans(doc, item)
+    try:
+        index = int(op.get("index"))
+    except (TypeError, ValueError):
+        raise DrawingEditError(f"index (1-based) is required: {op.get('index')!r}") from None
+    if not 1 <= index <= len(spans):
+        raise DrawingEditError(f"note {item.id} has {len(spans)} elements: index {index}")
+    start, end = spans[index - 1]
+    text = _child_span(doc.xml, start, end, "Text")
+    if not text:
+        raise DrawingEditError(f"note {item.id} element {index} has no Text")
+    value = str(op.get("text", ""))
+    doc._replace(text[0], text[1], f"<Text>{_escape(value)}</Text>")
+    return {"item_id": item.id, "index": index, "text": value}
+
+
 def _op_delete_item(doc: HarnessDrawing, op: dict) -> dict:
     item = doc.item(op.get("item_id"))
     if item.from_template:
@@ -1989,6 +2086,9 @@ OPERATIONS = {
     "add_text": _op_add_text,
     "copy_table_format": _op_copy_table_format,
     "set_text": _op_set_text,
+    "set_note_text": _op_set_note_text,
+    "set_table_component": _op_set_table_component,
+    "set_view_options": _op_set_view_options,
     "delete_item": _op_delete_item,
     "set_template": _op_set_template,
     "refresh_template": _op_refresh_template,

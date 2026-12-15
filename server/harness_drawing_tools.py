@@ -235,28 +235,30 @@ async def render_harness_drawing(
 
 async def _drawing_altium_check(p: Path) -> dict:
     """altium_check of the saved drawing against what Altium holds."""
-    from draftsman_live import compare_items, own_item_ids
-    from harness_drawing import review_drawing
+    from draftsman_live import compare_items, drawing_unit, own_item_ids
+    from harness_drawing import HarnessDrawing, review_drawing
 
     review = review_drawing(p)
+    unit = drawing_unit(HarnessDrawing(p).xml)
     response = await altium_bridge.execute_command(
         "drawing_items", {"path": str(p), "ids": own_item_ids(review)})
     if response.get("success", False) and isinstance(response.get("result"), dict):
-        return compare_items(review, response["result"])
+        return compare_items(review, response["result"], unit)
     return {"checked": False, "error": f"Altium not read: {response.get('error', 'unknown error')}"}
 
 
-async def _edit_drawing_in_altium(p: Path, results: list, backup: Path) -> dict:
-    """edit_harness_drawing's altium route: the resolved move_item / set_text
-    results applied by Altium (bridge command drawing_edit: DraftsmanServer
-    setters, then save in place), read back with the live check."""
+async def _edit_drawing_in_altium(p: Path, results: list, backup: Path, unit: str) -> dict:
+    """edit_harness_drawing's altium route: the resolved results of API_OPS
+    applied by Altium (bridge command drawing_edit: DraftsmanServer setters,
+    positions in the drawing's unit, then save in place), read back with the
+    live check."""
     from draftsman_live import edit_records
     from harness_drawing import review_drawing
     from harness_tools import _spec_line
 
-    edits = [_spec_line(*rec) for rec in edit_records(results)]
+    edits = [_spec_line(*rec) for rec in edit_records(results, unit)]
     response = await altium_bridge.execute_command("drawing_edit", {"path": str(p), "edits": edits})
-    out = {"route": "altium", "results": results, "backup": str(backup), "was_open": True}
+    out = {"route": "altium", "unit": unit, "results": results, "backup": str(backup), "was_open": True}
     res = response.get("result") if isinstance(response.get("result"), dict) else {}
     if not response.get("success", False):
         return {"success": False, "saved": False, **out,
@@ -357,11 +359,12 @@ async def edit_harness_drawing(
     cannot: if Altium holds the document it must have no unsaved changes
     (save it first); the tool closes it, writes the file (backup in
     C:/Users/Public/altium_mcp/backups) and opens it again. When the drawing
-    is open in Altium (no unsaved changes, unit mm) and every operation is
-    move_item or set_text, Altium applies them itself through its Draftsman
-    API and saves the drawing in place (route "altium": nothing is closed or
-    reloaded; the result's altium_check compares the saved file with what
-    Altium holds afterwards). Operations apply in order; if one fails
+    is open in Altium (no unsaved changes) and every operation is move_item,
+    set_text, set_note_text, set_table_component or set_view_options, Altium
+    applies them itself through its Draftsman API (in the drawing's unit,
+    converted from mm) and saves the drawing in place (route "altium":
+    nothing is closed or reloaded; the result's altium_check compares the
+    saved file with what Altium holds afterwards). Operations apply in order; if one fails
     nothing is written. Positions are mm from the sheet's
     bottom-left corner, y up (a view's position is its bottom-left corner).
     Review with get_harness_drawing_data and look with
@@ -444,6 +447,15 @@ async def edit_harness_drawing(
           grid out to search_mm (300); the result gives requested_mm. Moves
           apply in order: free a place before moving another item into it.
       set_text {item_id, text}           Text items
+      set_note_text {item_id, index, text}
+          A note's numbered element (index 1-based; the review lists a
+          note's texts under notes).
+      set_table_component {item_id, component}
+          The connector a connection table lists ("" for every connector);
+          Draftsman fills the rows from the layout.
+      set_view_options {item_id, show_border?, auto_size?}
+          A layout or wiring diagram view's border, and auto size (the
+          view's box follows its content).
       delete_item {item_id}              not template items
       set_template {to, pages? | from?}  point pages (1-based) or every page
           using template path "from" at an existing sheet template file
@@ -470,7 +482,7 @@ async def edit_harness_drawing(
     import shutil
     from datetime import datetime
 
-    from draftsman_live import API_ONLY_OPS, API_OPS, drawing_in_mm
+    from draftsman_live import API_ONLY_OPS, API_OPS, drawing_unit
     from harness_drawing import (
         DrawingEditError,
         HarnessDrawing,
@@ -519,19 +531,19 @@ async def edit_harness_drawing(
     backup = backup_dir / f"{p.stem}.{datetime.now():%Y%m%d_%H%M%S}{p.suffix}"
     route = (route or "auto").strip().lower()
     api_ok = (was_open and p.suffix.lower() == ".hardwf"
-              and all(op.get("op") in API_OPS for op in operations)
-              and drawing_in_mm(doc.xml))
+              and all(op.get("op") in API_OPS for op in operations))
     api_only = sorted({op.get("op") for op in operations} & API_ONLY_OPS)
     if (route == "altium" or api_only) and not (api_ok and route != "file"):
         return json.dumps({
             "success": False, "saved": False,
             "error": (f"{', '.join(api_only)}: only Altium can do it; " if api_only else "")
                      + "the altium route needs the drawing open in Altium (no unsaved "
-                     f"changes), in mm, and only {sorted(API_OPS)} operations"})
+                     f"changes) and only {sorted(API_OPS)} operations"})
     if route in ("auto", "altium") and api_ok:
         shutil.copy2(p, backup)
         return json.dumps(
-            await _edit_drawing_in_altium(p, results, backup), indent=2, ensure_ascii=False)
+            await _edit_drawing_in_altium(p, results, backup, drawing_unit(doc.xml)),
+            indent=2, ensure_ascii=False)
     if was_open:
         closed = await _multiboard_document("close", p)
         if not closed or not closed.get("success") or closed.get("open"):
