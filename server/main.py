@@ -786,6 +786,10 @@ class AltiumBridge:
         The Stop may also end the resident pump's script (its form can
         outlive it), so the pump is taken out of use until it is started again.
         """
+        if not self._altium_running():
+            # "X2.EXE -REditScript:Stop" would start a new, empty Altium
+            logger.warning("Altium is not running: no EditScript:Stop sent")
+            return
         _dismiss_altium_dialogs(message_boxes_only=True)
         await asyncio.sleep(1)
         logger.warning(
@@ -2531,10 +2535,12 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
         return json.dumps(
             {"success": False, "error": f"could not write the run file: {e}"}
         )
+    pids_before = sandbox.altium_pids()
     sb.launch(files)
     report["run_file"] = str(files.script)
 
     start = time.time()
+    altium_exited = False
     # Keyed by window: a dialog that ignores WM_CLOSE (Yes/No boxes do) is
     # found again on every pass and must be reported once
     dismissed = {}
@@ -2551,6 +2557,11 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
 
     while not files.result.exists() and time.time() - start < timeout_seconds:
         await asyncio.sleep(0.5)
+        if pids_before:
+            now = sandbox.altium_pids()
+            if now is not None and not (pids_before & now):
+                altium_exited = True  # the Altium the run went to is gone
+                break
         for d in sandbox.altium_dialogs():
             # A syntax error stops the script before 'sandbox start' is
             # logged and shows Altium's Error box instead of the
@@ -2589,6 +2600,18 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
             report["snapshot"]["note"] = ("These had unsaved changes in Altium before the run. The "
                                           "snapshot holds the file on disk, without those changes.")
     steps = [s for s in steps if not s.startswith((sandbox.DOC_STATE_PREFIX, sandbox.DOC_AFTER_PREFIX))]
+
+    if altium_exited and not files.result.exists():
+        return json.dumps({
+            "success": False,
+            "error": "Altium exited during the run",
+            "last_step_reached": steps[-1] if steps else None,
+            "diagnosis": "The X2.EXE the script ran in ended (crashed or was closed) while the "
+                         "script ran; the statement after 'last_step_reached' is the likely "
+                         "cause. Nothing was sent afterwards, so no new Altium was started: ask "
+                         "the user to start Altium and reopen their projects (Windows' "
+                         "Application log names the faulting module).",
+            "steps": steps, "executor_wedged": False, "altium_exited": True, **report}, indent=2)
 
     if files.result.exists():
         _clear_script_stuck()  # our script ran to the end: Altium is free
@@ -7813,8 +7836,8 @@ async def get_screenshot(ctx: Context, target: str = None, view_type: str = None
             that lie wholly inside that area (connectors, wires, bundles,
             connection points, texts, notes, ...; Altium fits their extent, so
             the frame can be a little smaller or larger than the area).
-            get_harness_data reports locations in DXP units (10 mils): multiply
-            them by 10. get_harness_data(region=...) lists what an area holds.
+            get_harness_data reports locations in the same mils: pass them as
+            they are. get_harness_data(region=...) lists what an area holds.
             The selection is restored afterwards and nothing is changed in the
             document; zoom_warning says when nothing lay inside.
             'dwf' view (needs document_path): "document" shows every page;
@@ -7961,7 +7984,7 @@ async def dismiss_dialog(ctx: Context, dialog: str | int) -> str:
 
 
 def _describe_dialog(d) -> str:
-    return f"{d.cls} '{d.title}'" + (f": {d.text[:120]}" if d.text else "")
+    return bridge_transport.describe_window(d.cls, d.title) + (f": {d.text[:120]}" if d.text else "")
 
 
 def _altium_dialog_block() -> str:

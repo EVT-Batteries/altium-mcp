@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -667,6 +668,27 @@ class UndoGroupTest(unittest.TestCase):
             self.assertEqual(sb.close_leftover_undo(files), [])
 
 
+class NoAltiumTest(unittest.TestCase):
+    """With no X2.EXE running, recovery sends nothing: every 'X2.EXE -R...'
+    would start a new, empty Altium and hide the crash."""
+
+    def test_recovery_launches_nothing_without_altium(self):
+        sb = sandbox.Sandbox("x2.exe", Path("t.pas"), Path("runs"))
+        started = []
+        with mock.patch.object(sandbox, "altium_pids", return_value=set()), \
+                mock.patch.object(sandbox.Sandbox, "_start", staticmethod(lambda cmd: started.append(cmd))):
+            self.assertEqual(sb.recover(), {"recovered": False, "attempts": 0, "altium_exited": True})
+            sb.stop_debugger()
+            self.assertFalse(sb.probe())
+        self.assertEqual(started, [])
+
+    def test_unknown_process_list_counts_as_running(self):
+        with mock.patch.object(sandbox, "altium_pids", return_value=None):
+            self.assertTrue(sandbox.altium_running())
+        with mock.patch.object(sandbox, "altium_pids", return_value={42}):
+            self.assertTrue(sandbox.altium_running())
+
+
 class MapLineTest(unittest.TestCase):
     def test_body_line(self):
         b = build("S1 := 'a';\nS2 := Undeclared;")
@@ -735,6 +757,12 @@ class DialogTest(unittest.TestCase):
         self.assertFalse(sandbox.Dialog(4, "TMessageForm", "Confirm").is_error_box)
         self.assertFalse(sandbox.Dialog(5, "TMessageForm", "Warning").is_error_box)
         self.assertFalse(sandbox.Dialog(6, "#32770", "Save As", "File name:").is_error_box)
+        # Draftsman's / ActiveBOM's WPF "Error" boxes are answered; other WPF
+        # windows (a save prompt, panels) are not
+        wpf = "HwndWrapper[X2.EXE;;0123-abcd]"
+        self.assertTrue(sandbox.Dialog(7, wpf, "Error").is_error_box)
+        self.assertFalse(sandbox.Dialog(8, wpf, "Unsaved Changes").is_error_box)
+        self.assertFalse(sandbox.Dialog(9, "HwndWrapper[Other;;x]", "Properties").is_error_box)
 
 
 

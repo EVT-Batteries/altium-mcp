@@ -28,7 +28,8 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 - `.pas` files are CRLF in the working tree (git `i/lf w/crlf`); edit with tools that keep CRLF.
 - **Never `Client.OpenDocument` an open doc** (reloads from disk); `FindOpenDocument` first.
 - Coordinates: files in DXP units (1 = 10 mils); write tools take mils; internal coord = 10000/mil;
-  lengths (`LengthLong`, `Physical*`) are internal coords: mm = coord / 10000 * 0.0254.
+  the parsers (`parse_wirdoc`, `parse_ldrdoc`) keep DXP units, `get_harness_data` converts its
+  answer to mils last (`harness_units.COORDINATE_KEYS`: add a new coordinate key there); lengths (`LengthLong`, `Physical*`) are internal coords: mm = coord / 10000 * 0.0254.
 - Bash heredoc + `< /dev/null` on the same python command: stdin goes to /dev/null and python starts
   a REPL (hangs). Write scripts to files in the scratchpad instead.
 - **Multi-part connectors (found session 9 on a two-part fuse holder, parts A = sockets
@@ -62,10 +63,26 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   rename their paths), and ask the user to close that project afterwards.
 - **Draftsman's message boxes are WPF windows** (class `HwndWrapper[DefaultDomain;;<guid>]`,
   title only, no readable text; 26.12, verified 2026-12-14): its "Missing ActiveBom document"
-  error and its "Unsaved Changes" prompt. The sandbox recovery answers only `#32770` /
-  `TMessageForm` boxes, so it leaves them; the dialog pre-check still sees them (Altium's main
-  window is disabled) and `get_altium_windows` lists them as modal. `dismiss_dialog` closes
-  one (close box: OK for an error box, Cancel for a prompt).
+  error and its "Unsaved Changes" prompt. Since D25 (2026-12-15) the sandbox recovery and run
+  loops close the ones titled "Error" (WM_CLOSE) and leave every other WPF window; the dialog
+  pre-check sees them all (Altium's main window is disabled) and `get_altium_windows` lists
+  them as modal. `dismiss_dialog` closes one (close box: OK for an error box, Cancel for a
+  prompt).
+- **Process parameters: `Client.SendMessage` where `RunProcess` drops them**:
+  `RunProcess('PcbDrawing:ExportToBitmap')` after `AddStringParameter` / `AddIntegerParameter`
+  passed `FileName` but not `MaxWidth` / `MaxHeight` (26.12, 2026-12-15). `Client.SendMessage(
+  '<Server>:<Process>', 'Name=Value|Name=Value', 255, Client.CurrentView)` passes the whole
+  string as written. Check a process's parameters against its handler in the decompiled code
+  (`DXP.Utils.GetParamterValue`) and against the output.
+- **`PcbDrawing:ExportToBitmap`** (`DrawingServerModule.OnExportToBitmapCommand` ->
+  `Altium.Designer.PcbDrawing.Importers.dll` `BitmapExportingService`, in the Draftsman
+  extension folder, not in `System\`): one `<FileName stem> - page<n>.png` per page; each page
+  scaled by min(MaxWidth / width, MaxHeight / height) of its sheet size in points (1/96 in),
+  up as well as down; a missing value means the sheet's own size (96 dpi). Acts on the focused
+  drawing view; the folder must exist. Closing the drawing right after an export once crashed
+  Altium in the display driver: leave it open (D32).
+- **Any `X2.EXE -R...` starts Altium when it is not running**: a Stop or probe run sent after a
+  crash brings up a new, empty Altium (D33). Check for an X2.EXE process first.
 - **`WorkspaceManager:CloseObject` with `PromptToSave=False` still prompts for a modified
   Draftsman drawing** ("Save changes?" with Save / Don't Save / Cancel), and the closing script
   waits on it. Close a scratch `.HarDwf` only unmodified, or let the user answer.

@@ -1,15 +1,18 @@
 """Look at a Draftsman drawing without the screen: find the OutJob container
 that publishes it to PDF, find the PDF the run wrote, and render its pages
-(or an area of one) to PNG.
+(or an area of one) to PNG; or, without such a container, cut the pages
+PcbDrawing:ExportToBitmap wrote to the same shape.
 
-Pure Python apart from the publish itself, which main.render_harness_drawing
-runs through the bridge (run_output_jobs). Pages are rendered with pypdfium2.
+Pure Python apart from the publish / export itself, which
+render_harness_drawing runs through the bridge (run_output_jobs,
+export_drawing_bitmap). PDF pages are rendered with pypdfium2.
 """
 
 from __future__ import annotations
 
 import configparser
 import io
+import re
 import time
 from pathlib import Path
 
@@ -19,6 +22,9 @@ from outjob_parser import parse_outjob
 DRAWING_OUTPUT_TYPES = {"pcbdrawing"}
 MAX_WIDTH_PX = 1600  # default width of a rendered page or area
 MAX_DPI = 600.0
+# Widest page PcbDrawing:ExportToBitmap is asked for (an A0 page at 600 dpi
+# would be ~28000 px; an area render beyond this is upscaled less)
+MAX_EXPORT_PX = 12000
 
 
 class RenderError(ValueError):
@@ -158,6 +164,107 @@ def wait_for_pdf(folder: Path, since: float, timeout: float = 90.0) -> Path | No
             last = (p, size)
         time.sleep(0.5)
     return None
+
+
+def bitmap_export_width(
+    page_sizes_mm: list[tuple[float, float]],
+    pages: list[int] | None = None,
+    area: dict | None = None,
+    dpi: float | None = None,
+    max_width_px: int = MAX_WIDTH_PX,
+) -> int:
+    """The MaxWidth to ask PcbDrawing:ExportToBitmap for, so that the pages
+    (or the area) asked for get the resolution render_pages would give them:
+    max_width_px wide, or dpi; at most MAX_DPI, and never above
+    MAX_EXPORT_PX (Altium draws the whole page at that width). Altium
+    scales the page (up too) to fit MaxWidth x MaxHeight
+    (BitmapExportingService.SaveToBitmap), at 96 dpi when neither is given."""
+    if area:
+        n = int(area.get("page", 1))
+        box = area.get("area") or []
+        if not 1 <= n <= len(page_sizes_mm) or len(box) != 4:
+            raise RenderError('area needs {"page": n, "area": [x1, y1, x2, y2]} (mm)')
+        w_mm = page_sizes_mm[n - 1][0]
+        d = dpi or min(MAX_DPI, max_width_px / max(abs(box[2] - box[0]) / 25.4, 1e-3))
+        width = w_mm / 25.4 * d
+    else:
+        wanted = pages or range(1, len(page_sizes_mm) + 1)
+        widths = [page_sizes_mm[p - 1][0] for p in wanted if 1 <= p <= len(page_sizes_mm)]
+        if not widths:
+            raise RenderError(f"pages {list(wanted)}: the drawing has {len(page_sizes_mm)} pages")
+        width = max(w / 25.4 * dpi for w in widths) if dpi else max_width_px
+    return int(min(max(width, 200), MAX_EXPORT_PX))
+
+
+def render_bitmaps(
+    pngs: list[Path],
+    page_sizes_mm: list[tuple[float, float]],
+    pages: list[int] | None = None,
+    area: dict | None = None,
+    dpi: float | None = None,
+    max_width_px: int = MAX_WIDTH_PX,
+) -> tuple[list[dict], list[bytes]]:
+    """render_pages for the per-page PNGs PcbDrawing:ExportToBitmap wrote
+    (pngs[i] = page i + 1, the whole page). An area is cropped from its
+    page; a page wider than max_width_px (or than dpi gives) is scaled down."""
+    from PIL import Image
+
+    n = len(pngs)
+    if area:
+        box = area.get("area")
+        if not box or len(box) != 4:
+            raise RenderError('area needs {"page": n, "area": [x1, y1, x2, y2]} (mm)')
+        todo = [(int(area.get("page", 1)), [float(v) for v in box])]
+    else:
+        todo = [(p, None) for p in (pages or range(1, n + 1))]
+    info: list[dict] = []
+    images: list[bytes] = []
+    for page_no, box in todo:
+        if not 1 <= page_no <= n:
+            raise RenderError(f"page {page_no}: the drawing has {n} pages")
+        w_mm, h_mm = page_sizes_mm[page_no - 1]
+        with Image.open(pngs[page_no - 1]) as src:
+            im = src.convert("RGB")
+        px_per_mm = im.width / w_mm
+        if box:
+            x1, y1, x2, y2 = (min(box[0], box[2]), min(box[1], box[3]),
+                              max(box[0], box[2]), max(box[1], box[3]))
+            # PNG rows run top-down; the area is given y up
+            im = im.crop((
+                round(max(x1, 0) * px_per_mm), round(max(h_mm - y2, 0) * px_per_mm),
+                round(min(x2, w_mm) * px_per_mm), round(min(h_mm - y1, h_mm) * px_per_mm),
+            ))
+            target = (x2 - x1) / 25.4 * dpi if dpi else max_width_px
+        else:
+            target = w_mm / 25.4 * dpi if dpi else max_width_px
+        if im.width > target > 0:
+            im = im.resize((round(target), max(1, round(im.height * target / im.width))),
+                           Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        images.append(buf.getvalue())
+        span_mm = (box[2] - box[0]) if box else w_mm
+        entry = {
+            "page": page_no,
+            "page_mm": [round(w_mm, 1), round(h_mm, 1)],
+            "dpi": round(im.width / (abs(span_mm) / 25.4), 1),
+            "px": list(im.size),
+        }
+        if box:
+            entry["area_mm"] = box
+        info.append(entry)
+    return info, images
+
+
+def page_bitmaps(folder: Path) -> list[Path]:
+    """The '<name> - page<n>.png' files ExportToBitmap wrote into a folder of
+    their own, by page number."""
+    found = []
+    for f in folder.glob("*.png"):
+        m = re.search(r"page(\d+)\.png$", f.name, re.IGNORECASE)
+        if m:
+            found.append((int(m.group(1)), f))
+    return [f for _, f in sorted(found)]
 
 
 def render_pages(

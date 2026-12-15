@@ -104,6 +104,7 @@ async def render_harness_drawing(
     dpi: float | None = None,
     outjob_path: str = "",
     container: str = "",
+    method: str = "auto",
 ):
     """
     Look at an Altium Draftsman drawing (.HarDwf) without using the screen:
@@ -112,6 +113,15 @@ async def render_harness_drawing(
     brought to the front and neither mouse nor keyboard is used, so it can run
     while someone works on the computer; Altium does the publish in the
     background (it may show its progress bar).
+
+    method "auto" (default) falls back to "bitmap" when the project has no
+    such container (and none is named): Altium's PcbDrawing:ExportToBitmap
+    draws each page of the drawing as Altium holds it (unsaved changes
+    included). It needs the drawing as Altium's active tab for the export:
+    the tool opens it if needed (and leaves it open: opened_and_left_open),
+    then shows the document that had focus again (focus_restored); Altium
+    itself is not brought to the front. "pdf" never falls back; "bitmap"
+    skips the OutJob.
 
     The container is the first Publish (PDF) container of an OutJob of the
     drawing's project that is connected to a Draftsman output for this drawing
@@ -129,10 +139,12 @@ async def render_harness_drawing(
             items): that area zoomed to 1600 px wide (at most 600 dpi).
         dpi: Render resolution instead of the default fit.
         outjob_path, container: The OutJob / container to use.
+        method: "auto", "pdf" or "bitmap" (see above).
 
     Returns:
-        A JSON text (pdf, outjob, container, pages rendered with dpi and pixel
-        size) followed by one image per page or area.
+        A JSON text (method; pdf, outjob, container, or the bitmap folder and
+        fallback reason; pages rendered with dpi and pixel size) followed by
+        one image per page or area.
     """
     from drawing_render import (
         RenderError,
@@ -147,10 +159,17 @@ async def render_harness_drawing(
         return json.dumps(
             {"success": False, "error": f"document_path to a .HarDwf is required: {document_path!r}"}
         )
+    method = (method or "auto").strip().lower()
+    if method not in ("auto", "pdf", "bitmap"):
+        return json.dumps({"success": False, "error": f"method must be auto, pdf or bitmap: {method!r}"})
+    if method == "bitmap":
+        return await _render_drawing_bitmap(p, pages, area, dpi, "method bitmap")
     try:
         target = find_publish_container(p, outjob_path, container)
     except RenderError as e:
-        return json.dumps({"success": False, "error": str(e)})
+        if method == "pdf" or outjob_path or container:
+            return json.dumps({"success": False, "error": str(e)})
+        return await _render_drawing_bitmap(p, pages, area, dpi, str(e))
     # The run replaces the container's PDF anyway; removing it first keeps
     # Altium from asking whether to overwrite it (a modal box no script answers)
     old_pdf = Path(target.get("output_file") or "")
@@ -185,7 +204,7 @@ async def render_harness_drawing(
         info, images = await asyncio.to_thread(render_pages, pdf, pages, area, dpi)
     except (RenderError, OSError, ValueError) as e:
         return json.dumps({"success": False, **target, "pdf": str(pdf), "error": str(e)})
-    out = {"success": True, **target, "pdf": str(pdf), "pages": info}
+    out = {"success": True, "method": "pdf", **target, "pdf": str(pdf), "pages": info}
     import pypdfium2 as pdfium
 
     doc = pdfium.PdfDocument(str(pdf))
@@ -196,6 +215,73 @@ async def render_harness_drawing(
             f"the PDF has {pdf_pages} pages, the drawing {drawing_pages}: the container "
             "prints other documents too, so page numbers may not match the drawing's"
         )
+    return [json.dumps(out, indent=2)] + [MCPImage(data=b, format="png") for b in images]
+
+
+BITMAP_RUNS_KEPT = 5  # export folders kept in EXCHANGE_DIR/drawing_bitmaps
+
+
+async def _render_drawing_bitmap(p: Path, pages, area, dpi, reason: str):
+    """render_harness_drawing through PcbDrawing:ExportToBitmap (bridge
+    command export_drawing_bitmap): the pages as Altium holds the drawing,
+    written into a folder of their own, then cut like the PDF pages."""
+    import shutil
+
+    from drawing_render import (
+        RenderError,
+        bitmap_export_width,
+        page_bitmaps,
+        render_bitmaps,
+    )
+    from harness_drawing import HarnessDrawing, _mm
+
+    try:
+        sizes = [(_mm(pg["width"] or 0.0), _mm(pg["height"] or 0.0))
+                 for pg in HarnessDrawing(p).pages()]
+        if not sizes or any(w <= 0 or h <= 0 for w, h in sizes):
+            raise RenderError("the drawing's saved file gives no page size")
+        width = bitmap_export_width(sizes, pages, area, dpi)
+        # Altium scales a page by min(MaxWidth / width, MaxHeight / height),
+        # a missing MaxHeight being the page's own: send one that never binds
+        height = int(width * max(h / w for w, h in sizes)) + 1
+    except (RenderError, OSError, ValueError) as e:
+        return json.dumps({"success": False, "method": "bitmap", "fallback_reason": reason, "error": str(e)})
+    root = Path(EXCHANGE_DIR) / "drawing_bitmaps"
+    folder = root / f"{time.strftime('%Y%m%d_%H%M%S')}_{p.stem}"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        old = sorted((d for d in root.iterdir() if d.is_dir() and d != folder), key=lambda d: d.stat().st_mtime)
+        for d in old[: max(0, len(old) - (BITMAP_RUNS_KEPT - 1))]:
+            shutil.rmtree(d, ignore_errors=True)
+    except OSError:
+        pass
+    response = await altium_bridge.execute_command(
+        "export_drawing_bitmap",
+        {"path": str(p), "file_name": str(folder / f"{p.stem}.png"),
+         "max_width": str(width), "max_height": str(height)},
+    )
+    base = {"method": "bitmap", "fallback_reason": reason, "folder": str(folder)}
+    if not response.get("success", False):
+        return json.dumps({"success": False, **base,
+                           "error": f"export failed: {response.get('error', 'unknown error')}"})
+    focus = response.get("result", {})
+    focus = focus if isinstance(focus, dict) else {}
+    pngs = page_bitmaps(folder)
+    if not pngs:
+        return json.dumps({"success": False, **base, "error": "Altium wrote no page bitmap"})
+    try:
+        info, images = await asyncio.to_thread(render_bitmaps, pngs, sizes[: len(pngs)], pages, area, dpi)
+    except (RenderError, OSError, ValueError) as e:
+        return json.dumps({"success": False, **base, "error": str(e)})
+    out = {"success": True, **base,
+           "focus_restored": bool(focus.get("focus_restored")),
+           "previous_document": focus.get("previous_document", ""),
+           # a drawing opened for the export stays open (closing it right
+           # after an export once crashed Altium in the display driver)
+           "opened_and_left_open": bool(focus.get("opened")),
+           "pages": info}
+    if len(pngs) != len(sizes):
+        out["warning"] = f"Altium wrote {len(pngs)} page bitmaps, the saved drawing has {len(sizes)} pages"
     return [json.dumps(out, indent=2)] + [MCPImage(data=b, format="png") for b in images]
 
 

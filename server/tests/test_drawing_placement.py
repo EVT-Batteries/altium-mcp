@@ -402,8 +402,100 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 "drawing_render.find_publish_container",
                 side_effect=dr.RenderError("no OutJob"),
             ):
-                out = await harness_drawing_tools.render_harness_drawing(None, str(drawing))
+                out = await harness_drawing_tools.render_harness_drawing(
+                    None, str(drawing), method="pdf")
             self.assertFalse(json.loads(out)["success"])
+            self.assertIn("no OutJob", json.loads(out)["error"])
+
+    async def test_falls_back_to_export_bitmap_without_container(self):
+        import harness_drawing_tools
+        import main
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            drawing = tmp / "H.HarDwf"
+            drawing.write_bytes(
+                hd.encode_stream(_document([_table(2, 60, 110)]).encode("utf-8")))
+
+            async def export(command, params):
+                # Altium writes '<name> - page<n>.png' beside the FileName given
+                out = Path(params["file_name"])
+                self.assertEqual(params["path"], str(drawing.resolve()))
+                # a 200 mm area of the 400 mm page at 1600 px: the page at 3200
+                self.assertEqual(params["max_width"], str(2 * dr.MAX_WIDTH_PX))
+                # height never the binding side: 3200 * 300 / 400 = 2400
+                self.assertEqual(params["max_height"], "2401")
+                Image.new("RGB", (1600, 1200), "white").save(out.with_name(f"{out.stem} - page1.png"))
+                return {"success": True, "result": {"focus_restored": True, "previous_document": "x.SchDoc",
+                                                    "opened": True}}
+
+            with (
+                patch.object(main.altium_bridge, "execute_command", new=AsyncMock(side_effect=export)) as run,
+                patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(tmp / "ex")),
+                patch("drawing_render.find_publish_container", side_effect=dr.RenderError("no OutJob")),
+            ):
+                out = await harness_drawing_tools.render_harness_drawing(
+                    None, str(drawing), area={"page": 1, "area": [0, 0, 200, 150]})
+            run.assert_awaited_once()
+            self.assertEqual(run.await_args.args[0], "export_drawing_bitmap")
+            info = json.loads(out[0])
+            self.assertTrue(info["success"], info)
+            self.assertEqual(info["method"], "bitmap")
+            self.assertEqual(info["fallback_reason"], "no OutJob")
+            self.assertTrue(info["focus_restored"])
+            self.assertTrue(info["opened_and_left_open"])
+            self.assertEqual(info["pages"][0]["page_mm"], [400.0, 300.0])
+            self.assertEqual(len(out), 2)
+
+    async def test_named_container_never_falls_back(self):
+        import harness_drawing_tools
+
+        with tempfile.TemporaryDirectory() as tmp:
+            drawing = Path(tmp) / "H.HarDwf"
+            drawing.write_bytes(b"x")
+            with patch("drawing_render.find_publish_container", side_effect=dr.RenderError("no Docs")):
+                out = await harness_drawing_tools.render_harness_drawing(
+                    None, str(drawing), container="Docs")
+            self.assertEqual(json.loads(out)["error"], "no Docs")
+
+
+class BitmapRenderTests(unittest.TestCase):
+    def test_export_width_follows_the_area_and_dpi(self):
+        sizes = [(400.0, 300.0), (200.0, 100.0)]
+        self.assertEqual(dr.bitmap_export_width(sizes), dr.MAX_WIDTH_PX)
+        # a 100 mm wide area at 1600 px needs the 400 mm page 4x as wide
+        self.assertEqual(dr.bitmap_export_width(sizes, area={"page": 1, "area": [0, 0, 100, 50]}), 6400)
+        self.assertEqual(dr.bitmap_export_width(sizes, pages=[2], dpi=254), 2000)
+        self.assertLessEqual(dr.bitmap_export_width(sizes, area={"page": 1, "area": [0, 0, 1, 1]}),
+                             dr.MAX_EXPORT_PX)
+        with self.assertRaises(dr.RenderError):
+            dr.bitmap_export_width(sizes, pages=[3])
+
+    def test_crops_an_area_y_up_and_orders_pages(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            # page 1: 400 x 300 mm at 4 px/mm, a black block at x 100..200 mm, y 50..100 mm (y up)
+            im = Image.new("RGB", (1600, 1200), "white")
+            im.paste((0, 0, 0), (400, 800, 800, 1000))
+            im.save(tmp / "H - page1.png")
+            Image.new("RGB", (800, 400), "white").save(tmp / "H - page10.png")
+            Image.new("RGB", (800, 400), "white").save(tmp / "H - page2.png")
+            pngs = dr.page_bitmaps(tmp)
+            self.assertEqual([p.name for p in pngs], ["H - page1.png", "H - page2.png", "H - page10.png"])
+            info, images = dr.render_bitmaps(pngs[:1], [(400.0, 300.0)],
+                                             area={"page": 1, "area": [100, 50, 200, 100]})
+            import io
+            crop = Image.open(io.BytesIO(images[0]))
+            self.assertEqual(crop.size, (400, 200))
+            self.assertEqual(crop.getpixel((200, 100)), (0, 0, 0))
+            self.assertEqual(info[0]["area_mm"], [100, 50, 200, 100])
+            info, _ = dr.render_bitmaps(pngs[:1], [(400.0, 300.0)], max_width_px=800)
+            self.assertEqual(info[0]["px"], [800, 600])
+            with self.assertRaises(dr.RenderError):
+                dr.render_bitmaps(pngs[:1], [(400.0, 300.0)], pages=[2])
 
 
 if __name__ == "__main__":

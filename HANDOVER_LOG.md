@@ -1366,3 +1366,30 @@ Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays
   assignment, shown-view probe, transport robustness items, DraftsmanServer, upstream PRs.
 - Tests 979 passed, 7 skipped. Real documents untouched; scratch projects left open in Altium.
 
+
+## 2026-12-15: user decisions D25 / D30 / D31; visual checks; crash during an export probe
+
+- D25 as it stood before the user's decision (2026-12-14): "**D25 WPF boxes are named in the
+  dialog pre-check, not answered**: a modal `HwndWrapper` window reads "WPF box '<title>' ...
+  close it in Altium". Whether the sandbox recovery should close Draftsman's / ActiveBOM's WPF
+  "Error" boxes stays open (it would change what the server closes without the user)."
+- The user decided: close WPF "Error" boxes (D25), `get_harness_data` in mils (D30, done by a
+  subagent; skills in the library submodule fixed too), ExportToBitmap as the fallback renderer
+  (D31, the agent's recommendation). The scratch projects of 2026-12-14 were closed by the user.
+- Visual checks owed since the locked night run, on a renamed scratch copy of a small harness
+  project (wiring, layout, drawing; no OutJob): wire stripe drawn (red centre row on a yellow
+  wire, D26), segment view shown with its leader, dragged wires on the moved connector's pins
+  (D29), `get_screenshot` works on an unlocked session (D27). Found: the moved connector's
+  no-connects stayed behind (fixed, D34).
+- ExportToBitmap: `RunProcess` dropped MaxWidth / MaxHeight (pages at 96 dpi); a sandbox probe
+  compared `Client.SendMessage` (4000 px pages) and `RunProcess`, then closed the just-opened
+  drawing: Altium crashed in the display driver (`nvwgf2umx.dll`, access violation), and the
+  recovery's Stop / probe launches started a new, empty Altium. The agent reopened the user's
+  projects with `open_project` (the multi-board project with its subprojects, the two other
+  harness projects); their documents had no unsaved changes. Fixes: D32 (no close after an
+  export), D33 (nothing sent to a gone Altium).
+- Research (subagents, read-only): the `DraftsmanServer` API covers only part of the Draftsman
+  tooling (open drawings only, no save, no add / delete / copy, no projections, scales, titles,
+  table cells of BOM / wiring list / connection tables; several setters refresh nothing);
+  file readers vs Altium's API: keep the readers, three cross-checks worth probing (multi-board
+  `ISdDocument`, per-wire lengths from `ISch_HarnessWireData`, `DM_HarnessNets`).

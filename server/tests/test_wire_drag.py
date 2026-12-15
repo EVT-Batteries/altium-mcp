@@ -49,3 +49,18 @@ def test_skipped_opted_out_and_ambiguous_wires():
     doc = _doc()
     doc["wires"].append({"designator": "W1", "points": [0, 0, 5, 5]})
     assert _dragged_wires(doc, move, set()) == ([], ["W1"])
+
+
+def test_no_connects_on_moved_pins_follow():
+    from harness_tools import _dragged_no_connects
+
+    doc = _doc()
+    doc["no_connects"] = [
+        {"x": 90, "y": 50, "unique_id": "NC1"},   # on PB1
+        {"x": 10, "y": 20, "unique_id": "NC2"},   # on no moved pin
+        {"x": 90, "y": 100, "unique_id": ""},     # no id: cannot be addressed
+    ]
+    move = [{"designator": "P1", "part": "B", "x": 1100, "y": 600}]
+    # part B moves from (1000, 500) mils to (1100, 600)
+    assert _dragged_no_connects(doc, move) == [("NC1", 100, 100)]
+    assert _dragged_no_connects(doc, [{**move[0], "drag_wires": False}]) == []

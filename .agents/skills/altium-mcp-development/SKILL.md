@@ -180,9 +180,11 @@ only (missing, e.g., wires whose two ends sit in one connection point).
 - **Recovery is automatic, and only for scripts the MCP started; ask the user only when it
   fails.** A script the user is running or debugging is never stopped.
   - Sandbox (`sandbox.Sandbox.recover`, `server/sandbox.py`): after a compile or run-time error
-    it answers Altium's Error/Information boxes (Confirm and Warning boxes may be the user's
-    and are left alone), runs `EditScript:Stop` and confirms with a probe script, up to three
-    times. `executor_wedged: false` means the executor is free: fix your script before
+    it answers Altium's Error/Information boxes and Draftsman's WPF "Error" boxes (Confirm and
+    Warning boxes, and other WPF windows, may be the user's and are left alone), runs
+    `EditScript:Stop` and confirms with a probe script, up to three times. With no X2.EXE
+    running it sends nothing (`altium_exited`): any `X2.EXE -R...` would start a new, empty
+    Altium and hide a crash (D33). `executor_wedged: false` means the executor is free: fix your script before
     rerunning it. `executor_wedged: true`: **do not retry**; ask the user to close the open
     dialog, stop the paused script (Ctrl+F3 in its tab) or restart Altium, and do non-Altium
     work while you wait.

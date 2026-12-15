@@ -168,6 +168,9 @@ class TestSelection(unittest.TestCase):
         self.assertIn("WPF box 'Error'", wpf)
         self.assertNotIn("0123-abcd", wpf)
         self.assertIn("close it in Altium", bt.blocking_reason([], wpf))
+        self.assertIn("recovery closes it", wpf)
+        other = bt.describe_window("HwndWrapper[X2.EXE;;0123-abcd]", "Unsaved Changes")
+        self.assertIn("does not answer it", other)
         self.assertEqual(bt.describe_window("TMessageForm", "Confirm"), "TMessageForm 'Confirm'")
 
     def test_ready_file_parsing(self):

@@ -1112,10 +1112,11 @@ begin
 end;
 
 // MOVEOBJ|uid|dx|dy[|x1|y1|x2|y2]: move a note (2), frame (4), picture (11),
-// text frame (13), text (22), line or polyline the sheet owns by dx, dy mils;
-// with corners (not for a text, line or polyline), place it there instead
-// (moved and resized). False (Misses names it) for anything else: connectors
-// move with CONNECTOR, wires with REROUTE.
+// text frame (13), text (22), line, polyline or harness no-connect (94: the
+// server moves those on a moved connector's pins) the sheet owns by dx, dy
+// mils; with corners (not for a text, line, polyline or no-connect), place it
+// there instead (moved and resized). False (Misses names it) for anything
+// else: connectors move with CONNECTOR, wires with REROUTE.
 function MoveSheetObject(Doc: ISch_Document; Rec: String; Misses: TStringList): Boolean;
 var
     Obj : ISch_GraphicalObject;
@@ -1126,12 +1127,12 @@ begin
     Id := -1;
     if (Obj <> nil) then Id := Obj.ObjectId;
     if (Id <> 2) and (Id <> 4) and (Id <> 11) and (Id <> 13) and (Id <> 22)
-        and (Id <> ePolyline) and (Id <> eLine) then
+        and (Id <> ePolyline) and (Id <> eLine) and (Id <> 94) then
     begin
         Misses.Add('move:' + SpecField(Rec, 1));
         Exit;
     end;
-    if (SpecField(Rec, 4) <> '') and ((Id = 22) or (Id = ePolyline) or (Id = eLine)) then
+    if (SpecField(Rec, 4) <> '') and ((Id = 22) or (Id = ePolyline) or (Id = eLine) or (Id = 94)) then
     begin
         Misses.Add('resize (no corners; a line takes points):' + SpecField(Rec, 1));
         Exit;

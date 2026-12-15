@@ -324,10 +324,16 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
 - **D24 Old pump builds are pruned**: `build_pump` keeps the current build and the 3 used last
   (`PUMP_BUILDS_KEPT`; another server process may run an older one) in `bridge/pump/`, folders
   named by 12 hex digits only; others (prototypes, a user's) are never touched.
-- **D25 WPF boxes are named in the dialog pre-check, not answered**: a modal `HwndWrapper`
-  window reads "WPF box '<title>' ... close it in Altium". Whether the sandbox recovery should
-  close Draftsman's / ActiveBOM's WPF "Error" boxes stays open (it would change what the server
-  closes without the user).
+- **D25 WPF "Error" boxes are closed like Altium's other error boxes** (user, 2026-12-15: yes,
+  as the server already closes Altium's Error / Information boxes, so this is not its only
+  "GUI clicker"; first version, named only, in `HANDOVER_LOG.md` 2026-12-15).
+  `sandbox.Dialog.is_error_box` counts a WPF window (`HwndWrapper[X2.EXE;;...]`) titled "Error"
+  (Draftsman's / ActiveBOM's "Missing ActiveBom document" boxes), so the sandbox recovery, the
+  sandbox run loop and helper runs close it (WM_CLOSE, picture saved first where the caller
+  snapshots). WPF windows with another title ("Unsaved Changes", panels) are never touched; the
+  dialog pre-check names an "Error" one as one the recovery closes. Unit-tested; not yet seen
+  live on a real box (raising one needs a Draftsman update without a `.BomDoc`, which D21 now
+  prevents).
 
 - **D26 Wire stripe colours come from database columns named as Altium names them**
   (`Secondary Color`, `Tertiary Color`; `SCHInterfaces.Consts`): `sync_harness_library` copies
@@ -363,6 +369,55 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   attachments and UniqueIDs unchanged, and moving back restored the sheet exactly.
   Alternative not taken: moving the wire ends in the script (the Python reader already knows
   each wire's pin, and the reroute record is verified).
+
+### 2026-12-15 (D30, D31: the user's decisions; D32-D34 taken by the agent: UNREVIEWED)
+
+- **D30 `get_harness_data` reports sheet coordinates in mils** (user, 2026-12-15: switch, fix
+  the callers, no regressions). The read tool gave Altium's DXP units (1 = 10 mils) while the
+  write tools (`add_harness_wiring`, `edit_harness_layout`) and `get_screenshot`'s zoom take
+  mils, so every caller had to multiply by 10, and a forgotten or doubled factor put wires and
+  texts in the wrong place. The parsers keep DXP units, as the files store them, because the
+  checks, router and layout code work in those; `get_harness_data` converts its answer last,
+  from an explicit per-object list of coordinate keys (`harness_units.COORDINATE_KEYS`).
+  Lengths (mils and mm), `objects_in_region` (already mils), angles, zooms, size codes and
+  colours stay as they are; values stay exact (an int when whole, else 4 decimals). Not
+  taken: converting inside the parsers (changes every internal consumer), a blind "multiply
+  every number" (would scale lengths, zooms and size codes). The generic tools' harness
+  fallbacks (`get_project_components`, `get_component_data`, `get_schematic_data`,
+  `get_component_pins` on a `.PrjHar` / `.WirDoc`) still report DXP units: they imitate the
+  schematic tools' formats. Callers that multiplied by 10 are now 10x off.
+- **D31 `render_harness_drawing` falls back to `PcbDrawing:ExportToBitmap`** (user,
+  2026-12-15: the agent's recommendation) when the project has no Publish container for the
+  drawing and none is named (`method="auto"`, the default; `"pdf"` never falls back,
+  `"bitmap"` skips the OutJob). Bridge command `export_drawing_bitmap`: shows the drawing
+  (opens it when closed), sends `PcbDrawing:ExportToBitmap` with `Client.SendMessage`, shows
+  the document that had focus again (`focus_restored`); the pages are cut like the PDF's.
+  It draws the drawing as Altium holds it (unsaved changes included), and Altium scales each
+  page to min(MaxWidth / width, MaxHeight / height) (`BitmapExportingService.SaveToBitmap`),
+  so the tool sends both, sized for the asked resolution (an area of 200 mm at 1600 px: the
+  page at 3200 px wide). Verified live on 26.12: fallback, area crop at 203 dpi, focus back
+  on the wiring diagram, drawing unmodified. Alternatives not taken: replacing the OutJob PDF
+  (the export makes the drawing Altium's active tab for a moment; the PDF route never does),
+  not using it (no render at all without an OutJob).
+- **D32 A drawing opened for an export stays open**: on 2026-12-15 Altium crashed (access
+  violation in the display driver, `nvwgf2umx.dll`) at `Client.CloseDocument` right after two
+  exports of a just-opened drawing in one sandbox run; three bridge runs had opened, exported
+  and closed without harm. The result says `opened_and_left_open`. Alternative not taken:
+  closing after `PcbDrawing:WaitForRenderIdle` (unproven, and a crash loses the user's open
+  projects).
+- **D33 Nothing is sent to Altium after it exited**: every `X2.EXE -R...` (EditScript:Stop,
+  the recovery's probe run) starts a new, empty Altium when none runs, so after the crash
+  above the recovery hid the crash and left the user an Altium without their projects.
+  `Sandbox.recover` / `stop_debugger` / `probe` and `AltiumBridge.stop_script_debugger` now
+  send nothing when no X2.EXE runs (`altium_exited` in the result), and `run_altium_script`
+  notices the X2.EXE it ran in ending mid-run and fails at once with "Altium exited during the
+  run". An unknown process list counts as running (old behaviour).
+- **D34 No-connects on a moved connector's pins move with it** (extends D29): seen live on
+  2026-12-15, `connectors` moved a connector and left its six no-connects where its pins had
+  been. `_dragged_no_connects` sends a `MOVEOBJ` per no-connect whose location is a moved
+  pin's hot end (`MoveSheetObject` now takes harness no-connects, ObjectId 94, move only);
+  result `no_connects_dragged`. `"drag_wires": False` keeps them too. Verified live: 6
+  no-connects followed, saved on the pins.
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
@@ -401,6 +456,15 @@ and stays here for its history.
   26.12 the boxes end once each is closed (26.7: Altium was ended in Task Manager); the
   executor then works again. The drawing also stores its source layout by absolute path. A
   scratch project with a `.HarDwf` needs its `.BomDoc` too.
+
+- [26.12: fails, live] **`PcbDrawing:ExportToBitmap` through `ResetParameters` /
+  `AddStringParameter` (or `AddIntegerParameter`) / `RunProcess`** (2026-12-15): `FileName`
+  arrives, `MaxWidth` / `MaxHeight` do not (pages always at 96 dpi). `Client.SendMessage(
+  'PcbDrawing:ExportToBitmap', 'FileName=...|MaxWidth=...|MaxHeight=...', 255,
+  Client.CurrentView)` passes them (D31).
+- [26.12: crashed Altium, live] **Closing a just-opened Draftsman drawing right after
+  exporting it** (two `ExportToBitmap` in one sandbox run, then `Client.CloseDocument`,
+  2026-12-15): access violation in the display driver, Altium gone (D32).
 
 - [26.7, not retried: GUI] WirDoc: GUI "Replace Component" for wires; cavity "Edit" pencil.
 - [26.12: still fails, static] `Internal_GetState_*`, `Obj.Designator` on twists / shields,

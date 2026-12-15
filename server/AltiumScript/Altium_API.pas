@@ -444,6 +444,102 @@ begin
     end;
 end;
 
+// export_drawing_bitmap: the pages of a Draftsman drawing as PNG files,
+// through PcbDrawing:ExportToBitmap (it writes '<file_name> - page<n>.png'
+// per page; the folder must exist). The process acts on the focused drawing:
+// the drawing is shown first (opened if needed, and then left open), then the
+// document that had focus is shown again. It draws the drawing as Altium
+// holds it (unsaved changes included), scaled to fit MaxWidth x MaxHeight.
+function ExecuteExportDrawingBitmap(RequestData: TStringList): String;
+var
+    i         : Integer;
+    Path      : String;
+    OutName   : String;
+    MaxW      : String;
+    MaxH      : String;
+    PrevPath  : String;
+    Doc       : IServerDocument;
+    Prev      : IServerDocument;
+    Opened    : Boolean;
+    Params    : String;
+    Restored  : Boolean;
+    Props     : TStringList;
+begin
+    Result := '';
+    Path := '';
+    OutName := '';
+    MaxW := '';
+    MaxH := '';
+    Opened := False;
+    Params := '';
+    Restored := False;
+    Props := TStringList.Create;
+    try
+        for i := 0 to RequestData.Count - 1 do
+        begin
+            if (Pos('"path"', RequestData[i]) > 0) then
+                Path := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"file_name"', RequestData[i]) > 0) then
+                OutName := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"max_width"', RequestData[i]) > 0) then
+                MaxW := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"max_height"', RequestData[i]) > 0) then
+                MaxH := Trim(JSONLineValue(RequestData[i]));
+        end;
+        if (Path = '') or (OutName = '') then
+        begin
+            Result := 'ERROR: path and file_name are required';
+            Exit;
+        end;
+
+        PrevPath := '';
+        if (Client.CurrentView <> nil) and (Client.CurrentView.OwnerDocument <> nil) then
+            PrevPath := Client.CurrentView.OwnerDocument.FileName;
+
+        Doc := FindOpenDocument(Path);
+        if Doc = nil then
+        begin
+            Doc := Client.OpenDocument('HarnessDrawing', Path);
+            Opened := Doc <> nil;
+            if not Opened then
+            begin
+                Result := 'ERROR: Could not open ' + Path;
+                Exit;
+            end;
+        end;
+        Client.ShowDocument(Doc);
+
+        // SendMessage, not RunProcess: RunProcess passed FileName but lost
+        // MaxWidth / MaxHeight (the pages came out at 96 dpi)
+        Params := 'FileName=' + OutName + '|TransparentBackground=False';
+        if MaxW <> '' then Params := Params + '|MaxWidth=' + MaxW;
+        if MaxH <> '' then Params := Params + '|MaxHeight=' + MaxH;
+        Client.SendMessage('PcbDrawing:ExportToBitmap', Params, 255, Client.CurrentView);
+
+        if (PrevPath <> '') and (UpperCase(PrevPath) <> UpperCase(Doc.FileName)) then
+        begin
+            Prev := FindOpenDocument(PrevPath);
+            if Prev <> nil then
+            begin
+                Client.ShowDocument(Prev);
+                Restored := True;
+            end;
+        end;
+        // A drawing opened here stays open: closing one right after its
+        // export once crashed Altium in the display driver (2026-12-15)
+
+        AddJSONBoolean(Props, 'success', True);
+        AddJSONProperty(Props, 'previous_document', PrevPath);
+        AddJSONBoolean(Props, 'focus_restored', Restored);
+        AddJSONProperty(Props, 'max_width', MaxW);
+        AddJSONProperty(Props, 'max_height', MaxH);
+        AddJSONBoolean(Props, 'opened', Opened);
+        Result := BuildJSONObject(Props);
+    finally
+        Props.Free;
+    end;
+end;
+
 // list_open_documents: every document open in Altium, by the path Altium
 // gives it, with its kind, whether it has unsaved changes, and whether it is
 // the one in front. Client.ServerDocuments is not available to scripts; the
@@ -1868,6 +1964,8 @@ begin
             Result := ExecuteTakeViewScreenshot(RequestData);            
         'focus_document':
             Result := ExecuteFocusDocument(RequestData);
+        'export_drawing_bitmap':
+            Result := ExecuteExportDrawingBitmap(RequestData);
         'list_open_documents':
             Result := ListOpenDocuments(0);
         'reload_document':

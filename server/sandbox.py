@@ -928,14 +928,29 @@ class Dialog:
         return self.cls == "#32770" and "continue execution" in self.text.lower()
 
     @property
+    def is_wpf(self) -> bool:
+        """A WPF window (class HwndWrapper[X2.EXE;;<guid>]): Draftsman's and
+        ActiveBOM's message boxes. Their text is no window: only a picture
+        (snapshot_dialog) records it."""
+        return self.cls.startswith("HwndWrapper")
+
+    @property
     def is_error_box(self) -> bool:
         """A script-error dialog, or an OK-only Error/Information box such as the
-        one a refused run raises. Confirm and Warning boxes may be the user's."""
-        return self.is_script_error or (self.cls == "TMessageForm" and self.title in ("Error", "Information"))
+        one a refused run raises, or a WPF "Error" box (Draftsman's "Missing
+        ActiveBom document", one per view in each update pass, holds an import
+        until each is closed). Confirm and Warning boxes, and WPF boxes with
+        another title ("Unsaved Changes"), may be the user's."""
+        return self.is_script_error or (
+            self.cls == "TMessageForm" and self.title in ("Error", "Information")
+        ) or (self.is_wpf and self.title == "Error")
 
 
 def altium_dialogs() -> List[Dialog]:
-    """Visible dialog windows owned by X2.EXE that can block a script run."""
+    """Visible dialog windows owned by X2.EXE that can block a script run.
+
+    WPF windows count only when titled "Error" (Draftsman's / ActiveBOM's
+    error boxes): Altium's panels and editors are WPF windows too."""
     from ctypes import wintypes
     user32 = ctypes.windll.user32
     found: List[Dialog] = []
@@ -944,12 +959,15 @@ def altium_dialogs() -> List[Dialog]:
     def top(hwnd, _):
         if not user32.IsWindowVisible(hwnd):
             return True
-        cls = ctypes.create_unicode_buffer(64)
-        user32.GetClassNameW(hwnd, cls, 64)
-        if cls.value not in ("#32770", "TMessageForm", "TForm_RunScriptParameters"):
+        cls = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, cls, 128)
+        wpf = cls.value.startswith("HwndWrapper")
+        if not wpf and cls.value not in ("#32770", "TMessageForm", "TForm_RunScriptParameters"):
             return True
         title = _window_text(hwnd)
         if cls.value == "TMessageForm" and title not in ("Error", "Warning", "Information", "Confirm"):
+            return True
+        if wpf and title != "Error":
             return True
         if _process_name(hwnd).lower() != "x2.exe":
             return True
@@ -970,6 +988,25 @@ def altium_dialogs() -> List[Dialog]:
 
     user32.EnumWindows(proto(top), 0)
     return found
+
+
+def altium_pids() -> set:
+    """Process ids of the running X2.EXE (None when they cannot be read)."""
+    try:
+        import win_processes
+        return set(win_processes.pids_by_name("X2.EXE"))
+    except Exception:
+        return None
+
+
+def altium_running() -> bool:
+    """False only when no X2.EXE runs (unknown counts as running).
+
+    Every "X2.EXE -R..." the recovery sends starts a new, empty Altium when
+    none runs: after a crash that would hide the crash and leave the user an
+    Altium without their projects (seen 2026-12-15)."""
+    pids = altium_pids()
+    return pids is None or bool(pids)
 
 
 def altium_hung() -> bool:
@@ -1193,6 +1230,8 @@ class Sandbox:
         self._start(cmd)
 
     def stop_debugger(self) -> None:
+        if not altium_running():
+            return  # the Stop would start a new Altium
         if self.on_stop is not None:
             try:
                 self.on_stop()
@@ -1230,7 +1269,10 @@ class Sandbox:
         return False
 
     def probe(self, timeout: float = 15.0) -> bool:
-        """Run a trivial script and report whether it finished."""
+        """Run a trivial script and report whether it finished (never when
+        no Altium runs: the launch would start one)."""
+        if not altium_running():
+            return False
         return self._run_until_done(self.new_run_files("Probe"), "ResultText := 'probe';", timeout)
 
     def close_leftover_undo(self, files: RunFiles, timeout: float = 15.0) -> List[str]:
@@ -1263,9 +1305,13 @@ class Sandbox:
 
         Not only "Continue execution?" is answered: after a syntax error Altium
         follows that dialog with an Error box, and a refused run leaves an
-        Information box; any of them blocks all later script runs. Confirm and
-        Warning boxes are left alone - they may be the user's.
+        Information box; any of them blocks all later script runs. So do
+        Draftsman's WPF "Error" boxes (a stopped import leaves them open).
+        Confirm and Warning boxes are left alone - they may be the user's.
+        With no Altium running (it crashed or was closed) nothing is sent.
         """
+        if not altium_running():
+            return {"recovered": False, "attempts": 0, "altium_exited": True}
         for n in range(1, attempts + 1):
             for _ in range(3):
                 found = [d for d in altium_dialogs() if d.is_error_box]

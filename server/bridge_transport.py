@@ -122,9 +122,13 @@ def describe_window(cls: str, title: str) -> str:
     """A top-level Altium window as "class 'title'". WPF windows (class
     HwndWrapper[X2.EXE;;<guid>]: Draftsman's and ActiveBOM's message boxes
     such as 'Error' "Missing ActiveBom document" or 'Unsaved Changes') are
-    named as such: their text cannot be read from outside and the server's
-    recovery does not answer them."""
+    named as such: their text cannot be read from outside. The server's
+    recovery closes the 'Error' ones (sandbox.Dialog.is_error_box), never
+    the others."""
     if cls.startswith("HwndWrapper"):
+        if title == "Error":
+            return ("WPF box 'Error' (HwndWrapper: its text cannot be read; the "
+                    "server's recovery closes it, or close it in Altium)")
         return (f"WPF box '{title}' (HwndWrapper: its text cannot be read and the "
                 f"server does not answer it; close it in Altium)")
     return f"{cls} '{title}'"

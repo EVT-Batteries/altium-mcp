@@ -61,6 +61,7 @@ from harness_parser import (
     parse_wirdoc,
     sheet_template_file,
 )
+from harness_units import harness_data_to_mils
 from main import (
     EXCHANGE_DIR,
     MUTATING_COMMANDS,
@@ -638,26 +639,7 @@ def _dragged_wires(
     "drag_wires": False skips one), skip the wire designators the call places,
     reroutes or removes. Returns (reroutes, designators of wires that could not
     be dragged because their designator is not unique on the sheet)."""
-    shift_by_pin: dict[str, tuple[float, float]] = {}
-    shift_by_hot: dict[tuple[float, float], tuple[float, float]] = {}
-    for move in moves:
-        if move.get("drag_wires") is False:
-            continue
-        des = str(move.get("designator", "")).strip()
-        parts = [c for c in doc.get("connectors", []) if c["designator"] == des]
-        if move.get("part") not in (None, ""):
-            pid = _part_id(move["part"])
-            parts = [c for c in parts if c.get("current_part_id", 1) == pid]
-        if not parts:
-            continue
-        part = parts[0]  # as the script: the first part found without "part"
-        dx = int(move.get("x", 0)) - part["location"]["x"] * 10
-        dy = int(move.get("y", 0)) - part["location"]["y"] * 10
-        if not dx and not dy:
-            continue
-        for pin in part.get("pins", []):
-            shift_by_pin[pin["unique_id"]] = (dx, dy)
-            shift_by_hot[(pin["hot_end"]["x"], pin["hot_end"]["y"])] = (dx, dy)
+    shift_by_pin, shift_by_hot = _pin_shifts(doc, moves)
     if not shift_by_pin:
         return [], []
     names = [w["designator"] for w in doc.get("wires", [])]
@@ -687,6 +669,48 @@ def _dragged_wires(
                 entry[key] = [round(w[key]["x"] * 10), round(w[key]["y"] * 10)]
         reroutes.append(entry)
     return reroutes, sorted(set(ambiguous))
+
+
+def _dragged_no_connects(doc: dict[str, Any], moves: list[dict]) -> list[tuple[str, int, int]]:
+    """(unique_id, dx, dy) mils of each no-connect on a pin of a moved
+    connector: it moves with the pin, as wires do (_dragged_wires). Without
+    it the no-connect stays where the pin was, off the pin."""
+    _, shift_by_hot = _pin_shifts(doc, moves)
+    out = []
+    for nc in doc.get("no_connects", []):
+        shift = shift_by_hot.get((nc["x"], nc["y"]))
+        if shift and nc.get("unique_id"):
+            out.append((nc["unique_id"], round(shift[0]), round(shift[1])))
+    return out
+
+
+def _pin_shifts(
+    doc: dict[str, Any], moves: list[dict]
+) -> tuple[dict[str, tuple[float, float]], dict[tuple[float, float], tuple[float, float]]]:
+    """The (dx, dy) mils each pin of a moved connector moves by, keyed by the
+    pin's unique id and by its hot end (DXP units, as parse_wirdoc gives
+    them). Entries with "drag_wires": False are left out."""
+    shift_by_pin: dict[str, tuple[float, float]] = {}
+    shift_by_hot: dict[tuple[float, float], tuple[float, float]] = {}
+    for move in moves:
+        if move.get("drag_wires") is False:
+            continue
+        des = str(move.get("designator", "")).strip()
+        parts = [c for c in doc.get("connectors", []) if c["designator"] == des]
+        if move.get("part") not in (None, ""):
+            pid = _part_id(move["part"])
+            parts = [c for c in parts if c.get("current_part_id", 1) == pid]
+        if not parts:
+            continue
+        part = parts[0]  # as the script: the first part found without "part"
+        dx = int(move.get("x", 0)) - part["location"]["x"] * 10
+        dy = int(move.get("y", 0)) - part["location"]["y"] * 10
+        if not dx and not dy:
+            continue
+        for pin in part.get("pins", []):
+            shift_by_pin[pin["unique_id"]] = (dx, dy)
+            shift_by_hot[(pin["hot_end"]["x"], pin["hot_end"]["y"])] = (dx, dy)
+    return shift_by_pin, shift_by_hot
 
 
 def _wire_label_positions(item: dict, pts: list[int]) -> tuple[list, list]:
@@ -754,8 +778,9 @@ async def add_harness_wiring(
     false when anything was not found or the document could not be saved.
 
     Coordinates Convention:
-        All coordinates (points, splices, no-connects, label positions) MUST be specified in true mils
-        (1 DXP schematic unit = 10 mils, e.g., X=1640 in Altium -> 16400 in API).
+        All coordinates (points, splices, no-connects, label positions) MUST be specified in true mils,
+        the unit get_harness_data reports (the .WirDoc file stores DXP units: 1 DXP unit = 10 mils,
+        e.g. a stored X=1640 is 16400 here).
 
     Args:
         document_path (str): Target .WirDoc / .SchDoc path. Required.
@@ -980,7 +1005,8 @@ async def add_harness_wiring(
             with it, as Altium's drag does (the rest of each wire stays, so an end
             segment may turn diagonal: re-route it), unless the call places, reroutes or
             removes that wire, or the entry has "drag_wires": False (the ends then stay
-            off the pins). The result lists them under "wires_dragged".
+            off the pins). The result lists them under "wires_dragged". No-connects on
+            its pins move with it the same way ("no_connects_dragged": their count).
         component_updates (list): Parameters to upsert on placed connectors/components, and
             names of parameters to delete from them, e.g.:
             [{"designator": "P1", "parameters": {"Max Operating Temperature": "105°C"},
@@ -1131,6 +1157,7 @@ async def add_harness_wiring(
     # wires on the pins of moved connectors follow them (rubber band)
     dragged: list[dict] = []
     not_dragged: list[str] = []
+    dragged_ncs: list[tuple[str, int, int]] = []
     if connectors and document_path and Path(document_path).is_file():
         skip = {str(w.get("designator", "")).strip() for w in [*(wires or []), *(reroutes or [])]}
         skip |= {
@@ -1139,11 +1166,16 @@ async def add_harness_wiring(
             if str(r.get("type", "")).lower() == "wire"
         }
         try:
-            dragged, not_dragged = _dragged_wires(
-                parse_wirdoc(str(Path(document_path).resolve())), connectors, skip
-            )
+            sheet = parse_wirdoc(str(Path(document_path).resolve()))
+            dragged, not_dragged = _dragged_wires(sheet, connectors, skip)
+            removed_uids = {str(r.get("unique_id", "")) for r in remove_objects or []}
+            dragged_ncs = [m for m in _dragged_no_connects(sheet, connectors)
+                           if m[0] not in removed_uids]
         except (OSError, ValueError, KeyError) as e:
             not_dragged = [f"(sheet not read: {e})"]
+    # no-connects on the pins of moved connectors follow them too
+    for uid, dx, dy in dragged_ncs:
+        lines.append(_spec_line("MOVEOBJ", uid, dx, dy))
     for rr in [*(reroutes or []), *dragged]:
         pts = _wire_points(rr)
         if pts is None:
@@ -1414,6 +1446,8 @@ async def add_harness_wiring(
         _check_text_visibility(result, document_path, vis)
     if isinstance(result, dict) and (sheet_template or sheet_style):
         _check_sheet_template(result, document_path, template_path, sheet_style)
+    if isinstance(result, dict) and dragged_ncs:
+        result["no_connects_dragged"] = len(dragged_ncs)
     if isinstance(result, dict) and (dragged or not_dragged):
         result["wires_dragged"] = sorted(r["designator"] for r in dragged)
         if not_dragged:
@@ -1584,7 +1618,7 @@ async def edit_harness_layout(
     and edited in place, so their links to the wiring diagram survive. A designator several
     objects share (unannotated "B?" bundles, "CP?" points) is refused: give "unique_id"
     (with or without the designator). Coordinates are true
-    mils (get_harness_data reports DXP units: x 10), lengths mm, orientations degrees
+    mils (as get_harness_data reports them), lengths mm, orientations degrees
     (0, 90, 180, 270). Omitted fields keep their value.
 
     Altium connects bundle ends to the connection points under them when it loads a drawing,
@@ -1657,7 +1691,7 @@ async def edit_harness_layout(
             bundle's segment view, the cross-section of its wires: true shows it (Altium
             puts a new one at the bundle's middle), false removes it, or {"x": mils,
             "y": mils, "zoom": 1.5} places and scales it (shown). get_harness_data reports
-            each bundle's segment_view (x, y in DXP units, zoom).
+            each bundle's segment_view (x, y in mils, zoom).
         coverings (list): New or existing coverings (sleeves, tape, tubes) on bundles, e.g.
             [{"designator": "COV1", "bundles": ["B1", "B2"], "part_number": "...",
               "source_library": "my.DbLib", "thickness": 3,
@@ -1693,7 +1727,7 @@ async def edit_harness_layout(
     its bottom-left corner, unless "justification" names the corner or edge x, y is:
     bottom_left, bottom_center, bottom_right, center_left, center, center_right, top_left,
     top_center or top_right (mirroring an object turns its texts' left into right).
-    get_harness_data reports each object's texts (DXP units) with their justification.
+    get_harness_data reports each object's texts (mils) with their justification.
 
     Altium routes a wire through the bundles only from pins a connection point holds by
     UniqueID. An update from the library, and Altium's own import, give pins new UniqueIDs
@@ -3666,7 +3700,7 @@ async def get_harness_data(
     the SAVED file (unsaved Altium edits are not included). If file_path is omitted,
     it reads the harness project or document Altium has focused.
 
-    Coordinates are Altium DXP units (1 = 10 mils). Twists, shields and cables are
+    Coordinates are mils, as the write tools take them. Twists, shields and cables are
     rectangles x1/y1/x2/y2 with the wires they link; a shield with connection
     (style 1) also gives its pin and drain_wires. Wire breaks give the wire they sit on;
     wires with the same designator on other sheets of the project are one connection.
@@ -3696,7 +3730,7 @@ async def get_harness_data(
     {name, size, bold, italic}, orientation and justification; font_from in
     add_harness_wiring copies them) and lines (lines and polylines, e.g. arrows: points,
     width, colour, start_shape / end_shape). A layout drawing also gives its sheet (style,
-    width / height and border margin, DXP units) and, per connector view picture,
+    width / height and border margin, mils) and, per connector view picture,
     image.content_half: the half size of the part the picture shows (its plain background
     left out), and image.empty: True when the stored picture shows no part (Altium drew
     only an outline box or nothing; it keeps that picture until the view is rendered
@@ -3716,10 +3750,12 @@ async def get_harness_data(
     A full wiring diagram can be very large; use summary_only, designators or fields to
     keep the answer small.
 
-    Units: object locations and points are DXP units (1 = 10 mils), while the write tools
-    (add_harness_wiring, edit_harness_layout) and get_screenshot's zoom take true mils;
-    lengths are given in mils and mm. The answer's "units" block says so: multiply a
-    location by 10 before passing it to a write tool or a zoom.
+    Units: every sheet coordinate (locations, points, corners, pin hot ends and pin
+    lengths, text positions, bounding boxes, sheet size and margin, a view picture's
+    content_half, a segment view's x / y) is in mils, the unit the write tools
+    (add_harness_wiring, edit_harness_layout) and get_screenshot's zoom take, so a value
+    passes to them as it is (the files themselves store DXP units, 1 = 10 mils).
+    Lengths are given in mils and mm; the answer's "units" block says so.
 
     Args:
         file_path (str, optional): Full path to the .WirDoc, .LdrDoc, or .PrjHar file.
@@ -3862,7 +3898,7 @@ async def get_harness_data(
                 {"error": "expected_lengths needs a layout drawing (.LdrDoc)"}
             )
         data["units"] = {
-            "locations": "DXP units (1 = 10 mils): x 10 for write tools and zooms",
+            "locations": "mils, as the write tools and get_screenshot's zoom take them",
             "lengths": "mils and mm, as labelled",
         }
         if fields:
@@ -3870,6 +3906,8 @@ async def get_harness_data(
             if data.get("texts_at_origin"):
                 keep.add("texts_at_origin")  # a warning: kept whatever fields asks for
             data = {k: v for k, v in data.items() if k in keep}
+        # last: the parsers (and objects_in_region above) work in DXP units
+        data = harness_data_to_mils(data)
     except Exception as e:
         return json.dumps({"error": f"Could not parse harness document: {e}"})
     data.update(_disk_source(p))
