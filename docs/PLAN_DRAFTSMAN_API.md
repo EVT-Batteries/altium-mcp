@@ -49,9 +49,29 @@ so.
 | `set_view_scale`, `set_view_title`, `set_component_projection`, `remove_component_projection`, `set_view_source`, `copy_item`, `add_text`, `add_callout`, `delete_item`, `copy_table_format` | File only (no API member) |
 | `import_harness_changes` on a drawing | Already `PcbDrawing:UpdateBoard` |
 
+## Probe results (26.12.2, 2026-12-15, sandbox on a scratch drawing, read only)
+
+- `DraftsmanServer.GetState_DocumentData(<full path as Altium holds it>)` returned the open
+  drawing; pages, items and every getter below work **late-bound** (`IDispatch` variables, no
+  cast needed): `GetState_Id`, `GetState_ItemType` (an integer: the ordinal of
+  `TDrawingDocumentItemType`: 2 callout, 15 BOM, 16 note, 21 text, 24 table, 37 wiring
+  diagram view, 38 layout view, 39 wiring list, 40 connection table, 41 harness component
+  view), `GetState_X/YLocation`, `GetState_X/YSize`, `GetState_Title` (also on views and
+  tables, not only element collections), component view `GetState_Component / ViewSide
+  (5 = Back) / Rotation`, connection table `GetState_Component`, layout / wiring view
+  `GetState_ShowBorder / AutoSize`, BOM `GetState_DataSource / ViewMode`.
+- Units: mm from the page's bottom-left corner on a drawing in mm; locations and sizes of
+  views and tables equal `get_harness_drawing_data`'s to the rounding (e.g. a layout view at
+  143.48 / 132.16, 334.06 x 133.35 in both). Texts, lines and notes report size 0 (the file
+  has their box). Not yet tried: a drawing set to mil / inch.
+- Template items (about 155 per page here: texts 21, lines 1, rectangles 17 / 18, pictures
+  22) are listed with the drawing's own and carry no flag; the cross-check should compare
+  only ids the file reader lists without `from_template`.
+- Not yet tried: a path with forward slashes or another case.
+
 ## Steps
 
-1. **Read cross-check (low risk).** Bridge command `drawing_items` (new unit, skip-list entry):
+1. **Read cross-check (low risk).** Probes done (above). Bridge command `drawing_items` (new unit, skip-list entry):
    per page the items with id, type, location, size, and the view fields above, read from the
    open drawing. Probes first, one question per sandbox run, on a scratch drawing: item
    enumeration and the late-bound cast by item type; the unit (compare with the file's

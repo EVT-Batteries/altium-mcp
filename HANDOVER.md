@@ -53,9 +53,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Next Steps
 
-1. **Draftsman API, step 1** (`docs/PLAN_DRAFTSMAN_API.md`): probes on a scratch drawing (item
-   enumeration and cast, unit, file-name match), then the `drawing_items` bridge command and
-   `get_harness_drawing_data(live=True)`'s `altium_check`. Then step 2 (API writes for open
+1. **Draftsman API, step 1** (`docs/PLAN_DRAFTSMAN_API.md`): probes done 2026-12-15 (late-bound
+   reads of pages, items and view fields work; mm match the file reader). Next: the
+   `drawing_items` bridge command and `get_harness_drawing_data(live=True)`'s `altium_check`. Then step 2 (API writes for open
    drawings: `SetState_Location` modified flag, `DoFileSave`), step 3 (`apply_template`).
 2. **Pump, with the user present**: a hung command through the pump: no Stop while Altium is
    hung; after a Stop, Altium's access-violation report closed by the server and commands
