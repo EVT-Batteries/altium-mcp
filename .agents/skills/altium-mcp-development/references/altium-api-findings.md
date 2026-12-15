@@ -81,6 +81,13 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   up as well as down; a missing value means the sheet's own size (96 dpi). Acts on the focused
   drawing view; the folder must exist. Closing the drawing right after an export once crashed
   Altium in the display driver: leave it open (D32).
+- **Draftsman's script API (`DraftsmanServer`)** reaches open drawings only, by the exact path
+  Altium holds (`Doc.FileName`; another case or forward slashes give nil). Hold items in
+  `IDispatch` variables: every typed getter / setter of the item's own interface then works
+  late bound (`GetState_Component`, `GetState_Text`, ...). `GetState_ItemType` is the ordinal of
+  `TDrawingDocumentItemType`. Setters change the model at once but leave `Modified` False:
+  set `Doc.Modified := True` before `Doc.DoFileSave('')` (no dialog on 26.12). What it can and
+  cannot do: `docs/PLAN_DRAFTSMAN_API.md`.
 - **Any `X2.EXE -R...` starts Altium when it is not running**: a Stop or probe run sent after a
   crash brings up a new, empty Altium (D33). Check for an X2.EXE process first.
 - **`WorkspaceManager:CloseObject` with `PromptToSave=False` still prompts for a modified

@@ -419,6 +419,29 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   result `no_connects_dragged`. `"drag_wires": False` keeps them too. Verified live: 6
   no-connects followed, saved on the pins.
 
+### 2026-12-15, Draftsman API (user: transition the Draftsman tooling; D35, D36 taken by the agent: UNREVIEWED)
+
+- **D35 `get_harness_drawing_data(live=True)` checks the saved file against Altium**: bridge
+  command `drawing_items` reads the drawing's own items (ids from the file reader; template
+  items carry no flag in the API) through `DraftsmanServer`, late bound; nothing is opened.
+  `altium_check` lists per item what differs (page, position, size when both give one,
+  title, a component view's designator / side, a connection table's component, a text's
+  text), items Altium lacks, unequal totals, and Altium's modified flag. The file reader
+  stays the source of the review (it works without Altium, on closed files, and holds what
+  the API lacks). Verified live: 17 items matched; an item moved through the API was named.
+- **D36 `edit_harness_drawing` lets Altium apply `move_item` / `set_text` on an open
+  drawing** (`route="auto"`, default; `"file"` forces the file edit, `"altium"` refuses when
+  the API cannot): when the drawing is open, has no unsaved changes, is in mm
+  (`MeasurementSystemV2` 0) and every operation is one of those two, the operations are
+  resolved in memory as before (validation, `clear` search), then bridge command
+  `drawing_edit` sets them with `SetState_Location` / `SetState_Text`, marks the drawing
+  modified (the setters do not) and saves it with `DoFileSave('')`; the result carries
+  `altium_check`. Nothing is closed or reloaded (the file route closes and reopens the
+  drawing). Verified live on 26.12: a move and a text with `|` and a non-ASCII letter saved,
+  read back from the file, drawn by Altium. Alternatives not taken: the API for
+  `set_component_view` (its designator / side setters refresh nothing, the old projection
+  would stay), keeping every edit on the file route.
+
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
 Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`

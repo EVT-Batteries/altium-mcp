@@ -67,18 +67,26 @@ so.
 - Template items (about 155 per page here: texts 21, lines 1, rectangles 17 / 18, pictures
   22) are listed with the drawing's own and carry no flag; the cross-check should compare
   only ids the file reader lists without `from_template`.
-- Not yet tried: a path with forward slashes or another case.
+- The path must be the one Altium holds (backslashes, its case): a forward-slash or
+  lower-case path gave nil. The bridge passes the open document's own `FileName`.
+- `GetState_Text` reads a text item; `SetState_Location(x, y)` moves an item at once but
+  leaves `Modified` False; after `Modified := True`, `DoFileSave('')` saved the drawing with
+  no dialog and the move was in the file.
 
 ## Steps
 
-1. **Read cross-check (low risk).** Probes done (above). Bridge command `drawing_items` (new unit, skip-list entry):
+1. **Done (D35)**: bridge command `drawing_items`, `get_harness_drawing_data(live=True)`
+   `altium_check`. What follows is the original text of the step.
+   **Read cross-check (low risk).** Probes done (above). Bridge command `drawing_items` (new unit, skip-list entry):
    per page the items with id, type, location, size, and the view fields above, read from the
    open drawing. Probes first, one question per sandbox run, on a scratch drawing: item
    enumeration and the late-bound cast by item type; the unit (compare with the file's
    `MeasurementSystem`); file-name matching of `GetState_DocumentData` (case, slashes).
    `get_harness_drawing_data(live=True)` then reports `altium_check` (items whose position or
    size differs from the saved file, e.g. unsaved moves), as `bundle_check` does for layouts.
-2. **API writes for open drawings.** Probes: does `SetState_Location` mark the drawing modified
+2. **Done for `move_item` / `set_text` (D36)**: bridge command `drawing_edit`,
+   `edit_harness_drawing(route=...)`. `set_component_view` stays a file edit (inert setters).
+   Original text: **API writes for open drawings.** Probes: does `SetState_Location` mark the drawing modified
    and redraw; does `DoFileSave('')` save a drawing without a prompt or WPF box. If both hold,
    `edit_harness_drawing` applies `move_item` / `set_text` / `set_component_view` through the
    API when Altium holds the drawing, instead of close / write / reopen (which needs a saved

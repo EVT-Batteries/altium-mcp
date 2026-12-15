@@ -803,6 +803,8 @@ begin
        (CommandName = 'get_project_components') or
        (CommandName = 'get_erc_violations') or
        (CommandName = 'focus_document') or
+       (CommandName = 'drawing_edit') or
+       (CommandName = 'drawing_items') or
        (CommandName = 'export_drawing_bitmap') or
        (CommandName = 'get_eco_source') or
        (CommandName = 'get_eco_target') or

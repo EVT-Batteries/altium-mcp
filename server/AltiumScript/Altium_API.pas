@@ -540,6 +540,240 @@ begin
     end;
 end;
 
+// drawing_items: items of an open Draftsman drawing as Altium holds them,
+// read through DraftsmanServer. Items are read late bound (IDispatch): the
+// item interfaces differ per type and all calls below were probed on 26.12.
+// Only the ids the request lists are reported (template items carry no
+// flag); location and size in the drawing's unit (mm from the page's
+// bottom-left corner), title, and per type: harness component view (41)
+// designator / side / rotation, connection table (40) component, layout /
+// wiring view (38 / 37) border / auto size, BOM (15) data source / view
+// mode, text (21) text. GetState_DocumentData matches the path exactly as
+// Altium holds it, so the open document's own FileName is used. Nothing is
+// opened: a drawing that is not open gives open = false.
+function ExecuteDrawingItems(RequestData: TStringList): String;
+var
+    i, P, K, T   : Integer;
+    Path         : String;
+    Ids          : TStringList;
+    Items        : TStringList;
+    ItemProps    : TStringList;
+    Props        : TStringList;
+    Doc          : IServerDocument;
+    DSrv         : IDraftsman_ServerInterface;
+    DData        : IDraftsman_DocumentData;
+    DPage        : IDraftsman_DocumentPage;
+    DItem        : IDispatch;
+    ItemTotal    : Integer;
+begin
+    Result := '';
+    Path := '';
+    ItemTotal := 0;
+    Ids := TStringList.Create;
+    Items := TStringList.Create;
+    ItemProps := TStringList.Create;
+    Props := TStringList.Create;
+    try
+        for i := 0 to RequestData.Count - 1 do
+        begin
+            if (Pos('"path"', RequestData[i]) > 0) then
+                Path := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"ids"', RequestData[i]) > 0) then
+                i := ReadJSONStringArray(RequestData, i, Ids);
+        end;
+        if Path = '' then
+        begin
+            Result := 'ERROR: path is required';
+            Exit;
+        end;
+        AddJSONBoolean(Props, 'success', True);
+        Doc := FindOpenDocument(Path);
+        DData := nil;
+        if Doc <> nil then
+        begin
+            DSrv := DraftsmanServer;
+            if DSrv <> nil then
+                DData := DSrv.GetState_DocumentData(Doc.FileName);
+        end;
+        if DData = nil then
+        begin
+            AddJSONBoolean(Props, 'open', False);
+            Result := BuildJSONObject(Props);
+            Exit;
+        end;
+        AddJSONBoolean(Props, 'open', True);
+        AddJSONProperty(Props, 'altium_path', Doc.FileName);
+        AddJSONBoolean(Props, 'modified', DocumentModified(Doc));
+        AddJSONInteger(Props, 'page_count', DData.GetState_PageCount);
+        for P := 0 to DData.GetState_PageCount - 1 do
+        begin
+            DPage := DData.GetState_Page(P);
+            for K := 0 to DPage.GetState_ItemCount - 1 do
+            begin
+                DItem := DPage.GetState_Item(K);
+                ItemTotal := ItemTotal + 1;
+                if Ids.IndexOf(IntToStr(DItem.GetState_Id)) < 0 then Continue;
+                T := DItem.GetState_ItemType;
+                ItemProps.Clear;
+                AddJSONInteger(ItemProps, 'page', P + 1);
+                AddJSONProperty(ItemProps, 'id', IntToStr(DItem.GetState_Id));
+                AddJSONInteger(ItemProps, 'type', T);
+                AddJSONNumber(ItemProps, 'x', DItem.GetState_XLocation);
+                AddJSONNumber(ItemProps, 'y', DItem.GetState_YLocation);
+                AddJSONNumber(ItemProps, 'width', DItem.GetState_XSize);
+                AddJSONNumber(ItemProps, 'height', DItem.GetState_YSize);
+                AddJSONProperty(ItemProps, 'title', DItem.GetState_Title);
+                if T = 41 then
+                begin
+                    AddJSONProperty(ItemProps, 'designator', DItem.GetState_Component);
+                    AddJSONInteger(ItemProps, 'view_side', DItem.GetState_ViewSide);
+                    AddJSONInteger(ItemProps, 'rotation', DItem.GetState_Rotation);
+                end
+                else if T = 40 then
+                    AddJSONProperty(ItemProps, 'component', DItem.GetState_Component)
+                else if (T = 37) or (T = 38) then
+                begin
+                    AddJSONBoolean(ItemProps, 'show_border', BoolToStr(DItem.GetState_ShowBorder, True) = 'True');
+                    AddJSONBoolean(ItemProps, 'auto_size', BoolToStr(DItem.GetState_AutoSize, True) = 'True');
+                end
+                else if T = 15 then
+                begin
+                    AddJSONInteger(ItemProps, 'data_source', DItem.GetState_DataSource);
+                    AddJSONInteger(ItemProps, 'view_mode', DItem.GetState_ViewMode);
+                end
+                else if T = 21 then
+                    AddJSONProperty(ItemProps, 'text', DItem.GetState_Text);
+                Items.Add(BuildJSONObject(ItemProps, 1));
+            end;
+        end;
+        AddJSONInteger(Props, 'item_count', ItemTotal);
+        Props.Add(BuildJSONArray(Items, 'items'));
+        Result := BuildJSONObject(Props);
+    finally
+        Ids.Free;
+        Items.Free;
+        ItemProps.Free;
+        Props.Free;
+    end;
+end;
+
+// drawing_edit: edit items of an open Draftsman drawing through
+// DraftsmanServer and save it in place (Altium keeps its own model; no
+// close / write / reopen). Records, SpecField-encoded: MOVE|id|x|y (the
+// item's location in the drawing's unit) and TEXT|id|text (a text item, type
+// 21). Every id is looked up first: when one is missing (or a TEXT record
+// names no text item) nothing is changed. The setters do not mark the
+// drawing modified (26.12), so it is marked before DoFileSave. Refused for a
+// drawing that is not open or has unsaved changes.
+function ExecuteDrawingEdit(RequestData: TStringList): String;
+var
+    i, P, K, E   : Integer;
+    Path         : String;
+    Rec          : String;
+    Id           : String;
+    Edits        : TStringList;
+    Missing      : TStringList;
+    Props        : TStringList;
+    Doc          : IServerDocument;
+    DSrv         : IDraftsman_ServerInterface;
+    DData        : IDraftsman_DocumentData;
+    DPage        : IDraftsman_DocumentPage;
+    DItem        : IDispatch;
+    Hit          : Boolean;
+    Applied      : Integer;
+    Pass         : Integer;
+begin
+    Result := '';
+    Path := '';
+    Applied := 0;
+    Edits := TStringList.Create;
+    Missing := TStringList.Create;
+    Props := TStringList.Create;
+    try
+        for i := 0 to RequestData.Count - 1 do
+        begin
+            if (Pos('"path"', RequestData[i]) > 0) then
+                Path := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"edits"', RequestData[i]) > 0) then
+                i := ReadJSONStringArray(RequestData, i, Edits);
+        end;
+        Doc := FindOpenDocument(Path);
+        if Doc = nil then
+        begin
+            Result := 'ERROR: the drawing is not open in Altium: ' + Path;
+            Exit;
+        end;
+        if DocumentModified(Doc) then
+        begin
+            Result := 'ERROR: Altium has unsaved changes in the drawing; save or discard them first';
+            Exit;
+        end;
+        DSrv := DraftsmanServer;
+        DData := nil;
+        if DSrv <> nil then
+            DData := DSrv.GetState_DocumentData(Doc.FileName);
+        if DData = nil then
+        begin
+            Result := 'ERROR: Draftsman does not hold the drawing (no view): ' + Doc.FileName;
+            Exit;
+        end;
+
+        // Pass 1 finds every item, pass 2 changes them
+        for Pass := 1 to 2 do
+        begin
+            for E := 0 to Edits.Count - 1 do
+            begin
+                Rec := Edits[E];
+                Id := SpecField(Rec, 1);
+                Hit := False;
+                for P := 0 to DData.GetState_PageCount - 1 do
+                begin
+                    if Hit then Break;
+                    DPage := DData.GetState_Page(P);
+                    for K := 0 to DPage.GetState_ItemCount - 1 do
+                    begin
+                        DItem := DPage.GetState_Item(K);
+                        if IntToStr(DItem.GetState_Id) <> Id then Continue;
+                        if (SpecField(Rec, 0) = 'TEXT') and (DItem.GetState_ItemType <> 21) then Break;
+                        Hit := True;
+                        if Pass = 2 then
+                        begin
+                            if SpecField(Rec, 0) = 'MOVE' then
+                                DItem.SetState_Location(SafeStrToFloat(SpecField(Rec, 2)), SafeStrToFloat(SpecField(Rec, 3)))
+                            else if SpecField(Rec, 0) = 'TEXT' then
+                                DItem.SetState_Text(SpecField(Rec, 2));
+                            Applied := Applied + 1;
+                        end;
+                        Break;
+                    end;
+                end;
+                if (Pass = 1) and (not Hit) then
+                    Missing.Add(SpecField(Rec, 0) + ':' + Id);
+            end;
+            if (Pass = 1) and (Missing.Count > 0) then
+            begin
+                AddJSONBoolean(Props, 'success', False);
+                AddJSONProperty(Props, 'error', 'items not found (or not text items): ' + Missing.CommaText);
+                AddJSONBoolean(Props, 'saved', False);
+                Result := BuildJSONObject(Props);
+                Exit;
+            end;
+        end;
+
+        Doc.Modified := True;
+        Doc.DoFileSave('');
+        AddJSONBoolean(Props, 'success', True);
+        AddJSONInteger(Props, 'applied', Applied);
+        AddJSONBoolean(Props, 'saved', not DocumentModified(Doc));
+        AddJSONProperty(Props, 'altium_path', Doc.FileName);
+        Result := BuildJSONObject(Props);
+    finally
+        Edits.Free;
+        Missing.Free;
+        Props.Free;
+    end;
+end;
+
 // list_open_documents: every document open in Altium, by the path Altium
 // gives it, with its kind, whether it has unsaved changes, and whether it is
 // the one in front. Client.ServerDocuments is not available to scripts; the
@@ -1964,6 +2198,10 @@ begin
             Result := ExecuteTakeViewScreenshot(RequestData);            
         'focus_document':
             Result := ExecuteFocusDocument(RequestData);
+        'drawing_edit':
+            Result := ExecuteDrawingEdit(RequestData);
+        'drawing_items':
+            Result := ExecuteDrawingItems(RequestData);
         'export_drawing_bitmap':
             Result := ExecuteExportDrawingBitmap(RequestData);
         'list_open_documents':

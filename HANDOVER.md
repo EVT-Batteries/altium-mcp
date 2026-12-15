@@ -10,7 +10,7 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D34 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D36 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
 | [`docs/PLAN_DRAFTSMAN_API.md`](docs/PLAN_DRAFTSMAN_API.md) | What Draftsman's script API can and cannot do, the tool-by-tool route, the steps; the other file readers worth an API cross-check |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
@@ -27,11 +27,11 @@ anything.
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/` (the default assemblies + Draftsman); baseline `src/26.7.1/` holds only `Altium.Edp.Interfaces`, `Altium.Sch.DataModel`, `Altium.Har.Core`, `Altium.Har.WiringDiagram` (26.7 can no longer be decompiled here) |
 | Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (the tool now adds a default `.BomDoc` first, D21), the rest still fail or were not retried for a stated reason |
 | Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: everything since, the night run's commits included (the user asked for commits) |
-| Running MCP server | started 2026-12-15 07:18 with the night run's code; today's changes (D25, D30-D34) need a restart |
+| Running MCP server | restarted 2026-12-15 morning with D25, D30-D34; D35 / D36 (Draftsman API) need another restart |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 993 passed, 7 skipped (no Altium, no design files) |
+| Unit tests | 999 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
-| Verified live | 2026-12-15: ExportToBitmap fallback (area at 203 dpi, focus restored), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
+| Verified live | 2026-12-15: Draftsman API read check and in-place edit (D35, D36), ExportToBitmap fallback (area at 203 dpi, focus restored), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
 Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpers),
 `altium_install.py` (finding X2.EXE, its version), `harness_routing.py` (wire -> bundle routes), `bridge_transport.py` (launch / pump / auto),
@@ -45,18 +45,17 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. Review D1-D12, D22-D24, D26-D29 and D32-D34 (`docs/DECISIONS.md`).
-2. Close in Altium's Projects panel: the scratch project `MCP_Test_Vis.PrjHar` (its drawing,
-   layout and wiring diagram are open, unmodified) and the pump script projects
-   `AmcpPump_*.PrjScr` (several builds piled up as the bridge changed).
+1. Review D1-D12, D22-D24, D26-D29 and D32-D36 (`docs/DECISIONS.md`).
+2. Close the scratch project `MCP_Test_Vis.PrjHar` in Altium's Projects panel again (reopened
+   for the Draftsman API tests; its documents are saved).
 3. With the user present: Next Steps 2, 3 and 5.
 
 ## Next Steps
 
-1. **Draftsman API, step 1** (`docs/PLAN_DRAFTSMAN_API.md`): probes done 2026-12-15 (late-bound
-   reads of pages, items and view fields work; mm match the file reader). Next: the
-   `drawing_items` bridge command and `get_harness_drawing_data(live=True)`'s `altium_check`. Then step 2 (API writes for open
-   drawings: `SetState_Location` modified flag, `DoFileSave`), step 3 (`apply_template`).
+1. **Draftsman API** (`docs/PLAN_DRAFTSMAN_API.md`): steps 1-2 done (D35 live check, D36
+   in-place `move_item` / `set_text`). Next: step 3, `apply_template` through
+   `SetState_Template` (re-applies the sheet template; probe on a scratch drawing first);
+   then a drawing in mil / inch (the API route refuses it now).
 2. **Pump, with the user present**: a hung command through the pump: no Stop while Altium is
    hung; after a Stop, Altium's access-violation report closed by the server and commands
    falling back to launch; then `DEFAULT_MODE = auto`. Also (b) sandbox through the pump,

@@ -32,10 +32,12 @@ async def get_harness_drawing_data(
     document_path: str,
     include_template_items: bool = False,
     issues_only: bool = False,
+    live: bool = False,
 ) -> str:
     """
     Review an Altium Draftsman harness drawing (.HarDwf, the fabrication drawing
-    of a harness project) from the saved file. Read-only; Altium is not used.
+    of a harness project) from the saved file. Read-only; Altium is not used
+    unless live is set.
 
     Reports every page (size, sheet template and whether its file exists, the
     page's own items: id, type, title / text, position and size in mm from the
@@ -59,10 +61,18 @@ async def get_harness_drawing_data(
             template (frame, title block).
         issues_only: Only the issues and, per page, its size and layout_views
             (a sanity check of several drawings without their item lists).
+        live: Also read the drawing as Altium holds it, when it is open there
+            (Altium's Draftsman script API; nothing is opened or changed), and
+            add altium_check: per item of the file, its page, position, size,
+            title, a component view's designator and side, a connection
+            table's component and a text's text as Altium has them, the ones
+            that differ (unsaved edits, or a misread file), items Altium
+            lacks, and whether the totals agree. open: false when the drawing
+            is not open.
 
     Returns:
         JSON with document, source (the layout drawing it shows), pages,
-        component_views, projections and issues.
+        component_views, projections and issues (and altium_check with live).
     """
     from harness_drawing import review_drawing
 
@@ -78,6 +88,9 @@ async def get_harness_drawing_data(
         review = review_drawing(p, include_template_items=include_template_items)
     except (OSError, ValueError) as e:
         return json.dumps({"success": False, "error": f"drawing not read: {e}"})
+    altium_check = None
+    if live:
+        altium_check = await _drawing_altium_check(p)
     if issues_only:
         review = {
             "document": review.get("document"),
@@ -92,6 +105,8 @@ async def get_harness_drawing_data(
             ],
             "issues": review.get("issues", []),
         }
+    if altium_check is not None:
+        review["altium_check"] = altium_check
     return json.dumps({"success": True, **review}, indent=2, ensure_ascii=False)
 
 
@@ -218,6 +233,45 @@ async def render_harness_drawing(
     return [json.dumps(out, indent=2)] + [MCPImage(data=b, format="png") for b in images]
 
 
+async def _drawing_altium_check(p: Path) -> dict:
+    """altium_check of the saved drawing against what Altium holds."""
+    from draftsman_live import compare_items, own_item_ids
+    from harness_drawing import review_drawing
+
+    review = review_drawing(p)
+    response = await altium_bridge.execute_command(
+        "drawing_items", {"path": str(p), "ids": own_item_ids(review)})
+    if response.get("success", False) and isinstance(response.get("result"), dict):
+        return compare_items(review, response["result"])
+    return {"checked": False, "error": f"Altium not read: {response.get('error', 'unknown error')}"}
+
+
+async def _edit_drawing_in_altium(p: Path, results: list, backup: Path) -> dict:
+    """edit_harness_drawing's altium route: the resolved move_item / set_text
+    results applied by Altium (bridge command drawing_edit: DraftsmanServer
+    setters, then save in place), read back with the live check."""
+    from draftsman_live import edit_records
+    from harness_drawing import review_drawing
+    from harness_tools import _spec_line
+
+    edits = [_spec_line(*rec) for rec in edit_records(results)]
+    response = await altium_bridge.execute_command("drawing_edit", {"path": str(p), "edits": edits})
+    out = {"route": "altium", "results": results, "backup": str(backup), "was_open": True}
+    res = response.get("result") if isinstance(response.get("result"), dict) else {}
+    if not response.get("success", False):
+        return {"success": False, "saved": False, **out,
+                "error": f"Altium did not apply the edits: {response.get('error', 'unknown error')}"}
+    out["saved"] = bool(res.get("saved"))
+    out["altium_check"] = await _drawing_altium_check(p)
+    out["issues"] = review_drawing(p)["issues"]
+    out["success"] = out["saved"] and bool(out["altium_check"].get("matches"))
+    if not out["saved"]:
+        out["error"] = "Altium applied the edits but did not save the drawing (it holds them unsaved)"
+    elif not out["success"]:
+        out["error"] = "saved, but the file and Altium differ afterwards: see altium_check"
+    return out
+
+
 BITMAP_RUNS_KEPT = 5  # export folders kept in EXCHANGE_DIR/drawing_bitmaps
 
 
@@ -291,6 +345,7 @@ async def edit_harness_drawing(
     document_path: str,
     operations: list,
     dry_run: bool = False,
+    route: str = "auto",
 ) -> str:
     """
     Edit an Altium Draftsman harness drawing (.HarDwf, or a .HarDot template) on
@@ -298,11 +353,16 @@ async def edit_harness_drawing(
     component views and their projections, item positions and texts, sheet
     templates.
 
-    Draftsman has no script interface, so the tool edits the saved file: if
-    Altium holds the document it must have no unsaved changes (save it first);
-    the tool closes it, writes the file (backup in
-    C:/Users/Public/altium_mcp/backups) and opens it again. Operations apply in
-    order; if one fails nothing is written. Positions are mm from the sheet's
+    Most operations edit the saved file, as Draftsman's script interface
+    cannot: if Altium holds the document it must have no unsaved changes
+    (save it first); the tool closes it, writes the file (backup in
+    C:/Users/Public/altium_mcp/backups) and opens it again. When the drawing
+    is open in Altium (no unsaved changes, unit mm) and every operation is
+    move_item or set_text, Altium applies them itself through its Draftsman
+    API and saves the drawing in place (route "altium": nothing is closed or
+    reloaded; the result's altium_check compares the saved file with what
+    Altium holds afterwards). Operations apply in order; if one fails
+    nothing is written. Positions are mm from the sheet's
     bottom-left corner, y up (a view's position is its bottom-left corner).
     Review with get_harness_drawing_data and look with
     get_screenshot(view_type="dwf", document_path=...).
@@ -392,14 +452,19 @@ async def edit_harness_drawing(
         document_path: Path to the .HarDwf.
         operations: List of operations.
         dry_run: Apply in memory and report, write nothing.
+        route: "auto" (default: Altium's API when it can, see above), "file"
+            (always the file edit) or "altium" (refused when the API cannot
+            do every operation).
 
     Returns:
-        JSON with success, results per operation, saved, backup, was_open,
-        reopened and the review's issues after the edit.
+        JSON with success, route, results per operation, saved, backup,
+        was_open, reopened (file route) or altium_check (altium route) and
+        the review's issues after the edit.
     """
     import shutil
     from datetime import datetime
 
+    from draftsman_live import API_OPS, drawing_in_mm
     from harness_drawing import (
         DrawingEditError,
         HarnessDrawing,
@@ -407,6 +472,8 @@ async def edit_harness_drawing(
         review_drawing,
     )
 
+    if (route or "auto").strip().lower() not in ("auto", "file", "altium"):
+        return json.dumps({"success": False, "error": f"route must be auto, file or altium: {route!r}"})
     p = Path(document_path).resolve() if document_path else None
     if not p or p.suffix.lower() not in (".hardwf", ".hardot") or not p.exists():
         return json.dumps(
@@ -441,6 +508,22 @@ async def edit_harness_drawing(
                 "error": "Altium has unsaved changes in the document; save or discard them first",
             }
         )
+    backup_dir = EXCHANGE_DIR / "backups"
+    backup_dir.mkdir(exist_ok=True)
+    backup = backup_dir / f"{p.stem}.{datetime.now():%Y%m%d_%H%M%S}{p.suffix}"
+    route = (route or "auto").strip().lower()
+    api_ok = (was_open and p.suffix.lower() == ".hardwf"
+              and all(op.get("op") in API_OPS for op in operations)
+              and drawing_in_mm(doc.xml))
+    if route == "altium" and not api_ok:
+        return json.dumps({
+            "success": False, "saved": False,
+            "error": "route altium needs the drawing open in Altium, in mm, and only "
+                     f"{sorted(API_OPS)} operations"})
+    if route in ("auto", "altium") and api_ok:
+        shutil.copy2(p, backup)
+        return json.dumps(
+            await _edit_drawing_in_altium(p, results, backup), indent=2, ensure_ascii=False)
     if was_open:
         closed = await _multiboard_document("close", p)
         if not closed or not closed.get("success") or closed.get("open"):
@@ -451,9 +534,6 @@ async def edit_harness_drawing(
                     "error": f"could not close the document in Altium: {closed}",
                 }
             )
-    backup_dir = EXCHANGE_DIR / "backups"
-    backup_dir.mkdir(exist_ok=True)
-    backup = backup_dir / f"{p.stem}.{datetime.now():%Y%m%d_%H%M%S}{p.suffix}"
     shutil.copy2(p, backup)
     try:
         doc.save()
@@ -475,6 +555,7 @@ async def edit_harness_drawing(
         {
             "success": True,
             "saved": True,
+            "route": "file",
             "results": results,
             "backup": str(backup),
             "was_open": was_open,
