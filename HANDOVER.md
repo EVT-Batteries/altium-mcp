@@ -46,12 +46,23 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 ## Waiting on the user
 
 1. Review D1-D12, D22-D24, D26-D29 and D32-D38 (`docs/DECISIONS.md`).
-2. **Altium crashed on 2026-12-15 09:10** on a second `ExportToBitmap` of the scratch drawing
-   (D32, display driver). Start it again; the scratch projects are no longer open.
-3. Decide whether `render_harness_drawing`'s bitmap fallback stays automatic (D31) now that
-   a repeated export crashed Altium twice: options are keep it, make it opt-in
-   (`method="bitmap"` only), or allow one export per drawing per Altium session.
-4. With the user present: Next Steps 2, 3 and 5.
+2. Decide the bitmap fallback of `render_harness_drawing` (D31), which crashed Altium twice
+   (D32). Leads, from the decompiled 26.12.2 code:
+   - The crash is in Draftsman's on-screen view: it draws board views (layout, component
+     views) with Direct3D 11 into a shared texture shown by WPF (`D3DImage11`), and
+     `nvwgf2umx.dll` is NVIDIA's D3D11 driver. The PNG itself is drawn in software
+     (`RenderTargetBitmap`), so the redraw of the shown or closed view is the suspect.
+   - The bitmap misses board views: its context is a WPF one that counts as a screen
+     (`ScreenDrawingContextWrapper.IsScreen`), and `BoardViewRendererBase` skips a board
+     view on a screen context while that view has a DirectX context. So layout and
+     component views come out empty (seen on 2026-12-15).
+   - `PcbDrawing:ExportToSvg` (`FileName=`, a file per page, no dialog) uses
+     `SvgDrawingContextWrapper` (no screen, no WPF): board views drawn as geometry, nothing
+     rendered off screen. It still needs the drawing as the active view. Rasterising needs an
+     SVG renderer in Python (none in the dependencies yet). Unprobed.
+   - Else: no export at all, a temporary OutJob with a PDF container (the PDF route never
+     shows the drawing); or the NVIDIA driver (32.0.16.1091).
+3. With the user present: Next Steps 2, 3 and 5.
 
 ## Next Steps
 
