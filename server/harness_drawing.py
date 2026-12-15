@@ -1958,6 +1958,24 @@ def _op_set_template(doc: HarnessDrawing, op: dict) -> dict:
     return {"pages": sorted(changed), "template": to}
 
 
+def _op_refresh_template(doc: HarnessDrawing, op: dict) -> dict:
+    """Check a refresh_template operation (pages: 1-based, default all;
+    template: a sheet template file, default each page's own) and resolve it
+    to {"pages": [{page, template}]}. The file is not changed: only Altium
+    can re-apply a template (edit_harness_drawing's altium route)."""
+    pages = doc.pages()
+    wanted = op.get("pages") or list(range(1, len(pages) + 1))
+    out = []
+    for n in wanted:
+        if not isinstance(n, int) or not 1 <= n <= len(pages):
+            raise DrawingEditError(f"page {n!r}: the drawing has {len(pages)} pages")
+        template = op.get("template") or pages[n - 1]["template"]
+        if not template or not Path(template).is_file():
+            raise DrawingEditError(f"page {n}: template file not found: {template!r}")
+        out.append({"page": n, "template": str(Path(template).resolve())})
+    return {"pages": out}
+
+
 OPERATIONS = {
     "set_component_projection": _op_set_component_projection,
     "remove_component_projection": _op_remove_component_projection,
@@ -1973,6 +1991,7 @@ OPERATIONS = {
     "set_text": _op_set_text,
     "delete_item": _op_delete_item,
     "set_template": _op_set_template,
+    "refresh_template": _op_refresh_template,
 }
 
 

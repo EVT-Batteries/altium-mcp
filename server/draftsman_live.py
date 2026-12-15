@@ -16,7 +16,9 @@ from typing import Any
 # (drawing_edit): an item's location, a text item's text. Others have no
 # setter, or a setter that refreshes nothing (a component view's designator
 # keeps its old projection), and stay file edits.
-API_OPS = frozenset({"move_item", "set_text"})
+API_OPS = frozenset({"move_item", "set_text", "refresh_template"})
+# ... of which these only Altium can do (the file route refuses them)
+API_ONLY_OPS = frozenset({"refresh_template"})
 
 
 def drawing_in_mm(xml: str) -> bool:
@@ -40,6 +42,8 @@ def edit_records(results: list[dict[str, Any]]) -> list[list[Any]]:
             records.append(["MOVE", r["item_id"], f"{float(r['x_mm']):.4f}", f"{float(r['y_mm']):.4f}"])
         elif r.get("op") == "set_text":
             records.append(["TEXT", r["item_id"], str(r.get("text", ""))])
+        elif r.get("op") == "refresh_template":
+            records.extend(["TEMPLATE", pg["page"], pg["template"]] for pg in r["pages"])
         else:
             raise ValueError(f"{r.get('op')} is no Altium API operation")
     return records

@@ -447,6 +447,12 @@ async def edit_harness_drawing(
       delete_item {item_id}              not template items
       set_template {to, pages? | from?}  point pages (1-based) or every page
           using template path "from" at an existing sheet template file
+          (the path only: the template's items stay as they are)
+      refresh_template {pages?, template?}  Altium only (the drawing open
+          in Altium): clear the pages' (1-based, default all) template items
+          and copy them in again from template (default each page's own
+          template file), with its parameters, as after editing the template.
+          Page size and template path stay: re-point them with set_template.
 
     Args:
         document_path: Path to the .HarDwf.
@@ -464,7 +470,7 @@ async def edit_harness_drawing(
     import shutil
     from datetime import datetime
 
-    from draftsman_live import API_OPS, drawing_in_mm
+    from draftsman_live import API_ONLY_OPS, API_OPS, drawing_in_mm
     from harness_drawing import (
         DrawingEditError,
         HarnessDrawing,
@@ -515,11 +521,13 @@ async def edit_harness_drawing(
     api_ok = (was_open and p.suffix.lower() == ".hardwf"
               and all(op.get("op") in API_OPS for op in operations)
               and drawing_in_mm(doc.xml))
-    if route == "altium" and not api_ok:
+    api_only = sorted({op.get("op") for op in operations} & API_ONLY_OPS)
+    if (route == "altium" or api_only) and not (api_ok and route != "file"):
         return json.dumps({
             "success": False, "saved": False,
-            "error": "route altium needs the drawing open in Altium, in mm, and only "
-                     f"{sorted(API_OPS)} operations"})
+            "error": (f"{', '.join(api_only)}: only Altium can do it; " if api_only else "")
+                     + "the altium route needs the drawing open in Altium (no unsaved "
+                     f"changes), in mm, and only {sorted(API_OPS)} operations"})
     if route in ("auto", "altium") and api_ok:
         shutil.copy2(p, backup)
         return json.dumps(

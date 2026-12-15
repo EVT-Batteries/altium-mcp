@@ -45,7 +45,7 @@ so.
 | `render_harness_drawing` | Done: OutJob PDF, `ExportToBitmap` fallback (D31, D32) |
 | `get_harness_drawing_data` | Stays file-based (works without Altium, on closed files; projections, sources, page sizes, tables only there). Add a live cross-check of item positions / sizes / view fields when the drawing is open (step 1) |
 | `edit_harness_drawing` `move_item`, `set_text`, `set_component_view` (designator, side; plus rotation) | API candidates when the drawing is open (step 2); the file route stays for closed drawings |
-| `set_template` | Keep the file op (re-point); offer `apply_template` through the API (Altium's re-apply) |
+| `set_template` / `refresh_template` | `set_template` re-points the path in the file; `refresh_template` re-applies the template's items and parameters through Altium (D37) |
 | `set_view_scale`, `set_view_title`, `set_component_projection`, `remove_component_projection`, `set_view_source`, `copy_item`, `add_text`, `add_callout`, `delete_item`, `copy_table_format` | File only (no API member) |
 | `import_harness_changes` on a drawing | Already `PcbDrawing:UpdateBoard` |
 
@@ -92,7 +92,9 @@ so.
    API when Altium holds the drawing, instead of close / write / reopen (which needs a saved
    drawing and reloads it), and reads the result back with step 1. A designator or side change
    still needs an update for its projection: say so in the result.
-3. **`apply_template`** through `SetState_Template`, verified on a scratch drawing.
+3. **Done (D37)**: `refresh_template` through `SetState_Template`. Finding: it re-applies
+   the template's items and parameters but keeps the page's template path and size (it is
+   no template switch; `set_template` re-points the path in the file).
 4. Re-check the inert setters on each new Altium build (`references/altium-upgrade.md`).
 
 Risks: the drawing has to be open (opening makes it Altium's active tab; the tool shows the

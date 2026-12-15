@@ -441,6 +441,17 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   read back from the file, drawn by Altium. Alternatives not taken: the API for
   `set_component_view` (its designator / side setters refresh nothing, the old projection
   would stay), keeping every edit on the file route.
+- **D37 `refresh_template` re-applies a sheet template through Altium only**: the
+  `edit_harness_drawing` operation `{pages?, template?}` (default every page, each with its
+  own template file) becomes `TEMPLATE|page|path` records of `drawing_edit`:
+  `DocumentPage.SetState_Template` -> `TemplateService.ApplySheetTemplateToPage` clears the
+  page's template items, clones the template's first page's items in (new ids) and merges
+  the template's parameters (`SmartCopyParameterList`, existing values kept). It keeps the
+  page's template path and size and silently does nothing for a missing file (the tool
+  checks the file first); the file route refuses it. `set_template` stays the path-only
+  file edit. Verified live on 26.12 with a scratch copy of a template: 155 template items
+  re-created, the page's path kept, saved, file and Altium matching. Alternative not taken:
+  rebuilding template items in the file (copying Altium's clone and parameter merge).
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 

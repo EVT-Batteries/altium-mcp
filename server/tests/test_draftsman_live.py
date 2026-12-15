@@ -160,4 +160,26 @@ class AltiumRouteTests(unittest.IsolatedAsyncioTestCase):
         result = await self.call([{"op": "set_component_view", "item_id": 20, "view_side": "Back"}],
                                  route="altium")
         self.assertFalse(result["success"])
-        self.assertIn("route altium", result["error"])
+        self.assertIn("altium route", result["error"])
+
+
+class RefreshTemplateTests(AltiumRouteTests):
+    async def test_refresh_template_goes_to_altium_only(self):
+        result = await self.call([{"op": "refresh_template", "pages": [1]}])
+        self.assertEqual(result["route"], "altium", result)
+        edit = dict(self.commands)["drawing_edit"]
+        self.assertEqual(len(edit["edits"]), 1)
+        self.assertTrue(edit["edits"][0].startswith("TEMPLATE|1|"))
+        self.commands.clear()
+        result = await self.call([{"op": "refresh_template", "pages": [1]}], route="file")
+        self.assertFalse(result["success"])
+        self.assertIn("only Altium", result["error"])
+        self.assertNotIn("drawing_edit", [c for c, _ in self.commands])
+
+    async def test_refresh_template_needs_the_file(self):
+        # page 2's template file does not exist
+        result = await self.call([{"op": "refresh_template", "pages": [2]}])
+        self.assertFalse(result["success"])
+        self.assertIn("template file not found", result["error"])
+        result = await self.call([{"op": "refresh_template", "pages": [3]}])
+        self.assertIn("2 pages", result["error"])

@@ -660,8 +660,12 @@ end;
 // drawing_edit: edit items of an open Draftsman drawing through
 // DraftsmanServer and save it in place (Altium keeps its own model; no
 // close / write / reopen). Records, SpecField-encoded: MOVE|id|x|y (the
-// item's location in the drawing's unit) and TEXT|id|text (a text item, type
-// 21). Every id is looked up first: when one is missing (or a TEXT record
+// item's location in the drawing's unit), TEXT|id|text (a text item, type
+// 21) and TEMPLATE|page|path (re-apply that sheet template's items and
+// parameters to the 1-based page: SetState_Template clears the page's
+// template items and clones the template's; it keeps the page's template
+// path and size, and does nothing for a missing file). Every id is looked up
+// first: when one is missing (or a TEXT record
 // names no text item) nothing is changed. The setters do not mark the
 // drawing modified (26.12), so it is marked before DoFileSave. Refused for a
 // drawing that is not open or has unsaved changes.
@@ -726,6 +730,18 @@ begin
                 Rec := Edits[E];
                 Id := SpecField(Rec, 1);
                 Hit := False;
+                if SpecField(Rec, 0) = 'TEMPLATE' then
+                begin
+                    P := StrToIntDef(Id, 0) - 1;
+                    Hit := (P >= 0) and (P < DData.GetState_PageCount);
+                    if Hit and (Pass = 2) then
+                    begin
+                        DPage := DData.GetState_Page(P);
+                        DPage.SetState_Template(SpecField(Rec, 2));
+                        Applied := Applied + 1;
+                    end;
+                end
+                else
                 for P := 0 to DData.GetState_PageCount - 1 do
                 begin
                     if Hit then Break;
@@ -753,7 +769,7 @@ begin
             if (Pass = 1) and (Missing.Count > 0) then
             begin
                 AddJSONBoolean(Props, 'success', False);
-                AddJSONProperty(Props, 'error', 'items not found (or not text items): ' + Missing.CommaText);
+                AddJSONProperty(Props, 'error', 'items or pages not found (or not text items): ' + Missing.CommaText);
                 AddJSONBoolean(Props, 'saved', False);
                 Result := BuildJSONObject(Props);
                 Exit;
