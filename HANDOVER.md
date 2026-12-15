@@ -76,7 +76,15 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
    Stop only a confirmed halt; pump shutdown on Altium exit (`Client.IsQuitting`); per-request
    exchange files with a protocol version; a `maintenance.json` marker during pump restarts.
    The bridge watchdog could also notice Altium exiting mid-command, as `run_altium_script`
-   now does (D33).
+   now does (D33). **Long steps without progress** (2026-12-15, a 5 MB layout with many
+   connector pictures): `edit_harness_layout(rerender_views=[2 views])` and its pin repair each
+   passed 120 s without progress and finished 30-60 s later (Altium not responding meanwhile);
+   the result said "outcome unknown" and the second run of the re-render (the pin repair) was
+   never started, leaving the views' pins unassigned until a repair-only call. One
+   `run_output_jobs` with 5 containers hit the watchdog after the fabrication PDF (about 65 s)
+   and was Stopped before BOM / Manufacturing Data. Report progress from these runs (per view,
+   per container), or let the watchdog wait while Altium is busy but alive, as it already does
+   while `sandbox.altium_hung()`.
 7. Smaller: D25 on a real WPF "Error" box (unit-tested only); the generic tools' harness
    fallbacks still in DXP units (D30); the upstream issue and PR split (pump plan Phase 4);
    ruff: add no findings (`main.py` has 1, F541, upstream's).
