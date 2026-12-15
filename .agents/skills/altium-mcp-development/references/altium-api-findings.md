@@ -79,8 +79,16 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
   extension folder, not in `System\`): one `<FileName stem> - page<n>.png` per page; each page
   scaled by min(MaxWidth / width, MaxHeight / height) of its sheet size in points (1/96 in),
   up as well as down; a missing value means the sheet's own size (96 dpi). Acts on the focused
-  drawing view; the folder must exist. Closing the drawing right after an export once crashed
-  Altium in the display driver: leave it open (D32).
+  drawing view; the folder must exist. Two faults on 26.12: the bitmap's WPF context counts as
+  a screen (`ScreenDrawingContextWrapper.IsScreen`), so `BoardViewRendererBase` skips layout
+  and component views that Draftsman draws with DirectX on screen (they come out empty); and
+  closing the drawing after an export, or a second export of it in one session, crashed Altium
+  in the D3D11 display driver (D32). Use `ExportToSvg` instead (D39).
+- **`PcbDrawing:ExportToSvg`** (`FileName=` only, `SvgExportingService`): one
+  `<FileName stem> - page<n>.svg` per page, sized in points (1/96 in), everything drawn as
+  geometry (`SvgDrawingContextWrapper`: no screen, no WPF, no off-screen render), board
+  pictures embedded. Acts on the focused drawing view. A missing folder gives no file and no
+  error. `render_harness_drawing` draws the pages with resvg (`resvg-py`).
 - **Draftsman's script API (`DraftsmanServer`)** reaches open drawings only, by the exact path
   Altium holds (`Doc.FileName`; another case or forward slashes give nil). Hold items in
   `IDispatch` variables: every typed getter / setter of the item's own interface then works

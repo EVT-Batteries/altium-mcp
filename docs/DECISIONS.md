@@ -386,7 +386,8 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   fallbacks (`get_project_components`, `get_component_data`, `get_schematic_data`,
   `get_component_pins` on a `.PrjHar` / `.WirDoc`) still report DXP units: they imitate the
   schematic tools' formats. Callers that multiplied by 10 are now 10x off.
-- **D31 `render_harness_drawing` falls back to `PcbDrawing:ExportToBitmap`** (user,
+- **D31 `render_harness_drawing` falls back to `PcbDrawing:ExportToBitmap`** (route now the
+  SVG export, the bitmap on request only: D39) (user,
   2026-12-15: the agent's recommendation) when the project has no Publish container for the
   drawing and none is named (`method="auto"`, the default; `"pdf"` never falls back,
   `"bitmap"` skips the OutJob). Bridge command `export_drawing_bitmap`: shows the drawing
@@ -425,7 +426,7 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   result `no_connects_dragged`. `"drag_wires": False` keeps them too. Verified live: 6
   no-connects followed, saved on the pins.
 
-### 2026-12-15, Draftsman API (user: transition the Draftsman tooling; D35-D38 taken by the agent: UNREVIEWED)
+### 2026-12-15, Draftsman API (user: transition the Draftsman tooling; D35-D39 taken by the agent: UNREVIEWED)
 
 - **D35 `get_harness_drawing_data(live=True)` checks the saved file against Altium**: bridge
   command `drawing_items` reads the drawing's own items (ids from the file reader; template
@@ -479,6 +480,22 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
     shown it crashed Altium, D32).
   - Not taken: BOM data source / view mode and a component view's designator / side through
     the API (their setters refresh nothing, `UpdateBoardInformation` never runs with a UI).
+- **D39 `render_harness_drawing` falls back to the SVG export, the bitmap only on request**
+  (2026-12-15; the user approved making the bitmap opt-in and one SVG test; the SVG fallback
+  is the agent's, UNREVIEWED). Changes D31's route, not its intent (a picture without an
+  OutJob). `method="auto"` without a container now uses `PcbDrawing:ExportToSvg` (same bridge
+  command, `format: svg`; no size parameters): Altium writes every page, the tool draws the
+  pages asked for with resvg (`resvg-py`, new dependency, MIT, local wheels) at the width
+  `bitmap_export_width` gives, then crops as before. `"svg"` asks for it directly;
+  `"bitmap"` only on request. Why: the bitmap leaves layout and component views empty
+  (its WPF context counts as a screen, and Draftsman skips board views there while drawing
+  them with DirectX), and two bitmap runs crashed Altium (D32). The SVG context is neither
+  screen nor WPF: board views come out as geometry with their pictures. Verified live on
+  26.12: three SVG exports of the scratch drawing, no crash; the layout view, the rear view,
+  the tables and the D38 border all drawn; page 2 in 2.9 s at 1600 px. It still makes the
+  drawing Altium's active tab (the D3D11 view is shown), so a crash cannot be ruled out.
+  Alternatives not taken: no fallback (no picture without an OutJob), a temporary OutJob
+  (changes the project), CairoSVG (needs the Cairo DLL on Windows), PyMuPDF (AGPL).
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 

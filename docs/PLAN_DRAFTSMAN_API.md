@@ -42,7 +42,7 @@ so.
 
 | Tool / operation | Route |
 |---|---|
-| `render_harness_drawing` | Done: OutJob PDF, `ExportToBitmap` fallback (D31, D32) |
+| `render_harness_drawing` | Done: OutJob PDF, `ExportToSvg` fallback drawn with resvg (D39); `ExportToBitmap` on request only (D31, D32) |
 | `get_harness_drawing_data` | Stays file-based (works without Altium, on closed files; projections, sources, page sizes, tables only there). Add a live cross-check of item positions / sizes / view fields when the drawing is open (step 1) |
 | `edit_harness_drawing` `move_item`, `set_text`, `set_note_text`, `set_table_component`, `set_view_options` | API when the drawing is open (D36, D38); the file route for closed drawings |
 | `set_component_view` (designator, side) | File only: the API setters refresh nothing (inert) |
@@ -106,7 +106,7 @@ Risks: the drawing has to be open (opening makes it Altium's active tab; the too
 previous document again, as D31 does); modal progress forms and WPF boxes on updates; a crash
 after closing a drawing (D32): never close one the call opened; no undo for API writes, so
 take the same file backup first. A second `ExportToBitmap` of a drawing in one Altium
-session crashed Altium (D32): look with one export, or the OutJob PDF.
+session crashed Altium (D32): look with the OutJob PDF or the SVG export (D39).
 
 ## Other file readers (same study, 2026-12-15)
 

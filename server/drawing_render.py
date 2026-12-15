@@ -256,15 +256,32 @@ def render_bitmaps(
     return info, images
 
 
-def page_bitmaps(folder: Path) -> list[Path]:
-    """The '<name> - page<n>.png' files ExportToBitmap wrote into a folder of
-    their own, by page number."""
+def page_bitmaps(folder: Path, ext: str = "png") -> list[Path]:
+    """The '<name> - page<n>.<ext>' files ExportToBitmap (png) or
+    ExportToSvg (svg) wrote into a folder of their own, by page number."""
     found = []
-    for f in folder.glob("*.png"):
-        m = re.search(r"page(\d+)\.png$", f.name, re.IGNORECASE)
+    for f in folder.glob(f"*.{ext}"):
+        m = re.search(rf"page(\d+)\.{ext}$", f.name, re.IGNORECASE)
         if m:
             found.append((int(m.group(1)), f))
     return [f for _, f in sorted(found)]
+
+
+def svg_pages_to_png(svgs: list[Path], needed: list[int], width_px: int) -> list[Path]:
+    """PNG files beside the SVG pages ExportToSvg wrote, width_px wide, for
+    the 1-based pages in needed (the others are listed but not drawn:
+    render_bitmaps opens only the pages it is asked for). Drawn with resvg."""
+    try:
+        import resvg_py
+    except ImportError as e:
+        raise RenderError(f"the SVG route needs the resvg-py package: {e}") from None
+    pngs = [svg.with_suffix(".png") for svg in svgs]
+    for page_no in sorted(set(needed)):
+        if not 1 <= page_no <= len(svgs):
+            raise RenderError(f"page {page_no}: Altium wrote {len(svgs)} SVG pages")
+        png = resvg_py.svg_to_bytes(svg_path=str(svgs[page_no - 1]), width=int(width_px))
+        pngs[page_no - 1].write_bytes(bytes(png))
+    return pngs
 
 
 def render_pages(

@@ -10,7 +10,7 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D38 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D39 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
 | [`docs/PLAN_DRAFTSMAN_API.md`](docs/PLAN_DRAFTSMAN_API.md) | What Draftsman's script API can and cannot do, the tool-by-tool route, the steps; the other file readers worth an API cross-check |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
@@ -27,11 +27,11 @@ anything.
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/` (the default assemblies + Draftsman); baseline `src/26.7.1/` holds only `Altium.Edp.Interfaces`, `Altium.Sch.DataModel`, `Altium.Har.Core`, `Altium.Har.WiringDiagram` (26.7 can no longer be decompiled here) |
 | Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (the tool now adds a default `.BomDoc` first, D21), the rest still fail or were not retried for a stated reason |
 | Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: everything since, the night run's commits included (the user asked for commits) |
-| Running MCP server | restarted 2026-12-15 with D35-D37; D38 (units, three operations) needs another restart |
+| Running MCP server | restarted 2026-12-15 with D35-D37; D38 / D39 need another restart, which builds a new venv (new dependency `resvg-py`) |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 1011 passed, 7 skipped (no Altium, no design files) |
+| Unit tests | 1012 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
-| Verified live | 2026-12-15: Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), ExportToBitmap fallback (area at 203 dpi, focus restored), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
+| Verified live | 2026-12-15: Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), the SVG render fallback (D39: layout and component views drawn), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
 Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpers),
 `altium_install.py` (finding X2.EXE, its version), `harness_routing.py` (wire -> bundle routes), `bridge_transport.py` (launch / pump / auto),
@@ -45,24 +45,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. Review D1-D12, D22-D24, D26-D29 and D32-D38 (`docs/DECISIONS.md`).
-2. Decide the bitmap fallback of `render_harness_drawing` (D31), which crashed Altium twice
-   (D32). Leads, from the decompiled 26.12.2 code:
-   - The crash is in Draftsman's on-screen view: it draws board views (layout, component
-     views) with Direct3D 11 into a shared texture shown by WPF (`D3DImage11`), and
-     `nvwgf2umx.dll` is NVIDIA's D3D11 driver. The PNG itself is drawn in software
-     (`RenderTargetBitmap`), so the redraw of the shown or closed view is the suspect.
-   - The bitmap misses board views: its context is a WPF one that counts as a screen
-     (`ScreenDrawingContextWrapper.IsScreen`), and `BoardViewRendererBase` skips a board
-     view on a screen context while that view has a DirectX context. So layout and
-     component views come out empty (seen on 2026-12-15).
-   - `PcbDrawing:ExportToSvg` (`FileName=`, a file per page, no dialog) uses
-     `SvgDrawingContextWrapper` (no screen, no WPF): board views drawn as geometry, nothing
-     rendered off screen. It still needs the drawing as the active view. Rasterising needs an
-     SVG renderer in Python (none in the dependencies yet). Unprobed.
-   - Else: no export at all, a temporary OutJob with a PDF container (the PDF route never
-     shows the drawing); or the NVIDIA driver (32.0.16.1091).
-3. With the user present: Next Steps 2, 3 and 5.
+1. Review D1-D12, D22-D24, D26-D29 and D32-D39 (`docs/DECISIONS.md`); D39 makes the SVG
+   export `render_harness_drawing`'s fallback (the bitmap on request only).
+2. With the user present: Next Steps 2, 3 and 5.
 
 ## Next Steps
 
@@ -128,10 +113,10 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **Draftsman's boxes are WPF windows**: the recovery closes the "Error" ones (D25), never
   others; closing a modified `.HarDwf` prompts "Save changes?" even with `PromptToSave=False`:
   close a scratch drawing only unmodified, or ask the user to answer.
-- **`ExportToBitmap` can crash Altium** (D32): closing a drawing right after an export, and a
-  second export of the same drawing in one session, each crashed it in the display driver.
-  Look at a drawing with one export, or the OutJob PDF; the export leaves a drawing it
-  opened open.
+- **`ExportToBitmap` can crash Altium** (D32) and leaves layout and component views empty:
+  `render_harness_drawing` uses it only with `method="bitmap"`; its fallback is the SVG export
+  (D39). Never close a drawing right after an export; an export leaves a drawing it opened
+  open.
 - **Nothing is sent to an Altium that exited** (D33): a crash ends the call with
   `altium_exited`; ask the user to start Altium, or reopen their projects with `open_project`.
 - **`get_harness_data` gives mils** (D30): never multiply its locations by 10 again.

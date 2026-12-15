@@ -5,6 +5,7 @@ offline drawing render helpers (drawing_render). Synthetic data only.
 Run from server/:  python -m unittest tests.test_drawing_placement -v
 """
 
+import io
 import json
 import os
 import sys
@@ -407,7 +408,50 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(json.loads(out)["success"])
             self.assertIn("no OutJob", json.loads(out)["error"])
 
-    async def test_falls_back_to_export_bitmap_without_container(self):
+    async def test_auto_falls_back_to_the_svg_export(self):
+        # D39: the SVG export, never the bitmap one (it can crash Altium and
+        # leaves layout and component views empty)
+        import harness_drawing_tools
+        import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            drawing = tmp / "H.HarDwf"
+            drawing.write_bytes(
+                hd.encode_stream(_document([_table(2, 60, 110)]).encode("utf-8")))
+
+            async def export(command, params):
+                self.assertEqual(params["format"], "svg")
+                self.assertNotIn("max_width", params)
+                out = Path(params["file_name"])
+                # a 400 x 300 mm page in Draftsman's 1/96 inch units, a black
+                # square in its top-left quarter
+                w, h = 400 / 25.4 * 96, 300 / 25.4 * 96
+                out.with_name(f"{out.stem} - page1.svg").write_text(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">'
+                    f'<rect width="{w}" height="{h}" fill="#ffffff"/>'
+                    f'<rect width="{w / 2}" height="{h / 2}" fill="#000000"/></svg>',
+                    encoding="utf-8")
+                return {"success": True, "result": {"focus_restored": True, "opened": False}}
+
+            with (
+                patch.object(main.altium_bridge, "execute_command", new=AsyncMock(side_effect=export)) as run,
+                patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(tmp / "ex")),
+                patch("drawing_render.find_publish_container", side_effect=dr.RenderError("no OutJob")),
+            ):
+                out = await harness_drawing_tools.render_harness_drawing(
+                    None, str(drawing), area={"page": 1, "area": [0, 150, 200, 300]})
+            run.assert_awaited_once()
+            info = json.loads(out[0])
+            self.assertTrue(info["success"], info)
+            self.assertEqual((info["method"], info["fallback_reason"]), ("svg", "no OutJob"))
+            # the top-left quarter: all black, 1600 px wide
+            from PIL import Image
+            im = Image.open(io.BytesIO(out[1].data)).convert("L")
+            self.assertEqual(im.width, 1600)
+            self.assertLess(sum(im.getdata()) / (im.width * im.height), 5)  # edges anti-aliased
+
+    async def test_export_bitmap_on_request(self):
         import harness_drawing_tools
         import main
         from PIL import Image
@@ -433,16 +477,16 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
             with (
                 patch.object(main.altium_bridge, "execute_command", new=AsyncMock(side_effect=export)) as run,
                 patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(tmp / "ex")),
-                patch("drawing_render.find_publish_container", side_effect=dr.RenderError("no OutJob")),
+                patch("drawing_render.find_publish_container", side_effect=AssertionError("no OutJob read")),
             ):
                 out = await harness_drawing_tools.render_harness_drawing(
-                    None, str(drawing), area={"page": 1, "area": [0, 0, 200, 150]})
+                    None, str(drawing), area={"page": 1, "area": [0, 0, 200, 150]}, method="bitmap")
             run.assert_awaited_once()
             self.assertEqual(run.await_args.args[0], "export_drawing_bitmap")
             info = json.loads(out[0])
             self.assertTrue(info["success"], info)
             self.assertEqual(info["method"], "bitmap")
-            self.assertEqual(info["fallback_reason"], "no OutJob")
+            self.assertEqual(info["fallback_reason"], "method bitmap")
             self.assertTrue(info["focus_restored"])
             self.assertTrue(info["opened_and_left_open"])
             self.assertEqual(info["pages"][0]["page_mm"], [400.0, 300.0])

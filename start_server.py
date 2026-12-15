@@ -39,6 +39,7 @@ REQUIREMENTS = [
     "pillow>=11.1.0",
     "pypdfium2>=4.30",
     "pywin32>=310",
+    "resvg-py>=0.5",
 ]
 
 

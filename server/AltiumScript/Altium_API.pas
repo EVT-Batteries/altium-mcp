@@ -446,7 +446,11 @@ end;
 
 // export_drawing_bitmap: the pages of a Draftsman drawing as PNG files,
 // through PcbDrawing:ExportToBitmap (it writes '<file_name> - page<n>.png'
-// per page; the folder must exist). The process acts on the focused drawing:
+// per page; the folder must exist), or with format "svg" as SVG files through
+// PcbDrawing:ExportToSvg ('<file_name> - page<n>.svg'; it draws layout and
+// component views, which the bitmap leaves empty while Draftsman shows them
+// with DirectX, and writes nothing when the folder is missing). The process
+// acts on the focused drawing:
 // the drawing is shown first (opened if needed, and then left open), then the
 // document that had focus is shown again. It draws the drawing as Altium
 // holds it (unsaved changes included), scaled to fit MaxWidth x MaxHeight.
@@ -457,6 +461,7 @@ var
     OutName   : String;
     MaxW      : String;
     MaxH      : String;
+    ExpFormat    : String;
     PrevPath  : String;
     Doc       : IServerDocument;
     Prev      : IServerDocument;
@@ -470,6 +475,7 @@ begin
     OutName := '';
     MaxW := '';
     MaxH := '';
+    ExpFormat := '';
     Opened := False;
     Params := '';
     Restored := False;
@@ -484,7 +490,9 @@ begin
             else if (Pos('"max_width"', RequestData[i]) > 0) then
                 MaxW := Trim(JSONLineValue(RequestData[i]))
             else if (Pos('"max_height"', RequestData[i]) > 0) then
-                MaxH := Trim(JSONLineValue(RequestData[i]));
+                MaxH := Trim(JSONLineValue(RequestData[i]))
+            else if (Pos('"format"', RequestData[i]) > 0) then
+                ExpFormat := LowerCase(Trim(JSONLineValue(RequestData[i])));
         end;
         if (Path = '') or (OutName = '') then
         begin
@@ -511,10 +519,15 @@ begin
 
         // SendMessage, not RunProcess: RunProcess passed FileName but lost
         // MaxWidth / MaxHeight (the pages came out at 96 dpi)
-        Params := 'FileName=' + OutName + '|TransparentBackground=False';
-        if MaxW <> '' then Params := Params + '|MaxWidth=' + MaxW;
-        if MaxH <> '' then Params := Params + '|MaxHeight=' + MaxH;
-        Client.SendMessage('PcbDrawing:ExportToBitmap', Params, 255, Client.CurrentView);
+        if ExpFormat = 'svg' then
+            Client.SendMessage('PcbDrawing:ExportToSvg', 'FileName=' + OutName, 255, Client.CurrentView)
+        else
+        begin
+            Params := 'FileName=' + OutName + '|TransparentBackground=False';
+            if MaxW <> '' then Params := Params + '|MaxWidth=' + MaxW;
+            if MaxH <> '' then Params := Params + '|MaxHeight=' + MaxH;
+            Client.SendMessage('PcbDrawing:ExportToBitmap', Params, 255, Client.CurrentView);
+        end;
 
         if (PrevPath <> '') and (UpperCase(PrevPath) <> UpperCase(Doc.FileName)) then
         begin
@@ -533,6 +546,10 @@ begin
         AddJSONBoolean(Props, 'focus_restored', Restored);
         AddJSONProperty(Props, 'max_width', MaxW);
         AddJSONProperty(Props, 'max_height', MaxH);
+        if ExpFormat = 'svg' then
+            AddJSONProperty(Props, 'format', 'svg')
+        else
+            AddJSONProperty(Props, 'format', 'png');
         AddJSONBoolean(Props, 'opened', Opened);
         Result := BuildJSONObject(Props);
     finally
