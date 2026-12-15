@@ -215,3 +215,56 @@ class TestHarnessCheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWirePinCompare(unittest.TestCase):
+    """check_harness_wiring(altium_check=True): the pins each wire reaches in the
+    saved file against those Altium's harness compile attaches it to."""
+
+    PARSED = {"wires": [
+        {"designator": "W1", "end_pins": [["J1", "1"], ["P1", "2"]]},
+        {"designator": "W2", "end_pins": [["J1", "2"]]},  # other end on a splice
+    ]}
+
+    def test_agreeing_pins_in_any_order(self):
+        altium = [{"wire": "W1", "pins": [["P1", "2"], ["J1", "1"]]},
+                  {"wire": "W2", "pins": [["J1", "2"]]}]
+        self.assertEqual(harness_check.compare_wire_pins(self.PARSED, altium), (2, []))
+
+    def test_differences_are_named(self):
+        altium = [{"wire": "W1", "pins": [["J1", "1"]]},
+                  {"wire": "W9", "pins": []}]
+        self.assertEqual(harness_check.compare_wire_pins(self.PARSED, altium), (2, [
+            "wire W1: the saved file reaches J1-1, P1-2, Altium attaches it to J1-1",
+            "wire W9: in Altium's compile, not in the saved file",
+            "wire W2: in the saved file, not in Altium's compile",
+        ]))
+
+
+class TestWirePinCheckTool(unittest.IsolatedAsyncioTestCase):
+
+    async def test_mismatch_makes_the_sheet_unclean_and_errors_never_raise(self):
+        import json
+
+        from unittest.mock import AsyncMock
+
+        import harness_tools
+
+        parsed = {"wires": [{"designator": "W1", "end_pins": [["J1", "1"]]}]}
+        clean = {"clean": True, "summary": {}, "problems": [], "crossings": []}
+        reply = {"success": True, "modified": True, "wires": [{"wire": "W1", "pins": []}]}
+        with patch.object(harness_check, "check_harness_wiring", return_value=dict(clean)), \
+             patch("harness_tools.parse_wirdoc", return_value=parsed), \
+             patch("main._bridge_json", AsyncMock(return_value=(reply, ""))):
+            out = json.loads(await harness_tools.check_harness_wiring(
+                None, "x.WirDoc", altium_check=True))
+        self.assertFalse(out["clean"])
+        self.assertEqual(out["altium_check"]["mismatches"],
+                         ["wire W1: the saved file reaches J1-1, Altium attaches it to no pin"])
+        self.assertIn("unsaved changes", out["altium_check"]["note"])
+        with patch.object(harness_check, "check_harness_wiring", return_value=dict(clean)), \
+             patch("main._bridge_json", AsyncMock(side_effect=TimeoutError("busy"))):
+            out = json.loads(await harness_tools.check_harness_wiring(
+                None, "x.WirDoc", altium_check=True))
+        self.assertTrue(out["clean"])
+        self.assertEqual(out["altium_check"], {"checked": False, "error": "busy"})

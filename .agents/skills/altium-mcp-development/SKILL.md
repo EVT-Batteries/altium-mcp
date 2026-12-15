@@ -165,9 +165,13 @@ Finally, for anything visual (routing, labels, graphics) take a screenshot of th
 Layout drawings (`.LdrDoc`): read them back with `harness_layout.parse_ldrdoc` (bundle ends,
 `unrouted_wires`, connectors' `unassigned_pins`, wire `length`). Its routes come from
 `harness_routing.py`, a step-for-step port of Altium's `HarnessBundlesContentCollector`; after a
-routing change run `check_harness_bundles` (bridge command `layout_bundle_content`:
-`Doc.GetBundleContent(Bundle)` per bundle), which `edit_harness_layout` and
-`import_harness_changes` also run after every save. The reader alone has been wrong twice: it
+routing or length change run `check_harness_bundles` (bridge command `layout_bundle_content`:
+`Doc.GetBundleContent(Bundle)` per bundle; it compares each bundle's wires and each wire's
+route and total length, D40), which `edit_harness_layout` and `import_harness_changes` also
+run after every save. Wiring diagrams: `check_harness_wiring(altium_check=True)` compares each
+wire's end pins (`parse_wirdoc` `end_pins`) with Altium's harness compile (bridge command
+`harness_wire_pins`, D41). Draftsman: `get_harness_drawing_data(live=True)` and the `altium`
+route of `edit_harness_drawing` compare the file with Altium's drawing (D35-D38). The reader alone has been wrong twice: it
 once routed by connector while Altium routes by pin, and until 26.12 it took the shortest path
 only (missing, e.g., wires whose two ends sit in one connection point).
 

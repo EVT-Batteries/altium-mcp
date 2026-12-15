@@ -2999,3 +2999,77 @@ begin
     end;
     Result := ExecuteGetSheetStyle(DocPath);
 end;
+
+
+// harness_wire_pins: "document_path" (.WirDoc). Read-only: the connector pins
+// each wire of the sheet is attached to, as Altium's harness compile sees them
+// (IDocument.DM_Nets: one net per wire, named after it; DM_Pins holds only
+// component pins, splices / no-connects / wire breaks are left out). Compiles
+// the document; its harness project must be open. Nothing is opened or saved.
+function ExecuteHarnessWirePinsCommand(RequestData: TStringList): String;
+var
+    i, k, m     : Integer;
+    WpPath      : String;
+    WpProject   : IProject;
+    WpDoc       : IDocument;
+    WpCand      : IDocument;
+    WpNet       : IDispatch;
+    WpPin       : IDispatch;
+    WpServerDoc : IServerDocument;
+    WpJson      : String;
+    WpPins      : String;
+    WpModified  : Boolean;
+begin
+    WpPath := '';
+    if (RequestData <> nil) then
+        for i := 0 to RequestData.Count - 1 do
+            if (Pos('"document_path"', RequestData[i]) > 0) then
+                WpPath := JSONLineValue(RequestData[i]);
+    WpPath := StringReplace(WpPath, '/', '\', REPLACEALL);
+    WpProject := FindProjectOfDocument(WpPath);
+    if (WpProject = nil) then
+    begin
+        Result := '{"success": false, "error": "no open project holds ' +
+                  JSONEscapeString(WpPath) + '; open its harness project first"}';
+        Exit;
+    end;
+    WpDoc := nil;
+    for k := 0 to WpProject.DM_LogicalDocumentCount - 1 do
+    begin
+        WpCand := WpProject.DM_LogicalDocuments(k);
+        if (WpCand <> nil) and (NormalizedPath(WpCand.DM_FullPath) = NormalizedPath(WpPath)) then
+            WpDoc := WpCand;
+    end;
+    if (WpDoc = nil) or (WpDoc.DM_DocumentKind <> 'HarnessWiringDiagram') then
+    begin
+        Result := '{"success": false, "error": "not a harness wiring diagram of ' +
+                  JSONEscapeString(WpProject.DM_ProjectFullPath) + ': ' +
+                  JSONEscapeString(WpPath) + '"}';
+        Exit;
+    end;
+    // a project compile skips documents once the project is marked compiled
+    WpDoc.DM_Compile;
+    WpJson := '';
+    for k := 0 to WpDoc.DM_NetCount - 1 do
+    begin
+        WpNet := WpDoc.DM_Nets(k);
+        WpPins := '';
+        for m := 0 to WpNet.DM_PinCount - 1 do
+        begin
+            WpPin := WpNet.DM_Pins(m);
+            if (WpPins <> '') then WpPins := WpPins + ', ';
+            WpPins := WpPins + '["' + JSONEscapeString(WpPin.DM_Part.DM_PhysicalDesignator) +
+                      '", "' + JSONEscapeString(WpPin.DM_Id) + '"]';
+        end;
+        if (WpJson <> '') then WpJson := WpJson + ', ';
+        WpJson := WpJson + '{"wire": "' + JSONEscapeString(WpNet.DM_FullNetName) +
+                  '", "pins": [' + WpPins + ']}';
+    end;
+    WpServerDoc := FindOpenDocument(WpPath);
+    WpModified := False;
+    if (WpServerDoc <> nil) then
+        WpModified := DocumentModified(WpServerDoc);
+    Result := '{"success": true, "document": "' + JSONEscapeString(WpPath) +
+              '", "modified": ' + LowerCase(BoolToStr(WpModified, True)) +
+              ', "wires": [' + WpJson + ']}';
+end;

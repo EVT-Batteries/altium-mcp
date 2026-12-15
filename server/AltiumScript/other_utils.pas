@@ -792,6 +792,7 @@ begin
        (CommandName = 'multiboard_document') or
        (CommandName = 'import_harness_changes') or
        (CommandName = 'layout_bundle_content') or
+       (CommandName = 'harness_wire_pins') or
        (CommandName = 'edit_schematic') or
        (CommandName = 'get_schematic_pins') or
        (CommandName = 'get_symbol_primitives') or

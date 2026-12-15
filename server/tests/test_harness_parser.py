@@ -96,6 +96,9 @@ class TestHarnessParser(unittest.TestCase):
         self.assertEqual((splice["designator"], splice["connected_wires_count"]), ("SP1", 3))
         self.assertEqual(res["twists"][0]["wires"], ["W1", "W2"])
         wires = {w["designator"]: w for w in res["wires"]}
+        # each wire's ends on connector pins (a splice end is no pin)
+        self.assertIn(["P1", "1"], wires["W1"]["end_pins"])
+        self.assertTrue(all(len(p) == 2 for w in wires.values() for p in w["end_pins"]))
         self.assertEqual(wires["W5"]["points"], [400, 340, 400, 310, 580, 310])
         self.assertEqual(wires["W5"]["design_item_id"], "WIRE-18-RD")
         self.assertEqual(wires["W1"]["parameters"]["Gauge"], "22 AWG")

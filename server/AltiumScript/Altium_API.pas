@@ -2410,6 +2410,8 @@ begin
             Result := ExecuteMultiboardDocumentCommand(RequestData);
         'import_harness_changes':
             Result := ExecuteImportHarnessChangesCommand(RequestData);
+        'harness_wire_pins':
+            Result := ExecuteHarnessWirePinsCommand(RequestData);
         'layout_bundle_content':
             Result := ExecuteLayoutBundleContentCommand(RequestData);
         'get_active_document':

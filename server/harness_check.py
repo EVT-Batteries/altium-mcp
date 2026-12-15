@@ -509,3 +509,38 @@ def check_harness_wiring(document_path: Path | str) -> dict[str, Any]:
         "problems_truncated": len(problems) > MAX_LISTED,
         "crossings": crossings[:MAX_LISTED],
     }
+
+
+def compare_wire_pins(
+    parsed: dict[str, Any], altium_wires: list[dict[str, Any]]
+) -> tuple[int, list[str]]:
+    """Differences between the connector pins each wire's ends reach in
+    parse_wirdoc output (end_pins: matched by attachment, else by a pin's hot end)
+    and the pins Altium's harness compile attaches it to (bridge command
+    harness_wire_pins: [{"wire", "pins": [[connector, pin], ...]}]). Returns
+    (wires compared, problems)."""
+    ours = {
+        w["designator"]: sorted(tuple(p) for p in w.get("end_pins", []))
+        for w in parsed.get("wires", [])
+    }
+    problems = []
+    seen = set()
+    for entry in altium_wires:
+        name = entry.get("wire", "")
+        seen.add(name)
+        theirs = sorted(tuple(p) for p in entry.get("pins", []))
+        if name not in ours:
+            problems.append(f"wire {name}: in Altium's compile, not in the saved file")
+            continue
+        if ours[name] != theirs:
+
+            def fmt(pins: list[tuple[str, ...]]) -> str:
+                return ", ".join("-".join(p) for p in pins) or "no pin"
+
+            problems.append(
+                f"wire {name}: the saved file reaches {fmt(ours[name])}, "
+                f"Altium attaches it to {fmt(theirs)}"
+            )
+    for name in sorted(set(ours) - seen):
+        problems.append(f"wire {name}: in the saved file, not in Altium's compile")
+    return len(seen), problems

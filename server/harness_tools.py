@@ -47,6 +47,7 @@ from harness_flat_layout import FlatLayoutError, plan_flat_layout
 from harness_layout import (
     build_layout_spec,
     compare_bundle_content,
+    compare_wire_lengths,
     check_layout,
     check_wire_lengths,
     parse_ldrdoc,
@@ -2080,10 +2081,40 @@ async def _altium_bundle_check(doc_path: Any, layout: dict[str, Any]) -> dict[st
     if res is None or not res.get("success") or not isinstance(res.get("bundles"), list):
         return {"checked": False, "error": err or (res or {}).get("error", "no reply")}
     problems = compare_bundle_content(layout, res["bundles"])
+    lengths_checked, length_problems = compare_wire_lengths(
+        layout, res.get("wire_lengths") or []
+    )
+    problems = problems + length_problems
     out: dict[str, Any] = {"checked": True, "bundles": len(res["bundles"]),
-                           "matches": not problems}
+                           "wire_lengths": lengths_checked, "matches": not problems}
     if res.get("modified"):
         out["note"] = ("the drawing has unsaved changes in Altium: the saved file was "
+                       "compared with Altium's memory")
+    if problems:
+        out["mismatches"] = problems
+    return out
+
+
+async def _altium_wire_pin_check(file_path: Any) -> dict[str, Any]:
+    """Compare the connector pins each wire of a saved .WirDoc reaches with those
+    Altium's harness compile attaches it to (read-only bridge command
+    harness_wire_pins). Never raises."""
+    import harness_check
+    import main  # defined after main imports this module
+
+    path = Path(file_path)
+    try:
+        res, err = await main._bridge_json(
+            "harness_wire_pins", {"document_path": str(path.resolve())}
+        )
+    except Exception as e:  # noqa: BLE001 - a check, never fail the caller
+        return {"checked": False, "error": str(e)}
+    if res is None or not res.get("success") or not isinstance(res.get("wires"), list):
+        return {"checked": False, "error": err or (res or {}).get("error", "no reply")}
+    count, problems = harness_check.compare_wire_pins(parse_wirdoc(path), res["wires"])
+    out: dict[str, Any] = {"checked": True, "wires": count, "matches": not problems}
+    if res.get("modified"):
+        out["note"] = ("the sheet has unsaved changes in Altium: the saved file was "
                        "compared with Altium's memory")
     if problems:
         out["mismatches"] = problems
@@ -2101,15 +2132,18 @@ async def check_harness_bundles(ctx: Context, document_path: str) -> str:
     bundles, splice neighbours, twist / shield partners, cables, tie-breaks). This asks
     Altium for its own bundle content (read-only; a closed drawing is opened and closed
     again, nothing is saved) and compares, bundle by bundle, the wires (a cable counts
-    as its wires). edit_harness_layout and import_harness_changes run the same check
-    after every save. The harness project must be open in Altium.
+    as its wires), then each routed wire's route length and total length (for its
+    length type: route + offset, user or fixed; the length the BOM and the
+    Draftsman wiring list print). edit_harness_layout and import_harness_changes run
+    the same check after every save. The harness project must be open in Altium.
 
     Args:
         document_path (str): The .LdrDoc.
 
     Returns:
-        str: JSON with success, matches, bundles (count checked) and mismatches
-             ("bundle B3: Altium also routes W7"); note when Altium holds unsaved
+        str: JSON with success, matches, bundles and wire_lengths (counts checked)
+             and mismatches ("bundle B3: Altium also routes W7", "wire W2: route
+             length 410.5 mm, Altium 398.2 mm"); note when Altium holds unsaved
              changes (then the saved file was compared with Altium's memory).
     """
     path = Path(document_path)
@@ -2429,13 +2463,15 @@ async def get_sheet_style(ctx: Context, document_path: str = "") -> str:
 
 @_tool(read_only=True)
 async def check_harness_wiring(
-    ctx: Context, file_path: str, include_crossings: bool = True
+    ctx: Context, file_path: str, include_crossings: bool = True, altium_check: bool = False
 ) -> str:
     """Check the drawing of an Altium Harness Wiring Diagram (.WirDoc); read-only.
 
     Run it after placing or moving wires (add_harness_wiring wires / reroutes / twists),
     together with a screenshot: it sees the whole sheet, including what a screenshot shows
-    too small or off-screen. It reads the SAVED file and works without Altium.
+    too small or off-screen. It reads the SAVED file and works without Altium;
+    altium_check=True also asks Altium (harness project open) which connector pins each
+    wire is attached to.
 
     errors: diagonal segments; wire ends on no pin hot end, splice or wire break; wires
     drawn on top of each other (shared stretch); wires running through another
@@ -2453,11 +2489,18 @@ async def check_harness_wiring(
         file_path: Full path to the .WirDoc.
         include_crossings: False leaves the crossings list out (summary.crossings still
             counts them): a sheet with many forced crossings answers much shorter.
+        altium_check: True compiles the sheet in Altium (read-only, nothing opened or
+            saved) and compares, wire by wire, the connector pins its ends reach in the
+            saved file (attached, or lying on a pin's hot end) with the pins Altium
+            attaches it to. A wire end lying on a hot end without being attached reads
+            as connected in the file but is open in Altium, its BOM and its drawings.
 
     Returns:
         JSON with clean (no problems at all), summary (wire_count, crossings, errors,
         warnings, by_type), problems [{severity, type, wires, detail, at (mils)}] and
-        crossings [{wires, at}] (each list capped at 200 entries).
+        crossings [{wires, at}] (each list capped at 200 entries); with altium_check,
+        altium_check {checked, wires, matches, mismatches, note} (a mismatch also makes
+        clean false).
     """
     import harness_check
 
@@ -2474,6 +2517,10 @@ async def check_harness_wiring(
         )
     if not include_crossings:
         result.pop("crossings", None)
+    if altium_check:
+        result["altium_check"] = await _altium_wire_pin_check(file_path)
+        if result["altium_check"].get("mismatches"):
+            result["clean"] = False
     return json.dumps(
         {"success": True, "file_path": str(Path(file_path).resolve()), **result},
         indent=2,

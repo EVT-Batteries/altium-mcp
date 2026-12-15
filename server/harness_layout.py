@@ -835,7 +835,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             unrouted.append(w["designator"])
             continue
         w["route"] = [b["designator"] or b["unique_id"] for b in route]
-        total = sum(int(b["length"]["mils"] * COORD_PER_MIL) for b in route)
+        # round, not int: 8159.8425 mils * 10000 is 81598424.99999 in floats
+        total = sum(round(b["length"]["mils"] * COORD_PER_MIL) for b in route)
         w["routed_length"] = {"mils": total / COORD_PER_MIL, "mm": coord_to_mm(total)}
         w["length"] = _wire_length(w, total)
         for b in route:
@@ -1009,6 +1010,47 @@ def compare_bundle_content(
     for uid in set(ours) - seen:
         problems.append(f"bundle {ours[uid][0]}: in the saved file, not in Altium's drawing")
     return problems
+
+
+def compare_wire_lengths(
+    layout: dict[str, Any], altium_lengths: list[dict[str, Any]]
+) -> tuple[int, list[str]]:
+    """Differences between each wire's length in parse_ldrdoc output (route length,
+    and total for its length type) and Altium's own (bridge command
+    layout_bundle_content: [{"wire", "total", "routed"}] in internal units, one entry
+    per bundle the wire runs through). Returns (wires compared, problems)."""
+    by_name = {w["designator"]: w for w in layout.get("wires", [])}
+    theirs: dict[str, tuple[int, int]] = {}
+    for entry in altium_lengths:
+        theirs.setdefault(entry.get("wire", ""), (int(entry["total"]), int(entry["routed"])))
+
+    def coords(length: dict[str, float] | None) -> int | None:
+        return None if length is None else round(length["mils"] * COORD_PER_MIL)
+
+    problems = []
+    for name, (total, routed) in sorted(theirs.items()):
+        w = by_name.get(name)
+        if w is None:
+            problems.append(f"wire {name}: has a length in Altium, not in the saved file")
+            continue
+        mine_routed, mine_total = coords(w.get("routed_length")), coords(w.get("length"))
+        if mine_routed is None:
+            problems.append(
+                f"wire {name}: Altium routes it ({coord_to_mm(routed)} mm), "
+                "the saved file reads as unrouted"
+            )
+        elif mine_routed != routed:
+            problems.append(
+                f"wire {name}: route length {coord_to_mm(mine_routed)} mm, "
+                f"Altium {coord_to_mm(routed)} mm"
+            )
+        elif mine_total != total:
+            problems.append(
+                f"wire {name}: length ({w.get('length_type')}) "
+                f"{None if mine_total is None else coord_to_mm(mine_total)} mm, "
+                f"Altium {coord_to_mm(total)} mm"
+            )
+    return len(theirs), problems
 
 
 def unrouted_reasons(layout: dict[str, Any]) -> dict[str, str]:

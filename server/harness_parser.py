@@ -824,6 +824,8 @@ def parse_wirdoc_records(
 
     for w in wires_dict.values():
         pts = w["points"]
+        # [connector, pin] at each end attached to a connector pin
+        w["end_pins"] = []
         if len(pts) >= 4:
             e1 = (pts[0], pts[1])
             e2 = (pts[-2], pts[-1])
@@ -834,7 +836,8 @@ def parse_wirdoc_records(
                 w["end_vertex1_conn_uid"]
             ) or pin_by_hotend.get(e1)
             if matched_pin1:
-                _, p1 = matched_pin1
+                c1, p1 = matched_pin1
+                w["end_pins"].append([c1["designator"], p1["designator"]])
                 p1["connected_wire"] = w["designator"]
                 if w_net and not p1["net"]:
                     p1["net"] = w_net
@@ -844,7 +847,8 @@ def parse_wirdoc_records(
                 w["end_vertex2_conn_uid"]
             ) or pin_by_hotend.get(e2)
             if matched_pin2:
-                _, p2 = matched_pin2
+                c2, p2 = matched_pin2
+                w["end_pins"].append([c2["designator"], p2["designator"]])
                 p2["connected_wire"] = w["designator"]
                 if w_net and not p2["net"]:
                     p2["net"] = w_net

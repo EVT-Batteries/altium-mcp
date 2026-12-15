@@ -1092,7 +1092,7 @@ class TestAssignedBundleRouting(unittest.TestCase):
         "UB9": ("UCPX", "UCPY"),
     }
 
-    def parse(self, via=(), extra=(), header=None):
+    def parse(self, via=(), extra=(), header=None, lengths=None):
         wire_via = {"BundlesToGoThroughUniqueIdsCount": str(len(via))}
         wire_via.update({f"BundleToGoThroughUniqueId{i}": u for i, u in enumerate(via, 1)})
         records = [
@@ -1112,7 +1112,7 @@ class TestAssignedBundleRouting(unittest.TestCase):
                 {
                     "RECORD": "111",
                     "UniqueID": uid,
-                    "LengthLong": "1000000",
+                    "LengthLong": (lengths or {}).get(uid, "1000000"),
                     "EndVertex1ConnectedObjectUniqueID": a,
                     "EndVertex2ConnectedObjectUniqueID": b,
                 }
@@ -1164,6 +1164,15 @@ class TestAssignedBundleRouting(unittest.TestCase):
         # Altium drops them when it loads a file before minor version 9
         _, wires = self.parse(via=["UNOTABUNDLE"], header={"MinorVersion": "8"})
         self.assertEqual(wires["W1"]["route"], ["UB4"])
+
+    def test_route_length_is_exact_in_internal_units(self):
+        # 1000011 / 10000 * 10000 is 1000010.99999 in floats: truncating it lost a
+        # unit per bundle against Altium's own route length
+        layout, wires = self.parse(via=["UB7"], lengths={"UB6": "1000011", "UB7": "1000011"})
+        route = {b["unique_id"]: b for b in layout["bundles"]}
+        self.assertEqual(wires["W1"]["route"], ["UB6", "UB7"])
+        self.assertEqual(route["UB6"]["length"]["mils"], 100.0011)
+        self.assertEqual(round(wires["W1"]["routed_length"]["mils"] * 10000), 2000022)
 
     def test_wire_without_assignment_follows_its_cable(self):
         cable = {
@@ -1283,6 +1292,55 @@ class TestBundleCheck(unittest.IsolatedAsyncioTestCase):
             harness_layout.compare_bundle_content(self.LAYOUT, altium),
             ["bundle B1: Altium does not route W3, W4", "bundle B2: Altium also routes W9"],
         )
+
+    WIRES: ClassVar = {"wires": [
+        # calculated: route 100 mils + 2 mils offset
+        {"designator": "W1", "length_type": "calculated",
+         "routed_length": {"mils": 100.0}, "length": {"mils": 102.0}},
+        # user length, routed over 50 mils
+        {"designator": "W2", "length_type": "user",
+         "routed_length": {"mils": 50.0}, "length": {"mils": 80.0}},
+        {"designator": "W3", "length_type": "calculated",
+         "routed_length": None, "length": None},
+    ]}
+
+    def test_wire_lengths_agree_in_internal_units(self):
+        altium = [
+            {"wire": "W1", "total": 1020000, "routed": 1000000},
+            {"wire": "W1", "total": 1020000, "routed": 1000000},  # second bundle
+            {"wire": "W2", "total": 800000, "routed": 500000},
+        ]
+        self.assertEqual(harness_layout.compare_wire_lengths(self.WIRES, altium), (2, []))
+
+    def test_wire_length_differences_are_named(self):
+        altium = [
+            {"wire": "W1", "total": 1020000, "routed": 1000001},
+            {"wire": "W2", "total": 900000, "routed": 500000},
+            {"wire": "W3", "total": 254000, "routed": 254000},
+            {"wire": "W9", "total": 1, "routed": 1},
+        ]
+        count, problems = harness_layout.compare_wire_lengths(self.WIRES, altium)
+        self.assertEqual(count, 4)
+        self.assertEqual(problems, [
+            "wire W1: route length 2.54 mm, Altium 2.54 mm",
+            "wire W2: length (user) 2.032 mm, Altium 2.286 mm",
+            "wire W3: Altium routes it (0.645 mm), the saved file reads as unrouted",
+            "wire W9: has a length in Altium, not in the saved file",
+        ])
+
+    async def test_check_counts_and_reports_wire_lengths(self):
+        import harness_tools
+
+        layout = {**self.LAYOUT, **self.WIRES}
+        reply = {"success": True, "bundles": [
+            {"unique_id": "UB1", "lines": [{"name": "W1", "wires": ["W1", "W3", "W4"]}]},
+            {"unique_id": "UB2", "lines": [{"name": "W2", "wires": ["W2"]}]},
+        ], "wire_lengths": [{"wire": "W2", "total": 800000, "routed": 400000}]}
+        with patch("main._bridge_json", AsyncMock(return_value=(reply, ""))):
+            out = await harness_tools._altium_bundle_check("x.LdrDoc", layout)
+        self.assertEqual(out["wire_lengths"], 1)
+        self.assertFalse(out["matches"])
+        self.assertEqual(out["mismatches"], ["wire W2: route length 1.27 mm, Altium 1.016 mm"])
 
     async def test_check_reports_mismatches_and_never_raises(self):
         import harness_tools
