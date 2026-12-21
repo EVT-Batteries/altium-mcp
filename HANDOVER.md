@@ -1,6 +1,6 @@
 # Handover: altium-mcp harness support
 
-Snapshot of 2026-12-15. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.0) that
+Snapshot of 2026-12-21. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.0) that
 creates, edits, syncs and verifies Altium Designer harness projects (`.PrjHar`, `.WirDoc`,
 `.LdrDoc`, `.HarDwf`) and multi-board schematics with a local CSV-backed DbLib, and stays
 generic: no design, workspace, company or user names, no machine paths (`AGENTS.md`).
@@ -10,7 +10,7 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D41 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D43 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
 | [`docs/PLAN_DRAFTSMAN_API.md`](docs/PLAN_DRAFTSMAN_API.md) | What Draftsman's script API can and cannot do, the tool-by-tool route, the steps; the other file readers worth an API cross-check |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
@@ -26,10 +26,10 @@ anything.
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`), the only build on the current machine (26.7.1 is still in the registry, its folder gone); `ALTIUM_MCP_EXE` pins it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/` (the default assemblies + Draftsman); baseline `src/26.7.1/` holds only `Altium.Edp.Interfaces`, `Altium.Sch.DataModel`, `Altium.Har.Core`, `Altium.Har.WiringDiagram` (26.7 can no longer be decompiled here) |
 | Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (the tool now adds a default `.BomDoc` first, D21), the rest still fail or were not retried for a stated reason |
-| Branch | `feature/harness-support`: pushed up to `2526ad5` (2026-12-09); committed, not pushed: everything since, the night run's commits included (the user asked for commits) |
-| Running MCP server | restarted 2026-12-15 with D38 / D39; D40 / D41 need another restart |
+| Branch | `feature/harness-support`: everything pushed, D42 / D43 included (2026-12-21, the user asked) |
+| Running MCP server | restarted 2026-12-21 with D40 / D41; D42 / D43 (wire side, `set_layout_source`) need another restart |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 1019 passed, 7 skipped (no Altium, no design files) |
+| Unit tests | 1032 passed, 7 skipped (no Altium, no design files) |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | 2026-12-15: wire lengths against Altium on 8 real layouts (138 wires, D40) and wire end pins on 12 real wiring diagrams (166 wires, D41), all equal; Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), the SVG render fallback (D39: layout and component views drawn), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -37,7 +37,7 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 `altium_install.py` (finding X2.EXE, its version), `harness_routing.py` (wire -> bundle routes), `bridge_transport.py` (launch / pump / auto),
 `harness_tools.py` (wiring + layout tools), `harness_drawing_tools.py` (Draftsman),
 `multiboard_tools.py`; readers and checks `harness_parser.py`, `harness_layout.py`,
-`harness_flat_layout.py`, `harness_check.py`, `harness_drawing.py`, `draftsman_view.py`,
+`harness_flat_layout.py`, `harness_wire_side.py`, `harness_check.py`, `harness_drawing.py`, `draftsman_view.py`,
 `drawing_render.py`, `multiboard.py`, `multiboard_edit.py`, `csv_dblib.py`; Pascal
 `AltiumScript/harness_wiring.pas`, `harness_layout.pas`, `multiboard_document.pas`,
 `Altium_API.pas` (dispatch), `other_utils.pas`; tests with the synthetic project
@@ -45,10 +45,12 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 
 ## Waiting on the user
 
-1. Review D1-D12, D22-D24, D26-D29 and D32-D41 (`docs/DECISIONS.md`); D39 makes the SVG
+1. Review D1-D12, D22-D24, D26-D29 and D32-D43 (`docs/DECISIONS.md`); D39 makes the SVG
    export `render_harness_drawing`'s fallback (the bitmap on request only); D40 / D41 add
-   Altium cross-checks of wire lengths and wire end pins.
-2. With the user present: Next Steps 2, 3 and 5.
+   Altium cross-checks of wire lengths and wire end pins; D42 the layout connectors'
+   wire-side check (`harness_wire_side.py`), D43 `set_layout_source`.
+2. Restart the MCP server for D42 / D43.
+3. With the user present: Next Steps 2, 3 and 5.
 
 ## Next Steps
 

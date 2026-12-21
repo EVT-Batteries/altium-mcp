@@ -649,6 +649,38 @@ class WiringViewAndCopyTests(unittest.TestCase):
         kinds = [i["kind"] for i in hd.review_drawing(self.path)["issues"]]
         self.assertNotIn("wiring_view_source", kinds)
 
+    def test_set_layout_source_repoints_every_item_and_keeps_namespaces(self):
+        ldr = self.dir / "Moved" / "H.LdrDoc"
+        ldr.parent.mkdir()
+        ldr.write_text("l", encoding="utf-8")
+        doc = hd.HarnessDrawing(self.path)
+        # Draftsman writes the element with a namespace on some items
+        doc.xml = doc.xml.replace(
+            "<BoardSourceName>", '<BoardSourceName xmlns="urn:x">', 1
+        )
+        before = doc.xml.count(r"C:\h\H.LdrDoc")
+        self.assertGreater(before, 0)
+        res = hd.apply_operations(doc, [{"op": "set_layout_source", "document": str(ldr)}])
+        self.assertEqual(res[0]["replaced"], before)
+        self.assertEqual(res[0]["was"], {r"C:\h\H.LdrDoc": before})
+        self.assertIn(f'<BoardSourceName xmlns="urn:x">{ldr}</BoardSourceName>', doc.xml)
+        doc.save()
+        self.assertEqual(hd.review_drawing(self.path)["source"], str(ldr))
+        # nothing left to replace; "from" limits it to one stored path
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(doc, [{"op": "set_layout_source", "document": str(ldr)}])
+        self.assertEqual(res[0]["replaced"], 0)
+        res = hd.apply_operations(
+            doc, [{"op": "set_layout_source", "document": str(ldr), "from": r"C:\nowhere.LdrDoc"}]
+        )
+        self.assertEqual(res[0]["replaced"], 0)
+        for op in (
+            {"op": "set_layout_source", "document": str(self.dir / "No.LdrDoc")},
+            {"op": "set_layout_source", "document": str(self.wirdoc)},
+        ):
+            with self.assertRaises(hd.DrawingEditError):
+                hd.apply_operations(doc, [op])
+
     def test_set_view_source_refuses_other_items_and_files(self):
         doc = hd.HarnessDrawing(self.path)
         for op in (

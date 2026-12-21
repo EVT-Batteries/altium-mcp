@@ -1354,6 +1354,50 @@ def _op_set_view_source(doc: HarnessDrawing, op: dict) -> dict:
     return {"item_id": item.id, "document": str(Path(document)), "was": old}
 
 
+_LAYOUT_SOURCE_RE = re.compile(
+    r"(<(BoardSourceName|SourceDocumentName)\b[^>]*>)([^<]*)(</\2>)"
+)
+
+
+def _op_set_layout_source(doc: HarnessDrawing, op: dict) -> dict:
+    """The layout drawing (.LdrDoc) the drawing's items read. Every item stores
+    its source's full path (BoardSourceName; a layout view also as its
+    SourceDocumentName), and a moved or renamed project leaves the old one:
+    Altium still finds the layout through the project, but the stored path no
+    longer names a file. Replaces each stored .LdrDoc path that differs from
+    document, or only the paths equal to "from" when given."""
+    document = str(op.get("document") or "")
+    if Path(document).suffix.lower() != ".ldrdoc":
+        raise DrawingEditError("document must be a .LdrDoc")
+    if not Path(document).exists():
+        raise DrawingEditError(f"{document} does not exist")
+    new = str(Path(document))
+    old_only = str(op["from"]) if op.get("from") else None
+
+    def norm(p: str) -> str:
+        return str(p).replace("/", "\\").lower()
+
+    was: dict[str, int] = {}
+
+    def repl(m: re.Match) -> str:
+        value = m.group(3).replace("&amp;", "&")
+        stale = (
+            norm(value) == norm(old_only)
+            if old_only
+            else value.lower().endswith(".ldrdoc") and norm(value) != norm(new)
+        )
+        if not stale:
+            return m.group(0)
+        was[value] = was.get(value, 0) + 1
+        return f"{m.group(1)}{_escape(new)}{m.group(4)}"
+
+    xml = _LAYOUT_SOURCE_RE.sub(repl, doc.xml)
+    if was:
+        doc.xml = xml
+        doc.changed = True
+    return {"document": new, "replaced": sum(was.values()), "was": was}
+
+
 def _title_element(doc: HarnessDrawing, item: DrawingItem) -> tuple[int, int]:
     """Span of the view's linked title text (ElementItemData named Title)."""
     items = _child_span(doc.xml, item.start, item.end, "ElementItems")
@@ -2082,6 +2126,7 @@ OPERATIONS = {
     "move_item": _op_move_item,
     "copy_item": _op_copy_item,
     "set_view_source": _op_set_view_source,
+    "set_layout_source": _op_set_layout_source,
     "add_callout": _op_add_callout,
     "add_text": _op_add_text,
     "copy_table_format": _op_copy_table_format,

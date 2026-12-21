@@ -415,6 +415,12 @@ async def edit_harness_drawing(
           Replaces the stored one.
       set_view_source {item_id, document}
           The .WirDoc a wiring diagram view shows (full path, must exist).
+      set_layout_source {document, from?}
+          The .LdrDoc the drawing reads (full path, must exist): every
+          item stores it, and a moved or renamed project leaves the old
+          path (Altium still finds the layout through the project, but the
+          review cannot map the layout view). Replaces each stored .LdrDoc
+          path that differs, or only those equal to from.
       remove_component_projection {designator, view_side?}
           Drop stored projections so Draftsman computes them again on update.
       copy_item {item_id, x_mm?, y_mm?, designator?, view_side?, scale?,

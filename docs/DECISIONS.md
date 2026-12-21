@@ -528,6 +528,39 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   diagrams, 166 wires, all equal. Merged nets across splices and harnesses: the multi-board
   probe (plan doc, item 1).
 
+### 2026-12-21, layout connectors' wire side (user: add a wire-side check to altium-mcp; D42 shaped by the user's request, D43 the user's)
+
+- **D42 A layout connector's wire side comes from its part, and every layout result checks it**
+  (2026-12-21, user request, details by the agent, UNREVIEWED). A layout connected the wrong
+  face of three connectors to their bundles (each a quarter turn off) and no check saw it:
+  `flat_layout` only keeps the body beyond the connection point. Nothing in the file says
+  which face is the wire side, so it comes from the part: a database library column
+  (default `Layout Wire Side`, values `+X` / `-X` / `+Y` / `-Y`: the direction in the
+  physical view picture at orientation 0), or `wire_sides` per call (designator or part
+  number). `harness_wire_side.py` (pure geometry) compares it, turned as Altium draws the
+  picture, with the direction the connector's bundle leaves its connection point.
+  `get_harness_data` (layouts), `edit_harness_layout` and `import_harness_changes` report
+  `wire_side_check`; a connector the call placed or turned facing away fails
+  `edit_harness_layout`, any other is a warning. `flat_layout` turns connectors with a known
+  wire side to face their bundle, the body straight behind the point. Picture turn (26.12):
+  `GeneratePhysicalView` never mirrors the bitmap; a mirrored connector's picture turns
+  clockwise with its orientation (a plug at 270 mirrored drew its wire side up, at 180
+  mirrored left), so `flat_layout`'s orientation for a mirrored connector now changes by
+  -90 per quarter turn of its body (it turned picture and body opposite ways before).
+  Verified on a scratch copy: P1 turned 90 failed the call with orientation 0 as the fix;
+  `flat_layout` restored every orientation; 2 real layouts read from the library column,
+  8 connectors, all facing. Alternatives not taken: a check of the body offset only (a
+  connector a quarter turn off passes it), a wire side derived from the 3D model (the
+  footprint's top view does not show which face takes the wires reliably).
+- **D43 `edit_harness_drawing` `set_layout_source` re-points a drawing at a moved layout**
+  (2026-12-21, user, UNREVIEWED in detail). Every Draftsman item stores its layout's full
+  path (`BoardSourceName`, with an XML namespace on some items; a layout view also as
+  `SourceDocumentName`); a moved project leaves the old one. Altium still finds the layout
+  through the project, but the review could not map the layout view. The operation
+  replaces only the element text (`_set_child` rewrites the element and would drop the
+  namespace), every stored `.LdrDoc` path that differs, or those equal to `from`. Verified
+  on a scratch copy and a real drawing (11 items), review maps the layout view again.
+
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
 Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`

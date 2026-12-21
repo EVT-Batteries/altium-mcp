@@ -44,6 +44,8 @@ from csv_dblib import (
     load_dblib,
 )
 from harness_flat_layout import FlatLayoutError, plan_flat_layout
+from harness_wire_side import DEFAULT_COLUMN as WIRE_SIDE_COLUMN
+from harness_wire_side import check_wire_sides, wire_sides_for
 from harness_layout import (
     build_layout_spec,
     compare_bundle_content,
@@ -1609,6 +1611,8 @@ async def edit_harness_layout(
     merge_bundles: list | None = None,
     flat_layout: dict | None = None,
     rerender_views: list | str | None = None,
+    wire_sides: dict | None = None,
+    wire_side_column: str = WIRE_SIDE_COLUMN,
 ) -> str:
     """
     Create, move, edit and delete objects on a Harness Layout Drawing (.LdrDoc): connectors
@@ -1780,7 +1784,10 @@ async def edit_harness_layout(
     bend; origin [x, y] (mils) of the root's connection point (default where it is).
     A connector picture counts by the part it shows (the stored view bitmap's non-background
     extent, get_harness_data views[].image.content_half), not its whole square.
-    Connectors are turned by quarter turns so their body lies beyond their connection point;
+    Connectors are turned by quarter turns so their body lies beyond their connection point,
+    and a connector whose wire side is known (wire_sides below) so that its wire side faces
+    its bundle (report: oriented_by_wire_side; wire_side_unknown: connectors that only kept
+    their quarter turn, which can be a quarter turn off);
     their designator goes just above their view picture and the comment / shown parameters
     in rows below it (connector_texts "around", default; "keep": each text keeps its place
     relative to the body, turned with it). Each bundle's designator and length go as a pair
@@ -1800,6 +1807,19 @@ async def edit_harness_layout(
     middle of its sheet (or [x1, y1, x2, y2] mils: of that area). The result's "flat_layout"
     reports trunk, scale, extent, centered_by_mils and branches_not_clear (branches that
     found no clear lane; placed at their farthest try).
+
+    Wire side: a connector's wires leave one face of the part, and on a layout that face
+    belongs at its connection point, facing its bundle. A part's wire side is the direction
+    it points in the physical view picture at orientation 0: "+X", "-X", "+Y" or "-Y".
+    It is read from the column wire_side_column (default "Layout Wire Side") of the part's
+    row in the document's database library (found as sync_harness_library finds it), or
+    given in wire_sides ({designator or part number: "+X"}, which wins). flat_layout turns
+    connectors with it; after every save the result's "wire_side_check" lists each
+    connector (faces, bundle_direction, ok, fix_orientation when wrong), the problems and
+    the connectors without a wire side (unknown). A connector this call placed or turned
+    whose wire side does not face its bundle makes success false. Altium draws the picture
+    unmirrored, turned counter-clockwise by the orientation (plus the view's own
+    rotation), and clockwise on a mirrored connector.
     Not supported (Altium's script interface has no setter): wire length offsets
     ("Offset Length", calculated type), user-defined wire lengths and manual wire paths
     (Altium's Assign Objects to Bundle). get_harness_data reports all of them once set in
@@ -1824,7 +1844,13 @@ async def edit_harness_layout(
     try:
         layout = parse_ldrdoc(doc_path)
         if flat_layout:
-            plan = plan_flat_layout(layout, flat_layout)
+            sides, _lib = _layout_wire_sides(doc_path, layout, wire_sides, wire_side_column)
+            flat_options = dict(flat_layout)
+            flat_options["wire_sides"] = {
+                **{d: v["wire_side"] for d, v in sides.items() if "wire_side" in v},
+                **(flat_layout.get("wire_sides") or {}),
+            }
+            plan = plan_flat_layout(layout, flat_options)
             flat_report = plan["report"]
             connectors = _merge_items(plan["connectors"], connectors)
             connection_points = _merge_items(plan["connection_points"], connection_points)
@@ -2062,10 +2088,61 @@ async def edit_harness_layout(
                     for who in _missing_descriptions(after, desc_records)
                 ]
                 result.setdefault("warnings", []).append(DESCRIPTION_VOLATILE_WARNING)
+            # every connector's wire side against its bundle; a wrong one this call
+            # placed or turned is a problem, any other a warning
+            sides = _wire_side_report(doc_path, after, wire_sides, wire_side_column)
+            result["wire_side_check"] = sides
+            touched = {str(c.get("designator") or "") for c in connectors or []}
+            for row in sides["connectors"]:
+                if row["ok"]:
+                    continue
+                line = next(p for p in sides["problems"] if p.startswith(f"{row['designator']}:"))
+                if row["designator"] in touched:
+                    problems = problems + [f"wire side: {line}"]
+                else:
+                    result.setdefault("warnings", []).append(f"wire side: {line}")
+            result.setdefault("warnings", []).extend(
+                f"wire side: {p}" for p in sides["problems"] if "is not +X" in p
+            )
+            if not result["warnings"]:
+                del result["warnings"]
             if problems:
                 result["problems"] = problems
                 result["success"] = False
     return json.dumps(result, indent=2)
+
+
+def _layout_wire_sides(
+    doc_path: Any,
+    layout: dict[str, Any],
+    overrides: dict | None = None,
+    column: str = WIRE_SIDE_COLUMN,
+) -> tuple[dict[str, dict[str, str]], str | None]:
+    """Each layout connector's wire side ({designator: {"wire_side" | "invalid",
+    "source"}}): overrides by designator or part number, then the part's row in the
+    document's database library (column), and the library's path."""
+    library, lib_path = None, None
+    try:
+        found = find_dblib(Path(doc_path).resolve())
+        if found:
+            library, lib_path = load_dblib(found), str(found)
+    except (OSError, ValueError, configparser.Error):
+        library = None
+    return wire_sides_for(layout, library, column, overrides), lib_path
+
+
+def _wire_side_report(
+    doc_path: Any,
+    layout: dict[str, Any],
+    overrides: dict | None = None,
+    column: str = WIRE_SIDE_COLUMN,
+) -> dict[str, Any]:
+    """check_wire_sides on a parsed layout, with the library it read and the column."""
+    sides, lib_path = _layout_wire_sides(doc_path, layout, overrides, column)
+    report = check_wire_sides(layout, sides)
+    report["column"] = column
+    report["dblib"] = lib_path
+    return report
 
 
 async def _altium_bundle_check(doc_path: Any, layout: dict[str, Any]) -> dict[str, Any]:
@@ -3785,6 +3862,11 @@ async def get_harness_data(
     such a picture. texts_at_origin lists shown texts ("B3.Designator") left at the
     sheet origin, e.g. by an update from the library: each stretches the Draftsman
     layout view down to the corner; it is kept whatever fields asks for.
+    wire_side_check (layout): each connector shown in its physical view, whether its wire
+    side faces its bundle (from its part's "Layout Wire Side" column in the database
+    library: "+X" / "-X" / "+Y" / "-Y", the direction in the picture at orientation 0),
+    fix_orientation for one that does not, problems, and unknown (no wire side); kept
+    whatever fields asks for when it has problems. See edit_harness_layout.
 
     region [x1, y1, x2, y2] (mils) adds objects_in_region: the sheet objects (connectors,
     wires, splices, no-connects, wire breaks, twists, shields, cables, notes, frames,
@@ -3859,6 +3941,13 @@ async def get_harness_data(
                     w
                     for w in data["wires"]
                     if {w["end1"].split(".")[0], w["end2"].split(".")[0]} & wanted
+                ]
+            # on the whole layout (bundle directions), before any summary
+            data["wire_side_check"] = _wire_side_report(p, parse_ldrdoc(p))
+            if designators:
+                wanted = set(designators)
+                data["wire_side_check"]["connectors"] = [
+                    r for r in data["wire_side_check"]["connectors"] if r["designator"] in wanted
                 ]
             if expected_lengths:
                 # on the full wire records: the summary below drops each wire's length
@@ -3952,6 +4041,8 @@ async def get_harness_data(
             keep = set(fields) | {"file_path", "summary", "units", "length_check"}
             if data.get("texts_at_origin"):
                 keep.add("texts_at_origin")  # a warning: kept whatever fields asks for
+            if (data.get("wire_side_check") or {}).get("problems"):
+                keep.add("wire_side_check")
             data = {k: v for k, v in data.items() if k in keep}
         # last: the parsers (and objects_in_region above) work in DXP units
         data = harness_data_to_mils(data)
@@ -4235,7 +4326,10 @@ async def import_harness_changes(
         pin_repair and, when a shown physical view stores a picture without its part,
         empty_physical_views / newly_empty_physical_views (the import re-rendered it
         empty: success false) with a hint, project_reloaded when the project was
-        reloaded, connectors_replaced (success false, not saved) as above; for a
+        reloaded, connectors_replaced (success false, not saved) as above,
+        wire_side_check (edit_harness_layout's: each connector's wire side against
+        its bundle, from the database library's "Layout Wire Side" column; a
+        connector facing away is a warning: turn it with edit_harness_layout); for a
         drawing items_moved, items_resized, items_added, items_removed,
         projections_emptied and the review's issues.
     """
@@ -4800,6 +4894,12 @@ async def _report_harness_import(
     entry.update(_layout_import_report(before, after))
     entry.update(_empty_views_report(before, after))
     entry["bundle_check"] = await _altium_bundle_check(doc, after)
+    # connectors the import placed (or left) with their wire side away from their
+    # bundle: reported, to be turned with edit_harness_layout
+    sides = _wire_side_report(doc, after)
+    entry["wire_side_check"] = sides
+    if sides["problems"]:
+        entry.setdefault("warnings", []).extend(f"wire side: {p}" for p in sides["problems"])
     if (
         entry["newly_unrouted_wires"]
         or entry.get("newly_empty_physical_views")

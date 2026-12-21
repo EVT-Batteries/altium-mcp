@@ -275,6 +275,10 @@ assemblies in `<Altium install>\System\`: `Altium.Sch.DataModel` (engine objects
   model (`PcbLibraryUtils.Create3DModelBitmap`, 50 x 50 mm box, rotated with the connector) into a
   child image and centres it on the connector. The footprint is found by `FootprintRetriever` from
   the connector's DbLib part + its current PCBLIB implementation.
+- **The picture is never mirrored** (`GeneratePhysicalView` regenerates it unmirrored); it is
+  turned by the connector's orientation plus the view's own rotation, counter-clockwise, and
+  clockwise on a mirrored connector (26.12, seen live: 270 mirrored drew like 90 unmirrored).
+  `harness_wire_side.picture_angle` models it (D42).
 - **Recipe that works from DelphiScript (verified on P2 of the scratch copy, picture checked):**
   1. `P := SchServer.SchObjectFactory(100, eCreate_Default); P.Name := 'LayoutDrawingSymbolModel1';
      P.IsHidden := False; Conn.AddSchObject(P)` + `SCHM_PrimitiveRegistration`; save.

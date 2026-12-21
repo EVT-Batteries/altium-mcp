@@ -1503,6 +1503,40 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["success"])
         self.assertIn("not connected", data["problems"][0])
 
+    async def test_wire_side_away_from_bundle_fails_only_for_a_connector_the_call_turned(self):
+        """P1's bundle B2 leaves CP_P1 towards -X; turned to 90 its -X wire side faces -Y"""
+        import harness_tools
+
+        self.after["connectors"][1]["orientation"] = 90
+        with patch("harness_tools.find_dblib", return_value=None):
+            raw = await harness_tools.edit_harness_layout(
+                None,
+                document_path=str(self.doc),
+                connectors=[{"designator": "P1", "orientation": 90}],
+                wire_sides={"P1": "-X"},
+            )
+        data = json.loads(raw)
+        self.assertFalse(data["success"])
+        self.assertTrue(any(p.startswith("wire side: P1:") for p in data["problems"]), data)
+        row = data["wire_side_check"]["connectors"][0]
+        self.assertEqual((row["faces"], row["bundle_direction"], row["fix_orientation"]), ("-Y", "-X", 0))
+        self.assertEqual(data["wire_side_check"]["unknown"], [])   # J1 shows no view
+
+    async def test_wire_side_of_an_untouched_connector_is_a_warning(self):
+        import harness_tools
+
+        self.after["connectors"][1]["orientation"] = 90
+        with patch("harness_tools.find_dblib", return_value=None):
+            raw = await harness_tools.edit_harness_layout(
+                None,
+                document_path=str(self.doc),
+                bundles=[{"designator": "B2", "from": "CP1", "to": "P1"}],
+                wire_sides={"P1": "-X"},
+            )
+        data = json.loads(raw)
+        self.assertTrue(data["success"], data)
+        self.assertTrue(any(w.startswith("wire side: P1:") for w in data["warnings"]))
+
     async def test_view_rendered_empty_fails(self):
         """a picture that came out without its part is reported; one that was already
         empty before the call is listed but does not fail it"""

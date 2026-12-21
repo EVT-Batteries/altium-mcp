@@ -20,7 +20,10 @@ the way a harness is drawn on a formboard, without the glitches of a 3D-projecte
   scale;
 - each connector is turned (quarter turns) so that its body lies beyond its connection point,
   continuing the bundle, and moved with it; its texts move and turn with it (each keeps its
-  place relative to the body, upright);
+  place relative to the body, upright). A connector whose wire side is known (wire_sides) is
+  turned so that its wire side faces the bundle, its body straight behind its point; one
+  without keeps its quarter turn relative to its point, which can be a quarter turn off
+  (reported as wire_side_unknown);
 - bundle designator and length as a pair (designator above, length below the bundle) at the
   first clear place along it: the middle of its longest straight, then towards its ends,
   then beside a slanted part; connection point names beside the point (above first); texts
@@ -34,6 +37,8 @@ from __future__ import annotations
 
 import math
 from typing import Any
+
+from harness_wire_side import orientation_facing, parse_wire_side
 
 
 def _mils(p: dict[str, float]) -> tuple[float, float]:
@@ -93,7 +98,10 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
     nearest), group_gap_mils (200: graphics this close form one cluster), reserve_graphics
     (True), center (true: the sheet's middle, or an area [x1, y1, x2, y2] mils: the whole
     drawing is moved there, snapped to 50 mils),
-    break_symbols (True: on bundles whose drawn length differs from the physical one by > 2 %)."""
+    break_symbols (True: on bundles whose drawn length differs from the physical one by > 2 %),
+    wire_sides ({connector designator: '+X' | '-X' | '+Y' | '-Y'}: the direction the wire side
+    points in the connector's physical view at orientation 0; the connector is turned to face
+    its bundle with it, see harness_wire_side)."""
     o = dict(options or {})
     lengths_in = {str(k): float(v) for k, v in (o.get("lengths") or {}).items()}
     min_draw = float(o.get("min_bundle_mils", 400))
@@ -218,6 +226,16 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
         return str((c.get("parameters") or {}).get(name) or "") or "x" * 20
 
     conn_k: dict[str, int] = {}             # quarter turns given to each connector
+    # wire side of each connector ({designator: '+X' ...}): the connector is turned so it
+    # faces its bundle; without one it keeps its quarter turn relative to its point
+    wire_sides: dict[str, str] = {}
+    for d_, v_ in (o.get("wire_sides") or {}).items():
+        side_ = parse_wire_side(v_)
+        if not side_:
+            raise FlatLayoutError(f"wire_sides: {d_}: {v_!r} is not +X, -X, +Y or -Y")
+        wire_sides[str(d_)] = side_
+    wire_side_placed: list[str] = []
+    wire_side_unknown: list[str] = []
     conn_reserved_at: dict[str, list] = {}  # the places its clusters take, as last placed
 
     def conn_place(n: str, x: float, y: float) -> tuple[dict[str, Any], list] | None:
@@ -232,13 +250,28 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
         px0, py0 = _mils(cp["location"]) if cp else (cx0, cy0)
         ox_, oy_ = cx0 - px0, cy0 - py0                   # body offset from the point, now
         want = -1 if n == root else 1                      # the root faces left, the others right
-        best = max(range(4), key=lambda k: (_rot(ox_, oy_, k)[0] * want, -k))
-        rx, ry = _rot(ox_, oy_, best)
+        # a mirrored connector's picture turns clockwise as its orientation grows
+        # (harness_wire_side): its orientation changes by -90 per quarter turn
+        sign = -1 if c.get("mirrored") else 1
+        side = wire_sides.get(d)
+        if side:
+            # the wire side faces the bundle: the root's bundle leaves to the right
+            # (wire side +X), the others' arrive from the left (wire side -X)
+            new_ori = orientation_facing(side, c, (-want, 0))
+            best = (sign * (new_ori - int(c["orientation"] or 0)) // 90) % 4
+            r = math.hypot(ox_, oy_)                       # the body straight behind the point
+            rx, ry = want * r, 0.0
+            wire_side_placed.append(d)
+        else:
+            best = max(range(4), key=lambda k: (_rot(ox_, oy_, k)[0] * want, -k))
+            rx, ry = _rot(ox_, oy_, best)
+            new_ori = (int(c["orientation"] or 0) + sign * 90 * best) % 360
+            wire_side_unknown.append(d)
         conn_k[d] = best
         nx, ny = x + rx, y + ry
         ce: dict[str, Any] = {
             "designator": d, "x": round(nx), "y": round(ny),
-            "orientation": (c["orientation"] + 90 * best) % 360,
+            "orientation": new_ori,
             "connection_point": {"x": round(x), "y": round(y)},
         }
         vbox = _view_box(c, best, nx, ny)
@@ -865,6 +898,8 @@ def plan_flat_layout(layout: dict[str, Any], options: dict[str, Any] | None) -> 
             **({"branches_not_clear": unclear} if unclear else {}),
             **({"centered_by_mils": [round(shift_c[0]), round(shift_c[1])]} if cen else {}),
             "extent_mils": [round(min(xs)), round(min(ys)), round(max(xs)), round(max(ys))],
+            **({"oriented_by_wire_side": sorted(set(wire_side_placed))} if wire_side_placed else {}),
+            **({"wire_side_unknown": sorted(set(wire_side_unknown))} if wire_side_unknown else {}),
         },
     }
 
