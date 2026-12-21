@@ -1750,10 +1750,11 @@ end;
 function WaitForFileWritten(TargetFile: String; StartTime: TDateTime; TimeoutSec: Integer): Boolean;
 var
     Deadline: TDateTime;
-    Age: Integer;
+    Age, Polls: Integer;
 begin
     Result := False;
     Deadline := Now + TimeoutSec / 86400;
+    Polls := 0;
     repeat
         Age := FileAge(TargetFile);
         if Age <> -1 then
@@ -1763,7 +1764,31 @@ begin
                 Exit;
             end;
         Sleep(250);
+        // A long wait is progress, not a hang: keeps the server's
+        // no-progress timeout from stopping the command
+        Polls := Polls + 1;
+        if Polls mod 20 = 0 then
+            ReportProgress;
     until Now > Deadline;
+end;
+
+// Whether any output of the OutJob is enabled for container number Medium
+// of the output group in Section
+function ContainerHasOutputs(IniFile: TIniFile; Section: String; Medium: Integer): Boolean;
+var
+    N : Integer;
+begin
+    Result := False;
+    N := 1;
+    while IniFile.ReadString(Section, 'OutputType' + IntToStr(N), DEFAULT) <> DEFAULT do
+    begin
+        if IniFile.ReadString(Section, 'OutputEnabled' + IntToStr(N) + '_OutputMedium' + IntToStr(Medium), '0') <> '0' then
+        begin
+            Result := True;
+            Exit;
+        end;
+        N := N + 1;
+    end;
 end;
 
 // Run selected output job containers with simplified logic, from
@@ -1945,7 +1970,19 @@ begin
                                             'Altium decides the PDF name or folder for this container, so the PDF was not checked');
                                         SuccessCount := SuccessCount + 1;
                                     end
-                                    else if WaitForFileWritten(TargetFile, StartTime, 15) then
+                                    // A large schematic PDF can take well over
+                                    // 15 s after the Print process returns. The
+                                    // long wait is only for a run that can write
+                                    // a file: with no output in the container, or
+                                    // without the project, the answer is known.
+                                    else if not ContainerHasOutputs(IniFile, S, J) then
+                                    begin
+                                        AddJSONBoolean(ContainerResultProps, 'success', False);
+                                        AddJSONProperty(ContainerResultProps, 'error',
+                                            'No PDF written: no output of the OutJob is enabled for this container');
+                                    end
+                                    else if ((Project <> Nil) and WaitForFileWritten(TargetFile, StartTime, 300)) or
+                                            ((Project = Nil) and WaitForFileWritten(TargetFile, StartTime, 15)) then
                                     begin
                                         AddJSONBoolean(ContainerResultProps, 'success', True);
                                         AddJSONBoolean(ContainerResultProps, 'output_verified', True);
@@ -1959,7 +1996,7 @@ begin
                                                 'No PDF written. The OutJob''s project is not open in Altium, so there are no project documents to print.')
                                         else
                                             AddJSONProperty(ContainerResultProps, 'error',
-                                                'No PDF written to the output file within 15 s');
+                                                'No PDF written to the output file within 300 s');
                                     end;
                                 end
                                 else
@@ -2525,12 +2562,16 @@ begin
     end;
 end;
 
-function GetERCViolations(ROOT_DIR: String; DoCompile: Boolean; ProjectPath: String): String;
+// The project's compiler violations. The compiled project keeps the ones a
+// No ERC directive suppresses too (Altium's Messages panel leaves them out):
+// they are counted in "suppressed" and listed only when asked for, marked.
+function GetERCViolations(ROOT_DIR: String; DoCompile: Boolean; ProjectPath: String; IncludeSuppressed: Boolean): String;
 var
     Project     : IProject;
     Violation   : IViolation;
     I, Level    : Integer;
-    NFatal, NError, NWarning : Integer;
+    NFatal, NError, NWarning, NSuppressed : Integer;
+    Suppressed  : Boolean;
     ResultProps : TStringList;
     ViolArray   : TStringList;
     ItemProps   : TStringList;
@@ -2547,7 +2588,7 @@ begin
     if DoCompile then
         Project.DM_Compile;
 
-    NFatal := 0; NError := 0; NWarning := 0;
+    NFatal := 0; NError := 0; NWarning := 0; NSuppressed := 0;
 
     ResultProps := TStringList.Create;
     ViolArray := TStringList.Create;
@@ -2556,14 +2597,24 @@ begin
         begin
             Violation := Project.DM_Violations(I);
             Level := Violation.DM_ErrorLevel;
-            if Level = 3 then Inc(NFatal);
-            if Level = 2 then Inc(NError);
-            if Level = 1 then Inc(NWarning);
+            Suppressed := Violation.DM_IsSuppressed;
+            if Suppressed then
+            begin
+                Inc(NSuppressed);
+                if not IncludeSuppressed then Continue;
+            end
+            else
+            begin
+                if Level = 3 then Inc(NFatal);
+                if Level = 2 then Inc(NError);
+                if Level = 1 then Inc(NWarning);
+            end;
             ItemProps := TStringList.Create;
             try
                 AddJSONProperty(ItemProps, 'level', ErrorLevelName(Level));
                 AddJSONProperty(ItemProps, 'type', Violation.DM_DescriptorString);
                 AddJSONProperty(ItemProps, 'detail', Violation.DM_DetailString);
+                if Suppressed then AddJSONBoolean(ItemProps, 'suppressed', True);
                 ViolArray.Add(BuildJSONObject(ItemProps, 1));
             finally
                 ItemProps.Free;
@@ -2573,7 +2624,8 @@ begin
         AddJSONProperty(ResultProps, 'project_path', Project.DM_ProjectFullPath);
         AddJSONBoolean(ResultProps, 'compiled', DoCompile);
         AddProjectSheetStatus(Project, ResultProps);
-        AddJSONInteger(ResultProps, 'total', ViolArray.Count);
+        AddJSONInteger(ResultProps, 'total', NFatal + NError + NWarning);
+        AddJSONInteger(ResultProps, 'suppressed', NSuppressed);
         AddJSONInteger(ResultProps, 'fatal', NFatal);
         AddJSONInteger(ResultProps, 'errors', NError);
         AddJSONInteger(ResultProps, 'warnings', NWarning);
@@ -2736,16 +2788,18 @@ begin
 end;
 
 // Schematic side: components (unique id|designator|footprint|comment), their
-// pins (designator|pin|net), component classes (name|sheet|members joined by
-// ','), rooms (name|descriptor) and net classes (name|nets).
+// pins (designator|pin|net), the pin maps of their footprint models
+// (designator|map), component classes (name|sheet|members joined by ','),
+// rooms (name|descriptor) and net classes (name|nets).
 function GetEcoSource(ProjectPath: String): String;
 var
     Project : IProject;
     Flat    : IDocument;
     Comp    : IComponent;
+    Impl    : IComponentImplementation;
     I, J    : Integer;
     Id, Err, Members : String;
-    Comps, Pins, Classes, Rooms, NetClasses, Props : TStringList;
+    Comps, Pins, Classes, Rooms, NetClasses, Props, PinMaps : TStringList;
 begin
     Project := TargetProject(ProjectPath, Err);
     if Project = nil then
@@ -2766,6 +2820,7 @@ begin
     Rooms := TStringList.Create;
     NetClasses := TStringList.Create;
     Props := TStringList.Create;
+    PinMaps := TStringList.Create;
     try
         // An alternate part is listed a second time, under its original's
         // id with '@<variant>' added; it is sent under that id (the board
@@ -2782,6 +2837,12 @@ begin
             for J := 0 to Comp.DM_PinCount - 1 do
                 Pins.Add(EcoQuote(Comp.DM_PhysicalDesignator + '|' + Comp.DM_Pins(J).DM_PinNumber + '|' +
                                   Comp.DM_Pins(J).DM_FlattenedNetName));
+            // Which pads each pin goes to, '(1:2),(G:3, 4)': the pin map of
+            // the current footprint model (the PCBLIB one, not a sim model)
+            Impl := Comp.DM_CurrentImplementation('PCBLIB');
+            if Impl <> nil then
+                if Impl.DM_PortMap <> '' then
+                    PinMaps.Add(EcoQuote(Comp.DM_PhysicalDesignator + '|' + Impl.DM_PortMap));
         end;
         for I := 0 to Flat.DM_ComponentClassCount - 1 do
         begin
@@ -2817,6 +2878,7 @@ begin
         Props.Add(BuildJSONArray(Classes, 'component_classes'));
         Props.Add(BuildJSONArray(Rooms, 'rooms'));
         Props.Add(BuildJSONArray(NetClasses, 'net_classes'));
+        Props.Add(BuildJSONArray(PinMaps, 'pin_maps'));
         Result := BuildJSONObject(Props);
     finally
         Comps.Free;
@@ -2825,6 +2887,7 @@ begin
         Rooms.Free;
         NetClasses.Free;
         Props.Free;
+        PinMaps.Free;
     end;
 end;
 

@@ -22,6 +22,21 @@ begin
         Result := PCBServer.GetCurrentPCBLibrary;
 end;
 
+// The tool never reads a library footprint's I_ObjectAddress: Altium Designer
+// 26.12 raises an access violation on it that a script cannot catch. So a
+// footprint is recognised by name, and no registration message is sent for
+// a footprint or for a primitive added to one (the object is in the library
+// either way; the view is refreshed at the end).
+
+// Whether two library footprints are the same one. Names are unique in a
+// library, and comparing them needs no object address.
+function SameFootprint(A: IPCB_LibComponent; B: IPCB_LibComponent): Boolean;
+begin
+    Result := False;
+    if (A = nil) or (B = nil) then Exit;
+    Result := (UpperCase(A.Name) = UpperCase(B.Name));
+end;
+
 // A footprint text's justification (which point of the text sits at its
 // x|y, as the Properties panel shows it) as the name the symbol records use
 // (bottom_left ... center ... top_right); '' for a text that has none (its
@@ -85,6 +100,47 @@ begin
     LibComp.GroupIterator_Destroy(Iter);
 end;
 
+// The layer a footprint record names, eNoLayer for a name that is none.
+// String2Layer knows Altium's fixed names ('Top Overlay', 'Mechanical Layer
+// 1') but neither the name the editor shows for a mechanical layer
+// ('Mechanical 1') nor one the library gave it ('Top Courtyard'), and
+// answers eNoLayer for those without complaint. Named caches the library's
+// own names (filled at the first name that needs them).
+function FootprintLayer(PcbLib: IPCB_Library; LayerName: String; Named: TStringList): Integer;
+var
+    U     : String;
+    N, i  : Integer;
+    Mech  : IPCB_MechanicalLayer;
+begin
+    Result := String2Layer(Trim(LayerName));
+    if (Result <> eNoLayer) then Exit;
+    U := UpperCase(Trim(LayerName));
+    if (U = '') then Exit;
+    if (Copy(U, 1, 11) = 'MECHANICAL ') then
+    begin
+        N := StrToIntDef(Trim(Copy(U, 12, 8)), 0);
+        if (N >= 1) and (N <= MAX_MECH_LAYERS) then
+        begin
+            Result := ILayer.MechanicalLayer(N);
+            Exit;
+        end;
+    end;
+    if (PcbLib = nil) then Exit;
+    if (Named.Count = 0) then
+    begin
+        Named.Add('=');
+        for i := 1 to MAX_MECH_LAYERS do
+        begin
+            Mech := PcbLib.Board.LayerStack_V7.LayerObject_V7[ILayer.MechanicalLayer(i)];
+            if (Mech <> nil) then
+                if (Named.IndexOfName(UpperCase(Mech.Name)) < 0) then
+                    Named.Add(UpperCase(Mech.Name) + '=' + IntToStr(ILayer.MechanicalLayer(i)));
+        end;
+    end;
+    if (Named.IndexOfName(U) >= 0) then
+        Result := StrToIntDef(Named.Values[U], eNoLayer);
+end;
+
 // Create many footprints in a single script run from a spec file (plain
 // text, pipe-delimited; coords in mils, layers as names, shapes/hole types
 // as raw enum ints - symmetric with get_footprint_primitives):
@@ -133,6 +189,10 @@ var
     Matched     : Boolean;
     Shown       : Boolean;
     Problems    : TStringList;
+    LayerNames  : TStringList;
+    LayerId     : Integer;
+    HighLayerId : Integer;
+    LayerField  : Integer;
 
 
 begin
@@ -146,6 +206,7 @@ begin
     FailedArray := TStringList.Create;
     ResultProps := TStringList.Create;
     Problems := TStringList.Create;
+    LayerNames := TStringList.Create;
     LibComp := nil;
     PcbLib := nil;
     CurMode := '';
@@ -172,6 +233,38 @@ begin
             Kind := UpperCase(Trim(GetFieldFromPipeString(Line, 0)));
 
             try
+                // The record's layer. An object given a layer that is none
+                // is dropped by Altium later, without a word (a 3D body
+                // when another footprint is shown), so it is refused here.
+                LayerField := 0;
+                LayerId := eNoLayer;
+                HighLayerId := eNoLayer;
+                if (LibComp <> nil) and ((Kind = 'MODEL3D') or (CurMode <> 'EDITFOOTPRINT')) then
+                begin
+                    if (Kind = 'REGION') then LayerField := 1
+                    else if (Kind = 'MODEL3D') then LayerField := 2
+                    else if (Kind = 'PAD') or (Kind = 'VIA') then LayerField := 5
+                    else if (Kind = 'TRACK') or (Kind = 'FILL') or (Kind = 'TEXT') then LayerField := 6
+                    else if (Kind = 'ARC') then LayerField := 7;
+                end;
+                if (LayerField > 0) then
+                begin
+                    FieldValue := Trim(GetFieldFromPipeString(Line, LayerField));
+                    LayerId := FootprintLayer(PcbLib, FieldValue, LayerNames);
+                    if (LayerId <> eNoLayer) and (Kind = 'VIA') then
+                    begin
+                        FieldValue := Trim(GetFieldFromPipeString(Line, 6));
+                        HighLayerId := FootprintLayer(PcbLib, FieldValue, LayerNames);
+                        if (HighLayerId = eNoLayer) then LayerId := eNoLayer;
+                    end;
+                    if (LayerId = eNoLayer) then
+                    begin
+                        Problems.Add('"' + JSONEscapeString(LibComp.Name + ': line ' + IntToStr(i + 1) + ': ' + Kind +
+                            ' left out - unknown layer "' + FieldValue + '"') + '"');
+                        Kind := '';
+                    end;
+                end;
+
                 if (Kind = 'FPLIB') then
                 begin
                     // Stop unless that library is now the focused one -
@@ -231,7 +324,7 @@ begin
                             // library origin), and writes it back to the
                             // footprint when another one is shown
                             if (PcbLib.CurrentComponent <> nil) then
-                                if (PcbLib.CurrentComponent.I_ObjectAddress = LibComp.I_ObjectAddress) then
+                                if SameFootprint(PcbLib.CurrentComponent, LibComp) then
                                 begin
                                     Shown := True;
                                     OX := PcbLib.Board.XOrigin;
@@ -245,7 +338,6 @@ begin
                         LibComp.Name := Trim(GetFieldFromPipeString(Line, 1));
                         LibComp.Description := GetFieldFromPipeString(Line, 2);
                         PcbLib.RegisterComponent(LibComp);
-                        PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, LibComp.I_ObjectAddress);
                         CreatedCount := CreatedCount + 1;
                     end;
                 end
@@ -271,7 +363,7 @@ begin
                                            MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6)))));
                             Body.Model := Model;
                             Body.SetState_FromModel;
-                            Body.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 2)));
+                            Body.Layer := LayerId;
                             Body.MoveByXY(OX + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 7)))),
                                           OY + MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 8)))));
                             // Added to the footprint itself, a body for the
@@ -284,7 +376,6 @@ begin
                             else
                             begin
                                 LibComp.AddPCBObject(Body);
-                                PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Body.I_ObjectAddress);
                             end;
                             ModelCount := ModelCount + 1;
                         end;
@@ -307,7 +398,7 @@ begin
                         Pad.Mode := ePadMode_Simple;
                     Pad.x := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Pad.y := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
-                    Pad.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 5)));
+                    Pad.Layer := LayerId;
                     Pad.Plated := (Trim(GetFieldFromPipeString(Line, 6)) = '1');
                     Pad.HoleSize := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 7))));
                     Pad.HoleType := StrToInt(Trim(GetFieldFromPipeString(Line, 8)));
@@ -339,7 +430,6 @@ begin
                     // Every pad the tool creates is locked
                     Pad.Moveable := False;
                     LibComp.AddPCBObject(Pad);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Pad.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'TRACK') then
                 begin
@@ -349,9 +439,8 @@ begin
                     Track.x2 := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Track.y2 := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
                     Track.Width := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5))));
-                    Track.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Track.Layer := LayerId;
                     LibComp.AddPCBObject(Track);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'ARC') then
                 begin
@@ -362,9 +451,8 @@ begin
                     Arc.StartAngle := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4)));
                     Arc.EndAngle := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
                     Arc.LineWidth := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 6))));
-                    Arc.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 7)));
+                    Arc.Layer := LayerId;
                     LibComp.AddPCBObject(Arc);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Arc.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'FILL') then
                 begin
@@ -374,9 +462,8 @@ begin
                     Fill.x2Location := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Fill.y2Location := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
                     Fill.Rotation := SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 5)));
-                    Fill.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Fill.Layer := LayerId;
                     LibComp.AddPCBObject(Fill);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Fill.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'VIA') then
                 begin
@@ -385,10 +472,9 @@ begin
                     Via.y := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Via.Size := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Via.HoleSize := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
-                    Via.LowLayer := String2Layer(Trim(GetFieldFromPipeString(Line, 5)));
-                    Via.HighLayer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Via.LowLayer := LayerId;
+                    Via.HighLayer := HighLayerId;
                     LibComp.AddPCBObject(Via);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Via.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'REGION') then
                 begin
@@ -402,10 +488,9 @@ begin
                         V := V + 2;
                     end;
                     Region.SetOutlineContour(Contour);
-                    Region.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 1)));
+                    Region.Layer := LayerId;
                     Region.Kind := StrToInt(Trim(GetFieldFromPipeString(Line, 2)));
                     LibComp.AddPCBObject(Region);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Region.I_ObjectAddress);
                 end
                 else if (LibComp <> nil) and (Kind = 'TEXT') then
                 begin
@@ -414,7 +499,7 @@ begin
                     Text.YLocation := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 2))));
                     Text.Size := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 3))));
                     Text.Width := MilsToCoord(SafeStrToFloat(Trim(GetFieldFromPipeString(Line, 4))));
-                    Text.Layer := String2Layer(Trim(GetFieldFromPipeString(Line, 6)));
+                    Text.Layer := LayerId;
                     Text.MirrorFlag := (Trim(GetFieldFromPipeString(Line, 7)) = '1');
                     Text.UseTTFonts := (Trim(GetFieldFromPipeString(Line, 8)) = '1');
                     // <NL> placeholder carries embedded newlines through the
@@ -432,7 +517,6 @@ begin
                                 ' for TEXT, left without one') + '"');
                     end;
                     LibComp.AddPCBObject(Text);
-                    PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Text.I_ObjectAddress);
                     // Its justified point is put at x|y when the footprint
                     // is complete
                     if Matched then
@@ -475,6 +559,7 @@ begin
         FailedArray.Free;
         ResultProps.Free;
         Problems.Free;
+        LayerNames.Free;
     end;
 end;
 
@@ -602,7 +687,7 @@ begin
                     OX := 0;
                     OY := 0;
                     if (PcbLib.CurrentComponent <> nil) then
-                        if (PcbLib.CurrentComponent.I_ObjectAddress = LibComp.I_ObjectAddress) then
+                        if SameFootprint(PcbLib.CurrentComponent, LibComp) then
                         begin
                             OX := PcbLib.Board.XOrigin;
                             OY := PcbLib.Board.YOrigin;
@@ -2641,7 +2726,6 @@ begin
             Pad.Moveable := False;
 
             LibComp.AddPCBObject(Pad);
-            PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Pad.I_ObjectAddress);
 
             if (XMM - WMM/2) < MinX then MinX := XMM - WMM/2;
             if (YMM - HMM/2) < MinY then MinY := YMM - HMM/2;
@@ -2672,7 +2756,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2680,7 +2763,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2688,7 +2770,6 @@ begin
         Track.x2 := MMsToCoord(CrtX1); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := ILayer.MechanicalLayer(15);
@@ -2696,7 +2777,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2); Track.y2 := MMsToCoord(CrtY2);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Silkscreen on TopOverlay (inset 0.1mm from courtyard)
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2705,7 +2785,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY1+0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
         Track.Layer := SilkLayer;
@@ -2713,7 +2792,6 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY2-0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Left silk — split to mark pin 1 (gap at top-left corner for pin 1 indicator)
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2722,7 +2800,6 @@ begin
         Track.x2 := MMsToCoord(CrtX1+0.1); Track.y2 := MMsToCoord(CrtY2-0.6);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Right silk
         Track := PCBServer.PCBObjectFactory(eTrackObject, eNoDimension, eCreate_Default);
@@ -2731,10 +2808,8 @@ begin
         Track.x2 := MMsToCoord(CrtX2-0.1); Track.y2 := MMsToCoord(CrtY2-0.1);
         Track.Width := TrackWidth;
         LibComp.AddPCBObject(Track);
-        PCBServer.SendMessageToRobots(LibComp.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, Track.I_ObjectAddress);
 
         // Register with library board, navigate, and refresh
-        PCBServer.SendMessageToRobots(PcbLib.Board.I_ObjectAddress, c_Broadcast, PCBM_BoardRegisteration, LibComp.I_ObjectAddress);
         PCBServer.PostProcess;
         PcbLib.CurrentComponent := LibComp;
         PcbLib.Board.ViewManager_FullUpdate;
@@ -7013,8 +7088,8 @@ end;
 // handle: the spatial iterator can return an object twice, while two
 // identical objects are two). Complete goes False once Items holds Limit
 // records, and the search stops there.
-procedure GeoCollect(Prim: IPCB_Primitive; Rec: String; Items, Seen: TStringList; Limit: Integer;
-                     var Total: Integer; var Complete: Boolean);
+procedure GeoCollect(Prim: IPCB_Primitive; Rec: String; PlainTail: String; Items, Seen: TStringList;
+                     Limit: Integer; var Total: Integer; var Complete: Boolean);
 var
     Key : String;
 begin
@@ -7023,7 +7098,10 @@ begin
     if Seen.IndexOf(Key) >= 0 then Exit;
     Seen.Add(Key);
     Total := Total + 1;
-    Items.Add('"' + JSONEscapeString(Rec) + '"');
+    // PlainTail is text of digits and separators only (a region's contours,
+    // which can be megabytes): it needs no escaping, and escaping reads
+    // every character
+    Items.Add('"' + JSONEscapeString(Rec) + PlainTail + '"');
     if Items.Count >= Limit then Complete := False;
 end;
 
@@ -7051,32 +7129,45 @@ begin
         R := Prim.BoundingRectangle;
         if (R.Left <= X2) and (R.Right >= X1) and (R.Bottom <= Y2) and (R.Top >= Y1) then
             if (Prim.ObjectId <> ePolyObject) or GeoPolygonTouchesBox(Prim, X1, Y1, X2, Y2) then
-                GeoCollect(Prim, GeoRecord(Prim), Items, Seen, Limit, Total, Complete);
+                GeoCollect(Prim, GeoRecord(Prim), '', Items, Seen, Limit, Total, Complete);
         Prim := It.NextPCBObject;
     end;
     Board.BoardIterator_Destroy(It);
 end;
 
 // A region's outline for drawing: its contours joined by '~', each 's:' (solid)
-// or 'h:' (hole) followed by x,y points joined by ';'
+// or 'h:' (hole) followed by x,y points joined by ';'. Each contour is
+// fetched once and its points are joined through a string list: fetching
+// the contour again for every point and adding to one string point by point
+// took minutes on a board with large pours.
 function GeoContours(Region: IPCB_Region): String;
 var
-    GP   : IDispatch;
-    K, I : Integer;
-    Part : String;
+    GP, C  : IDispatch;
+    K, I, N : Integer;
+    Part   : String;
+    Points : TStringList;
 begin
     Result := '';
-    GP := Region.GeometricPolygon;
-    for K := 0 to GP.Count - 1 do
-    begin
-        if GP.IsHole(K) then Part := 'h:' else Part := 's:';
-        for I := 0 to GP.Contour(K).Count - 1 do
+    Points := TStringList.Create;
+    try
+        GP := Region.GeometricPolygon;
+        for K := 0 to GP.Count - 1 do
         begin
-            if I > 0 then Part := Part + ';';
-            Part := Part + IntToStr(GP.Contour(K).x(I)) + ',' + IntToStr(GP.Contour(K).y(I));
+            C := GP.Contour(K);
+            N := C.Count;
+            Points.Clear;
+            for I := 0 to N - 1 do
+                Points.Add(IntToStr(C.x(I)) + ',' + IntToStr(C.y(I)));
+            // the list's text is its lines, each ended by a line break
+            Part := StringReplace(Points.Text, #13#10, ';', REPLACEALL);
+            if (Length(Part) > 0) and (Copy(Part, Length(Part), 1) = ';') then
+                Part := Copy(Part, 1, Length(Part) - 1);
+            if GP.IsHole(K) then Part := 'h:' + Part else Part := 's:' + Part;
+            if K > 0 then Result := Result + '~';
+            Result := Result + Part;
         end;
-        if K > 0 then Result := Result + '~';
-        Result := Result + Part;
+    finally
+        Points.Free;
     end;
 end;
 
@@ -7122,7 +7213,7 @@ var
     Prim  : IPCB_Primitive;
     LayerIt : IPCB_LayerObjectIterator;
     Items, Props, Stack, Seen : TStringList;
-    Rec   : String;
+    Rec, Tail : String;
     Total : Integer;
     Complete : Boolean;
 begin
@@ -7145,12 +7236,13 @@ begin
         while (Prim <> nil) and Complete do
         begin
             Rec := '';
+            Tail := '';
             if GeoTouchesBox(Prim, X1, Y1, X2, Y2) and (IncludeHidden or not GeoHidden(Prim)) then
                 Rec := GeoRecord(Prim);
             // For drawing: the outline of a region, not just its bounds
             if Shapes and (Rec <> '') and (Prim.ObjectId = eRegionObject) then
-                Rec := Rec + '|' + GeoContours(Prim);
-            GeoCollect(Prim, Rec, Items, Seen, Limit, Total, Complete);
+                Tail := '|' + GeoContours(Prim);
+            GeoCollect(Prim, Rec, Tail, Items, Seen, Limit, Total, Complete);
             Prim := It.NextPCBObject;
         end;
         Board.SpatialIterator_Destroy(It);

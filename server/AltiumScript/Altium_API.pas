@@ -1956,7 +1956,8 @@ begin
             DoCompile := LowerCase(TrimJSON(ParamValue)) <> 'false';
         end;
     end;
-    Result := GetERCViolations(ROOT_DIR, DoCompile, RequestText(RequestData, 'project_path', ''));
+    Result := GetERCViolations(ROOT_DIR, DoCompile, RequestText(RequestData, 'project_path', ''),
+                               LowerCase(RequestText(RequestData, 'include_suppressed', 'false')) = 'true');
 end;
 
 // get_component_primitives: "designators" array parameter

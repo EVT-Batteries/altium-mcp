@@ -682,6 +682,10 @@ class TestImportScriptsPassTheSandboxChecks(unittest.TestCase):
                 )
             )
             self.assertEqual(problems, [], name)
+            # Nothing that reaches outside Altium (files, programs, other
+            # scripts): run_altium_script refuses that unless the user set
+            # ALTIUM_MCP_SCRIPT_HOST_ACCESS, and the import must work without
+            self.assertEqual(sandbox.host_access_problems(script), [], name)
             # No design document of a snapshotted kind is named: nothing is
             # copied aside for a rollback
             self.assertEqual(sandbox.doc_paths(script), [], name)

@@ -122,6 +122,12 @@ class LintTest(unittest.TestCase):
         self.assertIn("line 4", problems[0])
         self.assertIn("Corner", problems[0])
 
+    def test_var_array_create_refused(self):
+        problems = self.lint("var\n  A : Variant;\nA := VarArrayCreate([0, 9], varInteger);")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 3", problems[0])
+        self.assertIn("TList", problems[0])
+
     def test_record_reads_through_typed_variables_allowed(self):
         # Read live on Altium 26.10 from a schematic rectangle and a PCB
         # component; the production units read them the same way
@@ -303,6 +309,16 @@ class DeclarationTest(unittest.TestCase):
                                      "begin\n    Result := 1;\nend;\nI1 := F(1);")
         self.assertEqual(len(sandbox.check_declarations(sp)), 2)
 
+    def test_variable_hiding_a_builtin_the_template_calls(self):
+        sp = sandbox.split_var_block("var\n    Round, X : Integer;\nX := 1;")
+        problems = sandbox.check_declarations(sp)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 2", problems[0])
+        self.assertIn("hides the built-in Round()", problems[0])
+        # A routine's local is not global: it cannot hide the template's call
+        sp = sandbox.split_var_block("procedure P;\nvar\n    Round : Integer;\nbegin\nend;\nP;")
+        self.assertEqual(sandbox.check_declarations(sp), [])
+
     def test_skip_lint_skips_reserved_words_only(self):
         sp = sandbox.split_var_block("var\n    Label, S1 : Integer;\nprocedure Read(Unit : Integer);\n"
                                      "begin\nend;\nRead(1);")
@@ -319,6 +335,11 @@ class DeclarationTest(unittest.TestCase):
         self.assertIn("'S1' is already declared", problems[0])
         self.assertIn("'MM' is already a sandbox name", problems[1])
 
+    def test_template_builtins_called(self):
+        code = sandbox.strip_strings_and_comments(TEMPLATE)
+        for name in sandbox.TEMPLATE_BUILTINS:
+            self.assertRegex(code, r"(?i)\b" + name + r"\s*\(", name)
+
     def test_template_globals_listed(self):
         code = sandbox.strip_strings_and_comments(TEMPLATE)
         routines = re.findall(r"^\s*(?:procedure|function)\s+([A-Za-z_]\w*)", code, re.M | re.I)
@@ -329,6 +350,47 @@ class DeclarationTest(unittest.TestCase):
         for m in re.finditer(r"^\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:\s*[A-Za-z_]\w*\s*;", globals_block, re.M):
             for n in m.group(1).split(","):
                 self.assertIn(n.strip(), sandbox.TEMPLATE_NAMES + sandbox.TEMPLATE_GLOBALS)
+
+
+class TextOutsideTheCodePageTest(unittest.TestCase):
+    def test_plain_script_unchanged(self):
+        code = "S1 := 'abc';  // note\nI1 := 2;"
+        self.assertEqual(sandbox.externalise_text(code), (code, [], []))
+
+    def test_literal_taken_out(self):
+        code, texts, problems = sandbox.externalise_text("S1 := '10 k\u03a9';\nS2 := 'It''s \u6f22';\nS3 := 'plain';")
+        self.assertEqual(code, "S1 := SbxText(0);\nS2 := SbxText(1);\nS3 := 'plain';")
+        self.assertEqual(texts, ["10 k\u03a9", "It's \u6f22"])
+        self.assertEqual(problems, [])
+
+    def test_comment_and_code(self):
+        code, texts, problems = sandbox.externalise_text("// \u03a9 here\n{ and \u03a9\n here }\n\u03a9 := 1;")
+        self.assertEqual(code, "// ? here\n{ and ?\n here }\n\u03a9 := 1;")
+        self.assertEqual(texts, [])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("line 4", problems[0])
+        self.assertIn("U+03A9", problems[0])
+
+    def test_quote_inside_a_comment_is_not_a_string(self):
+        code, texts, _ = sandbox.externalise_text("// don't\nS1 := '\u03a9';")
+        self.assertEqual(code, "// don't\nS1 := SbxText(0);")
+        self.assertEqual(texts, ["\u03a9"])
+
+    def test_built_script(self):
+        b = sandbox.build_script(TEMPLATE, "S1 := '\u03a9';\nResultText := S1;", r"C:\x\log.txt", r"C:\x\out.txt",
+                                 text_path=r"C:\x\text.txt")
+        self.assertEqual(b.texts, ["\u03a9"])
+        self.assertIn("S1 := SbxText(0);", b.text)
+        self.assertIn(r"SbxTexts.LoadFromFile('C:\x\text.txt');", b.text)
+        self.assertNotIn("%TEXT_PATH%", b.text)
+        # line numbers still point at the script as written
+        self.assertEqual(b.text.splitlines()[b.body_first_line].strip(), "ResultText := S1;")
+        b.text.encode(sandbox.ANSI_CODEC)   # nothing left that the script file cannot hold
+
+    def test_template_saves_log_and_result_as_utf8(self):
+        code = sandbox.strip_strings_and_comments(TEMPLATE)
+        self.assertIn("SbxUtf8(LogLines)", code)
+        self.assertIn("SbxUtf8(OutLines)", code)
 
 
 class PrecedenceTest(unittest.TestCase):
@@ -869,6 +931,68 @@ class RollbackToolTest(unittest.TestCase):
         self.assertTrue(result["success"], result)
         self.assertEqual(result["reopened"], [shown])
         self.assertIn(shown.replace("'", "''"), calls[2])
+
+
+class HostAccessTest(unittest.TestCase):
+    """Calls that reach outside Altium (issue #126)."""
+
+    def problems(self, script):
+        return sandbox.host_access_problems(script)
+
+    def test_ordinary_scripts_pass(self):
+        self.assertEqual(self.problems("""var L : TStringList; Doc : ISch_Document;
+begin
+    Doc := OpenSchDoc('C:\\P\\Top.SchDoc');
+    L := TStringList.Create;
+    L.Append('a');
+    L.Assign(List1);
+    ResetParameters;
+    AddStringParameter('ObjectKind', 'Document');
+    RunProcess('WorkspaceManager:OpenObject');
+    if FileExists('C:\\P\\Top.SchDoc') then SaveDoc('C:\\P\\Top.SchDoc');
+    // RunApplication('calc.exe') in a comment, and 'LoadFromFile' in a string
+    ResultText := 'LoadFromFile' + L.Text;
+end;"""), [])
+
+    def test_programs_files_com_and_dlls_are_found(self):
+        for code, word in (("RunApplication('calc.exe');", "RunApplication"),
+                           ("runapplication('cmd.exe /c dir');", "another program"),
+                           ("L.LoadFromFile('C:\\x.txt');", "LoadFromFile"),
+                           ("L.SaveToFile('C:\\x.txt');", "SaveToFile"),
+                           ("FindFiles('C:\\', '*.*', faAnyFile, False, L);", "FindFiles"),
+                           ("AssignFile(F, 'C:\\x.txt');", "AssignFile"),
+                           ("Reset(F);", "Reset"),
+                           ("Rewrite (F);", "Rewrite"),
+                           ("DeleteFile('C:\\x.txt');", "DeleteFile"),
+                           ("O := CreateOleObject('Scripting.FileSystemObject');", "COM object"),
+                           ("S := TFileStream.Create('C:\\x', 0);", "TFileStream"),
+                           ("function GetTickCount : Integer; external 'kernel32.dll';", "DLL")):
+            p = self.problems("begin\n    " + code + "\nend;")
+            self.assertEqual(len(p), 1, code)
+            self.assertIn(word, p[0], code)
+            self.assertTrue(p[0].startswith("line 2:") or "external" in code, p[0])
+
+    def test_another_script_through_a_process_is_found(self):
+        p = self.problems("""begin
+    AddStringParameter('Text', 'begin RunApplication(''calc.exe''); end;');
+    RunProcess('ScriptingSystem:RunScriptText');
+end;""")
+        self.assertEqual(p, ["line 3: a ScriptingSystem process runs another script"])
+        # The process name put together from two strings
+        self.assertEqual(len(self.problems("begin RunProcess('Scripting' + 'System:RunScriptFile'); end;")), 1)
+        self.assertEqual(len(self.problems("begin Client.SendMessage('ScriptingSystem:RunScriptFile', 'x', 255, nil); end;")), 1)
+
+    def test_only_the_environment_allows_it(self):
+        old = os.environ.pop(sandbox.HOST_ACCESS_ENV, None)
+        try:
+            self.assertFalse(sandbox.host_access_allowed())
+            for value, allowed in (("1", True), ("true", True), ("0", False), ("", False), ("no", False)):
+                os.environ[sandbox.HOST_ACCESS_ENV] = value
+                self.assertEqual(sandbox.host_access_allowed(), allowed, value)
+        finally:
+            os.environ.pop(sandbox.HOST_ACCESS_ENV, None)
+            if old is not None:
+                os.environ[sandbox.HOST_ACCESS_ENV] = old
 
 
 if __name__ == "__main__":

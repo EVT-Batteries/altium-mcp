@@ -1393,3 +1393,17 @@ Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays
   table cells of BOM / wiring list / connection tables; several setters refresh nothing);
   file readers vs Altium's API: keep the readers, three cross-checks worth probing (multi-board
   `ISdDocument`, per-wire lengths from `ISch_HarnessWireData`, `DM_HarnessNets`).
+
+## 2026-12-21: upstream v0.8.1 merged; live regression pre-merge against merged
+
+- Merge of upstream `e4b2263` (v0.8.1, 33 commits) on `sync/upstream-2026-12-21`, committed
+  locally at the user's request. Upstream's text kept wherever both sides changed one place;
+  three conflicts merged by hand (README, `get_erc_violations` = D44, the library symbol
+  loader = D45). Review: `docs/UPSTREAM_SYNC_2026-12-21.md`.
+- Live, Altium 26.12.2: the same 27-step suite on renamed scratch copies of a small harness
+  project, pre-merge worktree against merged code, equal step for step; 13 bridge steps
+  through the pump. Upstream's 26.12 PcbLib fix verified (`get_footprint_primitives` dump).
+  Found: a copied `.HarDwf` names the original wiring diagram, so an import opened it (read
+  only; skill §2 now says to re-point it). Real documents untouched; scratch projects left
+  open in Altium for the user to close.
+- Tests 1068 passed, 7 skipped; a host-access assertion added for the import scripts.

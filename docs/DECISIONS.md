@@ -561,6 +561,25 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   namespace), every stored `.LdrDoc` path that differs, or those equal to `from`. Verified
   on a scratch copy and a real drawing (11 items), review maps the layout view again.
 
+### 2026-12-21, upstream v0.8.1 merge (user: merge upstream, upstream's version wherever possible; D44, D45 taken by the agent: UNREVIEWED)
+
+Review of the merge: [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md).
+
+- **D44 `get_erc_violations` keeps the harness path and takes upstream's suppressed
+  violations** (2026-12-21, agent, UNREVIEWED). Upstream made the tool leave out violations
+  a No ERC directive suppresses (`suppressed`, `include_suppressed`) and calls the bridge
+  through `_simple_command`; the fork's body answers harness projects from their files plus
+  Altium's harness ERC. Kept the fork's body; `include_suppressed` goes to the compile of a
+  `.PrjPcb`, and the harness `altium_erc` also reports `suppressed`. Alternative not taken:
+  upstream's `_simple_command` body (a harness project would lose its file checks, since a
+  compile returns no flattened document for it).
+- **D45 The library symbol loader uses `FileNameOf`** (2026-12-21, agent, UNREVIEWED).
+  Upstream moved `LibraryPath` / `SourceLibraryName` from `PlaceSchComponent` into
+  `LoadLibSymbol`, with `ExtractFileName`; the fork had changed that line to `FileNameOf`
+  (`ExtractFileName` splits only at `\`, so `C:/dir/lib.SchLib` gave `/dir/lib.SchLib`).
+  Upstream's structure kept, `FileNameOf` in the loader. Alternative not taken: upstream's
+  line as is (the `/` path bug again). A small upstream PR.
+
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
 Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`

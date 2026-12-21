@@ -102,6 +102,11 @@ No regression found: unit tests, the live smoke test above on 26.12.2 and the so
   in the dialog). `harness_routing.py` ports it (D14); every layout save is checked against
   Altium's own bundle content (D18, `check_harness_bundles`).
 - Draftsman and the multi-board schematic model: no change that touches the readers.
+- **PcbLib footprints** (found upstream, issue #116; merged 2026-12-21):
+  `IPCB_LibComponent.I_ObjectAddress` raises an access violation that `try` does not catch,
+  so the script stops. Upstream's PcbLib tools recognise a footprint by name and send no
+  registration message for it; never read that member on 26.12. The `I_ObjectAddress` of
+  schematic and harness objects still works (the harness units use it, verified live).
 
 ## 26.7 workarounds rechecked on 26.12 (2026-12-14)
 

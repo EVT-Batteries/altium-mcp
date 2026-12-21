@@ -2374,9 +2374,23 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
       a PreProcess without PostProcess are refused before Altium is called:
       a script that dies between PreProcess and PostProcess leaves Altium's
       undo history broken until Altium is restarted.
+    - Text outside ASCII works in quoted strings ('10 kΩ ±1 %'), and comes
+      back as it is in the result and the log. Altium reads a script file in
+      the Windows code page, so the tool passes a string with other
+      characters to the script through a UTF-8 file (it becomes SbxText(n)
+      in the script Altium runs; it cannot be a const). Such a character
+      outside a string is refused. Chr() cannot make one: it keeps 8 bits.
     - Every dialog the tool answers is saved as a picture first, listed in
       "dialog_snapshots": Altium's own message boxes cannot be read from
       outside, so open the picture to see the message.
+    - A dialog the script raises is closed for you after a few seconds, the
+      way its close button would, and named in "dismissed_dialog_titles".
+      A question is answered by that: a "save changes?" prompt closed this
+      way can discard the unsaved edits. So do not let a script raise one.
+      To close a document, save it or set D.Modified := False first, then
+      Client.CloseDocument(D). Avoid the process WorkspaceManager:CloseObject:
+      it acts on the focused project whatever FileName it is given, and
+      asks about every unsaved document in it.
     - Helpers: MM(mm) converts millimetres to internal units;
       OpenSchDoc(path) returns the ISch_Document, opening the file if needed
       (GetSchDocumentByPath alone returns nil for a closed file, and a call on
@@ -2417,6 +2431,24 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
       to undo until Altium restarts, so the sandbox closes any group the script
       leaves open, even after an error, and reports it as
       "undo_groups_closed": fix the script when you see it.
+    - Sheet entries: Altium works out an entry's Location from its Side and
+      DistanceFromTop only when the sheet loads. A script that creates an
+      entry (SchObjectFactory or Replicate) or moves one must set Location
+      itself: the sheet symbol's Location is its top left corner, and the
+      distance runs down from it on the left and right sides. Otherwise the
+      saved file is right, but until the sheet is reloaded (reload_document)
+      the compile connects the entry where it was: a Replicate copy at the
+      entry it was copied from, which merges nets. edit_schematic's
+      edit_sheet_entry sets it for you.
+    - Outside Altium: a script that starts another program (RunApplication),
+      reads, writes, lists or deletes files (LoadFromFile, SaveToFile,
+      AssignFile, FindFiles, DeleteFile, ...), creates a COM object, declares
+      a DLL function or runs another script through a ScriptingSystem process
+      is refused before Altium is called. Return data in ResultText and do
+      the file work with your own tools. Only the user can lift this, for
+      every script, with ALTIUM_MCP_SCRIPT_HOST_ACCESS=1 in the server's
+      environment; skip_lint does not. FileExists, and Altium's own opening
+      and saving of documents (OpenSchDoc, SaveDoc), are not affected.
     - Never register objects into a library document and never write to shared
       or network library paths. Verify the target document kind first
       (ObjectID 32 = schematic, 33 = symbol library).
@@ -2456,7 +2488,8 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
     split = sandbox.split_var_block(script)
     script_names = sandbox.declared_names(split.decls) + [r.name for r in sandbox.routines(split)]
     problems = (sandbox.check_declarations(split, reserved_words=not skip_lint) + sandbox.check_routines(split)
-                + sandbox.check_script(split.body, script_names, split.body_offset))
+                + sandbox.check_script(split.body, script_names, split.body_offset)
+                + sandbox.externalise_text(script)[2])
     if problems:
         refused = {"success": False, "error": "refused before execution: the script would not compile",
                    "problems": problems, "executor_wedged": False}
@@ -2464,6 +2497,18 @@ async def run_altium_script(ctx: Context, script: str, timeout_seconds: int = 12
             refused["note"] = ("Altium was not touched. Pass skip_lint=True only if a name is wrongly "
                                "listed as a reserved word.")
         return json.dumps(refused, indent=2)
+    if not sandbox.host_access_allowed():
+        problems = sandbox.host_access_problems(script)
+        if problems:
+            return json.dumps({"success": False,
+                               "error": "refused before execution: the script reaches outside Altium "
+                                        "(another program, files, a COM object, a DLL or another script)",
+                               "problems": problems,
+                               "note": "Altium was not touched. skip_lint does not change this. Only the user "
+                                       f"can allow it, for every script, by setting {sandbox.HOST_ACCESS_ENV}=1 "
+                                       "in the server's environment and restarting it. Do the file work "
+                                       "outside the script where you can: return text in ResultText.",
+                               "executor_wedged": False}, indent=2)
     if not skip_lint:
         # The routines come straight before the statements, so one pass keeps
         # the line numbers and counts PreProcess/PostProcess across both
@@ -2800,7 +2845,8 @@ async def rollback_altium_script(ctx: Context, run_id: str, discard_unsaved: boo
     restored straight after the on-disk check, without starting Altium.
 
     Args:
-        run_id (str): The "snapshot" run_id from run_altium_script's result.
+        run_id (str): The "snapshot" run_id from run_altium_script's result,
+            or from edit_schematic's when it saved.
         discard_unsaved (bool): Also restore documents with unsaved changes
             in Altium, losing those changes.
 
@@ -3119,6 +3165,12 @@ async def create_footprints_batch(ctx: Context, spec_file: str) -> str:
                 library unless embed is 0. Read the result back with
                 get_footprint_primitives (bodies_3d); its rotations and
                 z offset appear only once the library is saved.
+            A layer is Altium's name for it ("Top Overlay", "Multi Layer",
+            "Mechanical Layer 13", as get_footprint_primitives reports
+            them), the name the editor shows for a mechanical layer
+            ("Mechanical 13"), or the name the library gave one ("Top
+            Courtyard"). A record whose layer is none of these is left
+            out and listed in problems.
 
     The library is left modified and unsaved; the user saves it.
 
@@ -3379,13 +3431,63 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
       move_component    designator, [part], [x, y], [rotation 0/90/180/270],
                         [mirror true/false]. x, y is the part's origin.
       delete_component  designator, [part]
+      replace_component designator, item (a workspace item revision, e.g.
+                        CMP-0001-1), [workspace] (the workspace library's
+                        name; default: the old part's library name),
+                        [library] (the full path of a .SchLib file: item
+                        is then the name of a symbol in it, and no
+                        workspace is needed), [keep_pin] (pin number),
+                        [dry_run]. Replaces the
+                        part as Altium's Replace Component does: the new
+                        part keeps the old one's unique ID (its link to
+                        the board and to variants), designator, place,
+                        rotation and mirroring; its designator, comment,
+                        and the parameters the old part had under the
+                        same names, take the old texts' place, direction,
+                        justification and visibility. The parameters'
+                        values, the comment text and the footprints are
+                        the item's own.
+                        Pins are matched by number; different pin numbers,
+                        or (on an unmirrored part) a pin that would point
+                        another way, are refused before anything changes.
+                        A unique ID Altium does not keep, and a mirrored
+                        part that does not come out as before, are only
+                        reported in "warnings": a board update then links
+                        the part by its designator (Automatically Create
+                        Component Links); check the board part and its
+                        variant entries afterwards. keep_pin keeps that pin's
+                        connection point where it was. Wire ends at the
+                        other pins follow them when the wire ends there
+                        and runs in the direction of the move; the others
+                        are listed in wires_not_moved, with a warning.
+                        Reported in "details": old and new item, old and
+                        new comment, old_footprint and new_footprint (the
+                        current footprint model of each part as Altium
+                        reports it; an item with several footprint models
+                        lists them all in new_footprints, and which one the
+                        board keeps is decided by Design > Update PCB, so
+                        check it there), the unique ID old/new/kept,
+                        each pin's connection point before and after,
+                        pin_spacing, the wires moved and not moved, the
+                        shown texts, and overlapping_texts (a comment over
+                        a shown parameter, say). dry_run
+                        loads the item and reports without changing the
+                        sheet; for a mirrored part only pin_spacing is
+                        exact then (positions_final is false). Single-part
+                        parts only. Check the result with compare_netlist
+                        (it compiles unsaved edits too); render_sheet
+                        reads the saved file, so it shows the result
+                        only once the sheet is saved
       place_component   library (.SchLib path), symbol, designator, x, y,
                         [rotation], [mirror], [comment]. For a part from a
                         database library, dblib (.DbLib path) and
                         part_number (its key), [table], in place of library
                         and symbol: the row gives the symbol, footprints,
                         description and parameters, and the part is linked
-                        to the DbLib as when Altium places it (Excel tables)
+                        to the DbLib as when Altium places it. An Excel
+                        table is read directly; an Access or other database
+                        is asked for the row with a read-only SELECT through
+                        the Windows database provider the DbLib names
       set_parameter     designator, name, value, [part], [visible]
                         (creates the parameter when missing)
       move_text         designator, name ("Designator", "Comment" or a
@@ -3398,8 +3500,12 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
       add_power_port    x, y, text, [style: bar, arrow, circle, wave,
                         power_ground, signal_ground, earth], [orientation
                         0-3, default 1 = up], [show_net_name]
-      add_junction      x, y
-      add_no_erc        x, y
+      add_junction      x, y, [color: '#RRGGBB'; default is the
+                        preference for manual junctions, dark red as
+                        Altium ships; '#000080' is the navy of
+                        automatic junctions]
+      add_no_erc        x, y (the marker suppresses every violation at
+                        that point)
       add_port          x, y (its left end, or bottom end when vertical),
                         name, [io_type: unspecified, output, input,
                         bidirectional], [style: right (default), left,
@@ -3426,15 +3532,22 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
                         and power ports at x, y, and ports with an end
                         there, move with it; also to trim a wire. Refused
                         when a wire passes through x, y mid-segment (a T
-                        connection)
+                        connection). A segment that runs at a slant after
+                        the move (the vertex was a corner or end whose
+                        neighbour is not in line with the new place) is
+                        reported in "details" with a warning
       move_net_label    x, y (the label's location), [text], [to_x, to_y],
                         [orientation], [justification],
                         [snap_to_wire_end] (true, or a search radius in
                         unit: puts the label on the nearest wire end to its
                         target, 100 mil by default)
       delete_at         kind (wire, net_label, power_port, junction, no_erc,
-                        port, note), x, y, [text]: removes a wire passing
-                        through the point, or the object located there
+                        port, note), x, y, [text]: removes the object
+                        located at the point, or every wire passing through
+                        it - each whole wire, all its segments. A short stub
+                        at a pin can be the end of a long wire with corners:
+                        check with get_schematic_data what the wire is
+                        before deleting it, or the net opens elsewhere
     "part" picks one part of a multi-part component (1 = A, ...).
     The add_* operations with x, y also take "at": "U20.VCC" instead, to
     place a label, port, power port, junction or no-ERC on a pin. Pins are
@@ -3451,10 +3564,15 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
         unit (str): "mil" (default) or "mm".
         save (bool): Save the sheet afterwards (needed before
             check_schematic, which reads the saved file). Otherwise it is
-            left modified for the user to review and save.
+            left modified for the user to review and save. A saved edit
+            is snapshotted first: rollback_altium_script with the
+            result's snapshot run_id puts the file from before back.
+            Unsaved changes the sheet had in Altium are saved with the
+            edit and are not in the snapshot.
 
     Returns:
-        str: JSON with how many operations were applied and the errors.
+        str: JSON with how many operations were applied, the errors, and
+        "details" for operations that report more (replace_component).
     """
     import configparser
     import zipfile
@@ -3499,8 +3617,29 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
     logger.info(f"Editing {sheet_path}: {len(lines)} operations")
     # Part names and parameter values may hold text that is not plain ASCII
     write_altium_text(EXCHANGE_DIR / "sch_edit_spec.txt", "\n".join(lines) + "\n")
+    snap_dir = snapshot = None
+    only_dry_runs = all(isinstance(op, dict) and op.get("op") == "replace_component" and op.get("dry_run")
+                        for op in operations)
+    if save and not only_dry_runs and os.path.exists(sheet_path):
+        # The file before the edit, for rollback_altium_script
+        sb = _sandbox()
+        run_id = sb.new_run_files("Edit").run_id
+        snap_dir = sb.snapshot_dir(run_id)
+        if snap_dir is not None:
+            try:
+                sandbox.take_snapshot(snap_dir, [sheet_path])
+                snapshot = {"run_id": run_id, "files": [sheet_path]}
+                sb.prune()
+            except OSError as e:
+                logger.warning(f"could not snapshot {sheet_path}: {e}")
+                snap_dir = None
     response = await altium_bridge.execute_command("edit_schematic", {
         "sheet_path": sheet_path, "save": bool(save)})
+    if snap_dir is not None:
+        try:
+            sandbox.record_run_end(snap_dir, [])
+        except OSError as e:
+            logger.warning(f"could not record the snapshot's end state: {e}")
     if not response.get("success", False):
         return json.dumps({"success": False,
                            "error": f"Failed to edit the sheet: {response.get('error', 'unknown error')}"})
@@ -3509,6 +3648,12 @@ async def edit_schematic(ctx: Context, sheet_path: str, operations: list, unit: 
         return result
     if result.get("errors"):
         result["success"] = False
+    if result.get("details"):
+        reports = {"replace_component": sch_edit.replace_report, "move_wire_vertex": sch_edit.wire_vertex_report}
+        result["details"] = [reports[d["op"]](d, unit) if d.get("op") in reports else d
+                             for d in result["details"]]
+    if snapshot:
+        result["snapshot"] = snapshot
     return json.dumps(result, indent=2)
 
 # Changes the design: a timeout leaves its outcome unknown, so no blind retry
@@ -9617,7 +9762,8 @@ async def get_project_components(ctx: Context, include_parameters: bool = False,
 
 
 @_tool(read_only=True)
-async def get_erc_violations(ctx: Context, compile: bool = True, project_path: str = "") -> str:
+async def get_erc_violations(ctx: Context, compile: bool = True, project_path: str = "",
+                             include_suppressed: bool = False) -> str:
     """
     Compile a project and list its ERC/compiler violations.
 
@@ -9640,16 +9786,24 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     (e.g. Duplicate Designator (LD), Empty bundle object, orphaned wires or
     connection points; compile=False: the last compile).
 
+    A violation that a No ERC directive on the sheet suppresses is left out,
+    as in Altium's Messages panel, and counted in "suppressed". Which
+    violations a directive suppresses is its own setting (all, or the kinds
+    chosen in it).
+
     Args:
         compile (bool): Compile before reading (default True). False returns
             the violations of the last compilation.
         project_path (str): Full path of the .PrjPcb to compile, or of a
             .PrjHar to read from its saved files.
+        include_suppressed (bool): Also list the suppressed violations,
+            each marked "suppressed": true (default False).
 
     Returns:
         str: JSON with project_path, unsaved_in_altium, missing_on_disk,
-             total, fatal, errors, warnings and violations
-             [{level, type, detail}]
+             total, suppressed, fatal, errors, warnings and violations
+             [{level, type, detail}]. total, fatal, errors and warnings
+             count the violations that are not suppressed.
     """
     project_path, error = _project_path(project_path)
     if error:
@@ -9657,7 +9811,8 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     response = None
     if not _is_harness_project(project_path):
         response = await altium_bridge.execute_command(
-            "get_erc_violations", {"compile": compile, "project_path": project_path}
+            "get_erc_violations", {"compile": compile, "project_path": project_path,
+                                   "include_suppressed": bool(include_suppressed)}
         )
     if response is not None and response.get("success", False):
         result = response.get("result", {})
@@ -9699,7 +9854,8 @@ async def _altium_harness_erc(project: Path, compile: bool) -> dict:
     if result is None:
         return {"error": error}
     return {k: result.get(k) for k in (
-        "compiled", "unsaved_in_altium", "total", "fatal", "errors", "warnings", "violations")}
+        "compiled", "unsaved_in_altium", "total", "suppressed", "fatal", "errors", "warnings",
+        "violations")}
 
 
 @_tool(read_only=True)
@@ -9808,7 +9964,11 @@ async def preview_eco(ctx: Context, project_path: str = "", pcb_path: str = "", 
     net (it is not connected, and leaves a board net it is on), while a
     named one-pin net is made with its pin (Altium lists that as Add Nets
     only); board parts with no schematic link are left alone and listed in
-    board_only_components, outside the summary.
+    board_only_components, outside the summary. A pin is compared on the
+    pads the pin map of its part's footprint model names ("(1:2),(2:1)",
+    "(G:1, 3, 4)"; one pin may have several pads), as the ECO does; a part
+    whose pin map cannot be read is listed in pin_map_not_compared, outside
+    the summary, and its pins are not compared.
 
     Not compared, so an empty summary means "no differences of the kinds
     compared", not that an Update PCB would change nothing: net class
@@ -9830,7 +9990,8 @@ async def preview_eco(ctx: Context, project_path: str = "", pcb_path: str = "", 
              rename_nets, change_pin_nets, add/remove_component_classes,
              change_component_class_members, add/remove_net_classes,
              add_rooms, remove_rooms, duplicate_component_classes,
-             board_only_components, skipped_by_project_options ({kind,
+             board_only_components, pin_map_not_compared,
+             skipped_by_project_options ({kind,
              count, reason}); project_options_note if the .PrjPcb could not
              be read (then nothing is left out)
     """
@@ -9961,7 +10122,8 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
 
     The OutJob's project must be open in Altium. A PDF (Publish) container
     reports output_file and output_verified: true once Altium has written
-    that file. output_verified is false for generated-file containers and
+    that file, waiting up to 300 s for it (a large schematic PDF takes
+    longer than a minute). output_verified is false for generated-file containers and
     for PDFs that Altium names itself (after each output, or from an
     expression). When a PDF already exists and the container prompts before
     overwriting (the default), Altium asks in a dialog and the run waits for

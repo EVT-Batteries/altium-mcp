@@ -104,6 +104,9 @@ MCP tool (server/main.py or a tool module it imports, registered with _tool() /
    project reload. A `.WirDoc` needs a project too: opened on its own it loads as an empty
    plain schematic (document ObjectId 32 instead of 79). Copy the `.PrjHar`, keep only the
    `[Document*]` sections of the copied sheets and point them at the renamed copies.
+   A copied `.HarDwf` still names the original layout and wiring diagram by full path:
+   re-point it (`edit_harness_drawing` `set_layout_source`, and `set_view_source` for each
+   wiring diagram view) before an import, which otherwise opens the original sheet.
 3. **Check the real file is untouched** afterwards (`git status`, file mtime), and close scratch
    documents in Altium when done (see §5).
 4. **Tool results are claims, not evidence.** Results now carry `saved`, `not_found` and counts;
@@ -219,7 +222,10 @@ only (missing, e.g., wires whose two ends sit in one connection point).
 - Sandbox scripts are checked before they run: assigning an undeclared plain name is refused.
   Declare your own `var` block or use the scratch variables listed in the
   `run_altium_script` description (`S1..S9`, `I1..I9`, `B1..B3`, `F1..F4`, `Obj1..Obj9`,
-  `List1..List3`).
+  `List1..List3`). A script that reaches outside Altium (files, other programs, COM, DLLs,
+  other scripts) is refused unless the user set `ALTIUM_MCP_SCRIPT_HOST_ACCESS=1`; the
+  tools' own standalone scripts (`import_harness_changes`) must pass without it
+  (`tests/test_harness_import.py`).
 - Within one `.pas` unit, define a function above its first caller; calling one defined further
   down pauses the script at runtime. (The bridge bundle reorders routines callees-first, but
   keep the order: the script-project fallback and sandbox scripts do not.)
