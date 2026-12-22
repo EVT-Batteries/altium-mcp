@@ -745,6 +745,16 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   Not taken: a warning alone.
 - **D80 Weave of a covering (P11)**: it is the type `braiding` drawn in the fill colour (decompiled code);
   no `weave` option. The fill of files saved before covering types is reported as Altium loads it.
+- **D81 Table columns of a drawing (P12)**: built-in columns are hidden and renamed by caption only (not
+  taken: deleting them or changing Name, Altium restores the column or stops reading the list). BOM headers
+  are not renamed here: they come from the BOM document's alias. Options shared by a BOM page group change
+  on all its tables. A BOM table without stored rows is reported as such, not compared.
+- **D82 Title block values of a drawing (P12)**: a parameter with a project or layout value needs
+  `override`; "*" counts as no value. Names Altium works out itself are refused: typed, they never show.
+- **D83 A callout that would print nothing is refused (P12)**: no BOM row for the connector, or no value for
+  the parameter. Way round: fill the library value, then `import_harness_changes`. Not taken: "[N/A]".
+- **D84 Limits of a drawing's numbers (P12)**: whole numbers fit Altium's Int32 members, a view scale is
+  0.0001 up to 10000.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

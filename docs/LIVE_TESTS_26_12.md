@@ -199,3 +199,27 @@ Layout: COV1 on B1, label L1, B1 set by hand at least 5 mm off its drawn length.
 12. A custom sheet size (**user** sets it), then `sheet_style` "A3": UseCustomSheet absent, SheetStyle=1.
 13. B1 set 0.5 mm off its drawn length, `length_unit` "m": refused, B1 named, file date unchanged.
     **User**, optional: metres in the GUI, move CP1, save: B1 takes the drawn length (proves D79).
+
+**P12, drawing edits (Q4).** Renamed scratch copy of a harness project whose `.HarDwf` has a connection
+table (CT), a wiring list (WL), a BOM table, two notes of 2 or more elements and a component view with a
+projection. After each `edit_harness_drawing`: `success`, `read_back` true, `reopened` true if it was open;
+then `render_harness_drawing`.
+
+1. `set_table_options` CT `display_mode` "all_cavities", `units` "in", `precision` 1; `set_table_columns` CT
+   [{"name": "Crimp", "caption": "Contact"}]; `set_table_options` WL `limit_page_height` true,
+   `max_page_height_mm` 60: every cavity, inches with 1 decimal, header "Contact", WL cut at 60 mm.
+2. `set_table_options` BOM `limit_page_height` true, `max_page_height_mm` 60: at most 60 mm high, not 16
+   (confirms the mm unit).
+3. `set_table_options` BOM `view_mode` "flat": `needs_import`, `bom_tables_without_rows` in the review, an
+   empty table. After `import_harness_changes`: rows printed, the key gone, steps 1 and 2 kept.
+4. `set_document_options` `units` "mil", `decimal_separator` ","; `set_parameters` {<a name a title block text
+   shows>: "TEST"}: both visible. A title block text whose layout parameter is "*": note what is printed
+   (expected "*"), then type a value without override. **User**: save in Altium, read again: all kept.
+5. Callout with `note_item` on the second note. `edit_note_element` add "TEST" at 1 in the first note, then
+   move the first note below and right of the second: the printed numbers match `renumbered_callouts` and
+   `first_number`.
+6. `add_callout` with `bom_item` (border circle), with `component_parameter` "Description", and with
+   `bom_item` + `custom`: the BOM line number in a circle, the description, both texts, no "[N/A]". A
+   parameter without a value: refused.
+7. Repeat the import and the render: all of it still there.
+8. **User**: save a filled `.MbDwf`; `get_harness_drawing_data`: parts, side and scale as Altium shows them.

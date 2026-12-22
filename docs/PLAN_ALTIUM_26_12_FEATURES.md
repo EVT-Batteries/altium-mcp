@@ -141,7 +141,7 @@ continues from it.
 | 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | merged `20495fe`, file check open |
 | 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | merged `1cc6e7c` (C1 reading), live open; C1 writing and C2 blocked on Q5, Q6 |
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | merged `f6124dd` (offline part), live open; W6, W7, L3 and the rest of L4 blocked on Q7, Q8 |
-| 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | open |
+| 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | merged `7254295` (offline part), live open; D6, D5 sheets, D5 callouts on a layout view and D7 render, import and edit blocked on Q4, Q9, Q12 |
 | 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | open |
 | 3 | P14 | M5, M6 | `multiboard_tools.py`, `multiboard_document.pas` | Sonnet | Q10 | blocked: both rows wait for probe Q10 |
 | 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | merged `3536b14` (file part), live open; output from scratch blocked on Q12 |
