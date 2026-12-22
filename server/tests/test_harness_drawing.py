@@ -456,6 +456,31 @@ class DrawingTests(unittest.TestCase):
         missing = [i for i in review["issues"] if i["kind"] == "connector_without_table"]
         self.assertEqual([(i["designator"], i["pin_count"]) for i in missing], [("X1", 1)])
 
+    def test_no_connect_and_all_connector_tables(self):
+        layout = {"connectors": [{"designator": "P1"}, {"designator": "X1"}]}
+
+        def missing(*tables):
+            items = "".join(
+                f'<Item i:type="ConnectionTableData"><Id>{30 + n}</Id>'
+                "<OriginatedFromTemplate>false</OriginatedFromTemplate>"
+                f"<Component>{component}</Component><DisplayMode>{mode}</DisplayMode></Item>"
+                for n, (component, mode) in enumerate(tables)
+            )
+            xml = _with_items(_document("", "", ""), items).replace(
+                "<Items>", "<Items>" + _view(29), 1)
+            self.path.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+            with patch("harness_layout.parse_ldrdoc", return_value=layout), \
+                 patch.object(Path, "exists", return_value=True):
+                review = hd.review_drawing(self.path)
+            return [i["designator"] for i in review["issues"]
+                    if i["kind"] == "connector_without_table"]
+
+        self.assertEqual(missing(("", 0)), [])
+        self.assertEqual(missing(("", 1), ("P1", 3)), [])
+        # a No Connect table lists only the unused cavities
+        self.assertEqual(missing(("P1", 3), ("X1", 2)), ["P1"])
+        self.assertEqual(missing(("", 3)), ["P1", "X1"])
+
     def test_copy_table_format(self):
         def table(item_id, component, part_visible):
             return (
@@ -616,6 +641,429 @@ def _wiring_view(item_id, source, font_style=1):
         f"<Width>100</Width></Size><TitleFontStyleId>{font_style}</TitleFontStyleId>"
         f"<SourceDocumentName>{source}</SourceDocumentName></Item>"
     )
+
+
+def _source(kind, text="", note_id="n0", parameter="", column=2, v2=True):
+    """A CalloutSource; kind 0 custom, 1 note, 2 BOM item, 3 parameter."""
+    name = ("CustomText", "NoteItem", "BomItem", "ComponentParameter")[kind]
+    return (
+        "<CalloutSource><ComponentParameter><BomColumnType>Designator</BomColumnType>"
+        f"<BomColumnTypeV2>{column}</BomColumnTypeV2><SchematicParameter>{parameter}"
+        "</SchematicParameter></ComponentParameter>"
+        f"<CustomText>{text}</CustomText><NoteElementId>{note_id}</NoteElementId>"
+        f"<SourceType>{name}</SourceType>"
+        + (f"<SourceTypeV2>{kind}</SourceTypeV2>" if v2 else "")
+        + "</CalloutSource>"
+    )
+
+
+def _anchor(view_id, ref="P1", tag="TargetAnchor"):
+    return (
+        f"<{tag}><PointOnPage><X>10</X><Y>10</Y></PointOnPage><Snap><ItemId>{ref}"
+        f"</ItemId></Snap><SnapTargetItemId>{view_id}</SnapTargetItemId></{tag}>"
+    )
+
+
+def _callout(item_id, sources, anchors, styles=""):
+    """sources and (view id, designator) anchors, stored as Draftsman does: the
+    first of each at the item, all of them under TargetAnchors."""
+    return (
+        f'<Item i:type="Callout"><Id>{item_id}</Id><Anchor>Top Left</Anchor>'
+        f"<OriginatedFromTemplate>false</OriginatedFromTemplate>{styles}"
+        f"<Sources>{sources[0]}</Sources>{_anchor(*anchors[0])}<TargetAnchors><Anchors>"
+        + "".join(_anchor(*a, tag="DimensionAnchor") for a in anchors)
+        + f"</Anchors><Sources>{''.join(sources)}</Sources></TargetAnchors></Item>"
+    )
+
+
+def _note(item_id, *elements):
+    return (
+        f'<Item i:type="Note"><Id>{item_id}</Id><Anchor>Top Left</Anchor>'
+        "<OriginatedFromTemplate>false</OriginatedFromTemplate><Elements>"
+        + "".join(
+            f"<NoteElement><Id>{i}</Id><Text>{text}</Text></NoteElement>"
+            for i, text in elements
+        )
+        + "</Elements></Item>"
+    )
+
+
+def _with_items(xml, *items):
+    """The document with items added to its first page."""
+    return xml.replace("</Items>", "".join(items) + "</Items>", 1)
+
+
+class CalloutReadingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "H.HarDwf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def read(self, *items):
+        xml = _with_items(_document("", ""), *items)
+        self.path.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+        found = hd.review_drawing(self.path)["pages"][0]["items"]
+        return {i["id"]: i for i in found}
+
+    def test_custom_callout_keeps_text_and_targets(self):
+        c = self.read(_callout(40, [_source(0, "Pin 1")], [(20, "P1")]))["40"]
+        self.assertEqual(c["callout_type"], "custom")
+        self.assertEqual(c["text"], "Pin 1")
+        self.assertEqual((c["target_item"], c["target"]), ("20", "P1"))
+        self.assertEqual(c["sources"], [{"type": "custom", "text": "Pin 1"}])
+
+    def test_stored_custom_text_is_not_reported_for_other_types(self):
+        c = self.read(_callout(40, [_source(2, "stale")], [(20, "P1")]))["40"]
+        self.assertEqual(c["callout_type"], "bom_item")
+        self.assertNotIn("text", c)
+        self.assertNotIn("stale", json.dumps(c))
+
+    def test_note_and_parameter_callouts_say_what_they_point_at(self):
+        items = self.read(
+            _note(41, ("a", "first"), ("b", "second")),
+            _callout(40, [_source(1, "stale", note_id="b")], [(20, "P1")]),
+            _callout(42, [_source(3, "stale", parameter="Value", column=31)], [(20, "P1")]),
+            _callout(43, [_source(3, "stale")], [(20, "P1")]),
+        )
+        self.assertEqual(
+            items["40"]["sources"],
+            [{"type": "note_item", "note": {"item_id": "41", "index": 2, "text": "second"}}],
+        )
+        self.assertEqual(items["42"]["sources"][0]["parameter"], "Value")
+        self.assertEqual(items["43"]["sources"][0]["parameter"], "Designator")
+
+    def test_type_falls_back_to_the_old_key(self):
+        c = self.read(_callout(40, [_source(2, "stale", v2=False)], [(20, "P1")]))["40"]
+        self.assertEqual(c["callout_type"], "bom_item")
+        self.assertNotIn("text", c)
+
+    def test_every_source_and_anchor_is_read(self):
+        c = self.read(
+            _callout(40, [_source(2, "stale"), _source(0, "B")], [(20, "P1"), (20, "P2")])
+        )["40"]
+        self.assertEqual([s["type"] for s in c["sources"]], ["bom_item", "custom"])
+        self.assertEqual(c["sources"][1]["text"], "B")
+        self.assertEqual(
+            c["targets"],
+            [{"item_id": "20", "target": "P1"}, {"item_id": "20", "target": "P2"}],
+        )
+
+    def test_placement_ignores_stale_text(self):
+        widths = []
+        for text in ("x", "a much longer stale custom text"):
+            self.read(_callout(40, [_source(2, text)], [(20, "P1")]))
+            r = hd.item_rects(hd.HarnessDrawing(self.path))["40"]["rects"][0]
+            widths.append(r[2] - r[0])
+        self.assertEqual(widths[0], widths[1])
+
+
+def _styles(font_size=12, lines=(), arrows=()):
+    """The four style lists; lines / arrows: (id, thickness or length)."""
+    return (
+        "<ArrowStyles>"
+        + "".join(
+            f"<ArrowStyleData><FullLength>{v}</FullLength><Id>{i}</Id></ArrowStyleData>"
+            for i, v in arrows
+        )
+        + "</ArrowStyles><FillStyles/><LineStyles>"
+        + "".join(
+            f"<LineStyleData><Id>{i}</Id><Thickness>{v}</Thickness></LineStyleData>"
+            for i, v in lines
+        )
+        + "</LineStyles><FontStyles><FontStyleData><Id>1</Id>"
+        f"<Size>{font_size}</Size></FontStyleData></FontStyles>"
+    )
+
+
+def _styled_document(items, font_size=12, lines=(), arrows=(), fills=()):
+    lists = _styles(font_size, lines, arrows)
+    if fills:
+        lists = lists.replace(
+            "<FillStyles/>",
+            "<FillStyles>"
+            + "".join(
+                f"<FillStyle><Id>{i}</Id><Rotation>{v}</Rotation></FillStyle>"
+                for i, v in fills
+            )
+            + "</FillStyles>",
+        )
+    return (
+        f"<Document {NS}><Id>0</Id>{lists}<Pages>"
+        f"{_page(1, items, '')}</Pages></Document>"
+    )
+
+
+def _rect(item_id, line=1, fill=1):
+    return (
+        f'<Item i:type="Rectangle"><Id>{item_id}</Id><Anchor>Top Left</Anchor>'
+        "<OriginatedFromTemplate>false</OriginatedFromTemplate>"
+        f"<LineStyleId>{line}</LineStyleId><FillStyleId>{fill}</FillStyleId>"
+        "<ArrowStyleId>-1</ArrowStyleId></Item>"
+    )
+
+
+class CopyBetweenDrawingsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "H.HarDwf"
+        self.source = Path(self.tmp.name) / "S.HarDwf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, path, xml):
+        path.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+
+    def copy(self, item_id, **op):
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(
+            doc,
+            [{"op": "copy_item", "item_id": item_id,
+              "from_document": str(self.source), **op}],
+        )
+        return doc, res[0]
+
+    def refused(self, item_id):
+        doc = hd.HarnessDrawing(self.path)
+        before = doc.xml
+        with self.assertRaises(hd.DrawingEditError) as e:
+            hd.apply_operations(
+                doc,
+                [{"op": "copy_item", "item_id": item_id,
+                  "from_document": str(self.source)}],
+            )
+        self.assertEqual(doc.xml, before)
+        return str(e.exception)
+
+    def used(self, doc, new_id, tag):
+        return hd._child_text(doc.item(new_id).element, tag)
+
+    def definition(self, doc, data_tag, style_id):
+        root = ET.fromstring(doc.xml)
+        for el in root.iter():
+            if el.tag.endswith("}" + data_tag):
+                values = {c.tag.split("}")[1]: c.text for c in el}
+                if values.pop("Id") == style_id:
+                    return values
+
+    def test_styles_keep_their_meaning(self):
+        self.write(self.source, _styled_document(
+            [_rect(10, line=2, fill=1)], lines=[(2, 5)], fills=[(1, 45)]))
+        # id 2 is another line style here; the wanted one is id 3
+        self.write(self.path, _styled_document(
+            [_rect(10)], lines=[(1, 1), (2, 9), (3, 5)], fills=[(1, 90)]))
+        doc, res = self.copy(10)
+        new = res["new_item_id"]
+        self.assertEqual(self.used(doc, new, "LineStyleId"), "3")
+        fill = self.used(doc, new, "FillStyleId")
+        self.assertNotEqual(fill, "1")
+        self.assertEqual(self.definition(doc, "FillStyle", fill), {"Rotation": "45"})
+        self.assertEqual(self.definition(doc, "FillStyle", "1"), {"Rotation": "90"})
+        self.assertEqual(self.used(doc, new, "ArrowStyleId"), "-1")
+        # the target's own item is untouched
+        self.assertEqual(self.used(doc, "10", "LineStyleId"), "1")
+
+    def test_equal_styles_are_left_alone_and_empty_lists_are_filled(self):
+        self.write(self.source, _styled_document(
+            [_callout(40, [_source(0, "a")], [(0, "P1")],
+                      "<ArrowStyleId>1</ArrowStyleId><FontStyleId>1</FontStyleId>")],
+            arrows=[(1, 24)]))
+        self.write(self.path, _styled_document([]))
+        doc, res = self.copy(40)
+        new = res["new_item_id"]
+        self.assertEqual(self.used(doc, new, "FontStyleId"), "1")
+        arrow = self.used(doc, new, "ArrowStyleId")
+        self.assertEqual(
+            self.definition(doc, "ArrowStyleData", arrow), {"FullLength": "24"})
+        self.assertEqual(doc.xml.count("<FontStyleData>"), 1)
+
+    def test_a_style_its_own_drawing_lacks_is_refused(self):
+        self.write(self.source, _styled_document([_rect(10, line=7)], fills=[(1, 0)]))
+        self.write(self.path, _styled_document([], lines=[(7, 1)], fills=[(1, 0)]))
+        self.assertIn("line style(s) 7", self.refused(10))
+
+    def view_and_callout(self, view_id, designator="P1", source="<BoardSourceName>", **kw):
+        view = _view(view_id, designator, **kw).replace("<BoardSourceName>", source)
+        return view, _callout(40, [_source(0, "a")], [(view_id, designator)])
+
+    def test_callout_follows_the_matching_view(self):
+        self.write(self.source, _document("", "").replace(
+            _view(20), "".join(self.view_and_callout(20))))
+        self.write(self.path, _document("", "").replace(_view(20), _view(55)))
+        doc, res = self.copy(40, page=2)
+        el = doc.item(res["new_item_id"]).element
+        refs = [e.text for e in el.iter() if e.tag.endswith("SnapTargetItemId")]
+        self.assertEqual(refs, ["55", "55"])
+
+    def test_callout_without_a_matching_view_is_refused(self):
+        self.write(self.source, _document("", "").replace(
+            _view(20), "".join(self.view_and_callout(20))))
+        for target in (
+            _view(55, "P2"),
+            _view(55, side=1),
+            _view(55).replace("H.LdrDoc", "Other.LdrDoc"),
+            _view(55) + _view(56),
+            # the number of the source's view names a text here
+            _text(20, "x"),
+        ):
+            with self.subTest(target=target[:60]):
+                self.write(self.path, _document("", "").replace(_view(20), target))
+                self.assertIn("view", self.refused_on_page(40, 2))
+
+    def refused_on_page(self, item_id, page):
+        doc = hd.HarnessDrawing(self.path)
+        before = doc.xml
+        with self.assertRaises(hd.DrawingEditError) as e:
+            hd.apply_operations(
+                doc,
+                [{"op": "copy_item", "item_id": item_id, "page": page,
+                  "from_document": str(self.source)}],
+            )
+        self.assertEqual(doc.xml, before)
+        return str(e.exception)
+
+    def test_callout_refused_when_the_projections_differ(self):
+        def bound(width):
+            return EMPTY_P1_TOP.replace("<a:_width>0<", f"<a:_width>{width}<")
+
+        self.write(self.source, _document("", "", bound(10)).replace(
+            _view(20), "".join(self.view_and_callout(20))))
+        self.write(self.path, _document("", "", bound(30)))
+        self.assertIn("projection", self.refused_on_page(40, 2))
+
+    def test_note_callout_needs_the_same_note(self):
+        callout = _callout(40, [_source(1, note_id="b")], [(0, "P1")])
+        self.write(self.source, _styled_document([_note(41, ("b", "text")), callout]))
+        self.write(self.path, _styled_document([_note(50, ("b", "text"))]))
+        self.copy(40)
+        for target in ([], [_note(50, ("b", "other"))]):
+            self.write(self.path, _styled_document(target))
+            self.assertIn("note", self.refused(40))
+
+    def test_table_styles_keep_their_meaning(self):
+        def table(item_id, tag, line, inner, caption, rows):
+            return (
+                f'<Item i:type="{tag}"><Id>{item_id}</Id><Anchor>Top Left</Anchor>'
+                "<OriginatedFromTemplate>false</OriginatedFromTemplate>"
+                f"<CaptionFontStyle>{caption}</CaptionFontStyle><Columns/>"
+                f"<InnerLineStyle>{inner}</InnerLineStyle><LineStyle>{line}</LineStyle>"
+                f"<RowsFontStyle>{rows}</RowsFontStyle></Item>"
+            )
+
+        def document(items, lines, fonts):
+            xml = _styled_document(items, lines=lines)
+            start = xml.index("<FontStyles>")
+            end = xml.index("</FontStyles>")
+            return (
+                xml[:start]
+                + "<FontStyles>"
+                + "".join(
+                    f"<FontStyleData><Id>{i}</Id><Size>{v}</Size></FontStyleData>"
+                    for i, v in fonts
+                )
+                + xml[end:]
+            )
+
+        for tag in ("ConnectionTableData", "WiringListData"):
+            with self.subTest(tag=tag):
+                self.write(self.source, document(
+                    [table(10, tag, 1, 2, 1, 2)], [(1, 5), (2, 6)], [(1, 20), (2, 30)]))
+                self.write(self.path, document(
+                    [], [(1, 6), (2, 5)], [(1, 30), (2, 20)]))
+                doc, res = self.copy(10)
+                new = res["new_item_id"]
+                self.assertEqual(
+                    [self.used(doc, new, name) for name in (
+                        "LineStyle", "InnerLineStyle", "CaptionFontStyle",
+                        "RowsFontStyle")],
+                    ["2", "1", "2", "1"],
+                )
+
+    def test_designator_font_and_region_fills(self):
+        element = (
+            '<Item i:type="ComponentViewData"><Id>10</Id><OriginatedFromTemplate>false'
+            "</OriginatedFromTemplate><ElementItems><ElementItemData>"
+            "<FontStyle>1</FontStyle></ElementItemData></ElementItems></Item>"
+        )
+        region = (
+            '<Item i:type="BoardRegionViewData"><Id>11</Id><OriginatedFromTemplate>'
+            "false</OriginatedFromTemplate><RegionFillStyleIds><KeyValue><Key>a</Key>"
+            "<Value>1</Value></KeyValue></RegionFillStyleIds></Item>"
+        )
+        self.write(self.source, _styled_document([element, region], font_size=20))
+        self.write(self.path, _styled_document([], font_size=30))
+        doc, res = self.copy(10)
+        font = next(
+            e.text for e in doc.item(res["new_item_id"]).element.iter()
+            if e.tag.split("}")[-1] == "FontStyle")
+        self.assertEqual(self.definition(doc, "FontStyleData", font), {"Size": "20"})
+        self.assertIn("region", self.refused(11))
+
+    def test_a_table_page_group_does_not_join_another(self):
+        def bom(item_id, group):
+            return (
+                f'<Item i:type="BillOfMaterialsView"><Id>{item_id}</Id>'
+                "<OriginatedFromTemplate>false</OriginatedFromTemplate>"
+                f"<PageGroupId>{group}</PageGroupId></Item>"
+            )
+
+        self.write(self.source, _styled_document([bom(10, 1), bom(11, 0)]))
+        self.write(self.path, _styled_document([bom(20, 1)]))
+        doc, res = self.copy(10)
+        self.assertEqual(self.used(doc, res["new_item_id"], "PageGroupId"), "2")
+        doc, res = self.copy(11)
+        self.assertEqual(self.used(doc, res["new_item_id"], "PageGroupId"), "0")
+
+    def two_pages(self, first, second):
+        return (
+            f"<Document {NS}><Id>0</Id>{_styles()}<Pages>"
+            f"{_page(1, first, '')}{_page(2, second, '')}</Pages></Document>"
+        )
+
+    def test_copy_to_another_page_of_the_same_drawing_moves_the_link(self):
+        callout = _callout(40, [_source(0, "a")], [(20, "P1")])
+        detail = (
+            '<Item i:type="BoardDetailViewData"><Id>41</Id><OriginatedFromTemplate>'
+            "false</OriginatedFromTemplate><SourceViewId>20</SourceViewId></Item>"
+        )
+        self.write(self.path, self.two_pages([_view(20), callout, detail], [_view(55)]))
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(doc, [{"op": "copy_item", "item_id": 40, "page": 2}])
+        new = doc.item(res[0]["new_item_id"])
+        refs = [e.text for e in new.element.iter() if e.tag.endswith("SnapTargetItemId")]
+        self.assertEqual((new.page, refs), (2, ["55", "55"]))
+        self.assertEqual(res[0]["remapped_items"], {"20": "55"})
+        for item_id, page_two in ((40, []), (41, [])):
+            self.write(self.path, self.two_pages([_view(20), callout, detail], page_two))
+            doc = hd.HarnessDrawing(self.path)
+            before = doc.xml
+            with self.assertRaises(hd.DrawingEditError):
+                hd.apply_operations(
+                    doc, [{"op": "copy_item", "item_id": item_id, "page": 2}])
+            self.assertEqual(doc.xml, before)
+
+    def test_copied_notes_get_fresh_element_ids(self):
+        self.write(self.path, _styled_document([_note(41, ("a", "one"), ("b", "two"))]))
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(doc, [{"op": "copy_item", "item_id": 41}])
+        ids = [
+            [e.text for e in doc.item(i).element.iter() if e.tag.split("}")[-1] == "Id"][1:]
+            for i in ("41", res[0]["new_item_id"])
+        ]
+        self.assertEqual(ids[0], ["a", "b"])
+        self.assertEqual(len({*ids[0], *ids[1]}), 4)
+        texts = [e["text"] for e in doc.note_elements().values()]
+        self.assertEqual(sorted(texts), ["one", "one", "two", "two"])
+
+    def test_copy_within_a_drawing_keeps_the_link(self):
+        self.write(self.path, _document("", "").replace(
+            _view(20), _view(20) + _view(57) + _callout(40, [_source(0, "a")], [(20, "P1")])))
+        doc = hd.HarnessDrawing(self.path)
+        res = hd.apply_operations(doc, [{"op": "copy_item", "item_id": 40}])
+        new = doc.item(res[0]["new_item_id"]).element
+        self.assertEqual(hd._child_text(new, "TargetAnchor", "SnapTargetItemId"), "20")
 
 
 class WiringViewAndCopyTests(unittest.TestCase):

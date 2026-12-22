@@ -347,6 +347,77 @@ def _view_scale(element: ET.Element) -> float:
     return num / den
 
 
+# CalloutSourceType and BomColumnType, in the order of their numbers
+CALLOUT_TYPES = (
+    "custom", "note_item", "bom_item", "component_parameter", "board_region",
+    "via_structure",
+)
+_OLD_CALLOUT_TYPES = ("CustomText", "NoteItem", "BomItem", "ComponentParameter")
+_BOM_COLUMNS = (
+    "Index Pattern Designator Quantity Comment Description SourceDesignator "
+    "FootprintDescription Side ComponentKind IsBga GroupNum Pins FpgaDisplayMode "
+    "SourceUniqueId SourceHierarchicalPath SourceComponentLibrary "
+    "SourceFootprintLibrary SourceLibReference DefaultPcb3DModel ItemGuid VaultGuid "
+    "RevisionGuid DesignItemId IsConfigurableFootprint FootprintConfiguration Height "
+    "LocationX LocationY Rotation Flipped Parameters Variation"
+).split()
+
+
+def _children(el: ET.Element, *path: str) -> list[ET.Element]:
+    """The child elements of the element at path (local names)."""
+    for name in path:
+        found = next((c for c in el if _local(c.tag) == name), None)
+        if found is None:
+            return []
+        el = found
+    return list(el)
+
+
+def _callout_sources(e: ET.Element) -> list[ET.Element]:
+    """Every source of a callout: TargetAnchors, else the older Sources."""
+    return _children(e, "TargetAnchors", "Sources") or _children(e, "Sources")
+
+
+def _callout_type(source: ET.Element) -> str:
+    """SourceTypeV2, else the older SourceType."""
+    number = _child_text(source, "SourceTypeV2")
+    if number and number.isdigit():
+        n = int(number)
+        return CALLOUT_TYPES[n] if n < len(CALLOUT_TYPES) else number
+    old = _child_text(source, "SourceType") or "CustomText"
+    return CALLOUT_TYPES[_OLD_CALLOUT_TYPES.index(old)] if old in _OLD_CALLOUT_TYPES else old
+
+
+def _custom_text(e: ET.Element) -> str:
+    """The text a callout stores and shows: only a custom first source's."""
+    sources = _callout_sources(e)
+    if not sources or _callout_type(sources[0]) != "custom":
+        return ""
+    return _child_text(sources[0], "CustomText") or ""
+
+
+def _source_summary(source: ET.Element, notes: dict[str, dict]) -> dict:
+    """What a callout source shows, as far as the file says it. The stored
+    CustomText is kept whatever the type, so it is given for a custom one only."""
+    kind = _callout_type(source)
+    out: dict = {"type": kind}
+    if kind == "custom":
+        out["text"] = _child_text(source, "CustomText") or ""
+    elif kind == "note_item":
+        note = notes.get(_child_text(source, "NoteElementId") or "")
+        if note:
+            out["note"] = note
+    elif kind == "component_parameter":
+        name = _child_text(source, "ComponentParameter", "SchematicParameter")
+        number = _child_text(source, "ComponentParameter", "BomColumnTypeV2")
+        if not name and number and number.isdigit() and int(number) < len(_BOM_COLUMNS):
+            name = _BOM_COLUMNS[int(number)]
+        name = name or _child_text(source, "ComponentParameter", "BomColumnType")
+        if name:
+            out["parameter"] = name
+    return out
+
+
 @dataclass
 class DrawingItem:
     page: int  # 1-based page index
@@ -377,7 +448,8 @@ class DrawingItem:
             return None
         return x, y, w or 0.0, h or 0.0
 
-    def summary(self) -> dict:
+    def summary(self, notes: dict[str, dict] | None = None) -> dict:
+        """notes: note_elements of the item's document, for note callouts."""
         e = self.element
         out: dict = {"id": self.id, "type": self.type}
         title = _child_text(e, "Title")
@@ -411,9 +483,25 @@ class DrawingItem:
                 out["notes"] = [_child_text(n, "Text") or "" for n in elements
                                 if _local(n.tag) == "NoteElement"]
         if self.type == "Callout":
-            out["text"] = _child_text(e, "Sources", "CalloutSource", "CustomText")
-            out["target_item"] = _child_text(e, "TargetAnchor", "SnapTargetItemId")
-            out["target"] = _child_text(e, "TargetAnchor", "Snap", "ItemId")
+            sources = [_source_summary(s, notes or {}) for s in _callout_sources(e)]
+            anchors = _children(e, "TargetAnchors", "Anchors") or [
+                c for c in e if _local(c.tag) == "TargetAnchor"
+            ]
+            targets = [
+                {
+                    "item_id": _child_text(a, "SnapTargetItemId"),
+                    "target": _child_text(a, "Snap", "ItemId"),
+                }
+                for a in anchors
+            ]
+            if sources:
+                out["callout_type"] = sources[0]["type"]
+                if "text" in sources[0]:
+                    out["text"] = sources[0]["text"]
+            out["sources"] = sources
+            first = targets[0] if targets else {"item_id": None, "target": None}
+            out["target_item"], out["target"] = first["item_id"], first["target"]
+            out["targets"] = targets
         source = _child_text(e, "BoardSourceName")
         if source:
             out["source"] = source
@@ -481,6 +569,25 @@ class HarnessDrawing:
                     )
                 )
                 pos = end
+        return out
+
+    def note_elements(self) -> dict[str, dict]:
+        """{note element id: {item_id, index (1-based), text}} of every note."""
+        out = {}
+        for item in self.items():
+            if item.type != "Note":
+                continue
+            elements = [
+                n for n in _children(item.element, "Elements")
+                if _local(n.tag) == "NoteElement"
+            ]
+            for index, n in enumerate(elements, 1):
+                out[_child_text(n, "Id") or ""] = {
+                    "item_id": item.id,
+                    "index": index,
+                    "text": _child_text(n, "Text") or "",
+                }
+        out.pop("", None)
         return out
 
     def item(self, item_id: str | int) -> DrawingItem:
@@ -641,7 +748,8 @@ def _callout_rect(
         return None
     lx = _float(_child_text(e, "Leader", "X")) or 0.0
     ly = _float(_child_text(e, "Leader", "Y")) or 0.0
-    text = _child_text(e, "Sources", "CalloutSource", "CustomText") or "XXXX"
+    # a number or value Draftsman works out when it draws is taken as 4 characters
+    text = _custom_text(e) or "XXXX"
     tx, ty = px + lx, py + ly
     # the text sits past the elbow (~4 mm beyond the leader's end) on its underline
     # (checked against a published PDF: within 1 mm)
@@ -934,6 +1042,7 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
     issues: list[dict] = []
 
     out_pages = []
+    notes = doc.note_elements()
     # One issue per missing template file, naming every page that uses it (a five-page
     # drawing on one moved template repeated the same issue five times).
     missing: dict[str, dict] = {}
@@ -965,7 +1074,8 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
                 "template_exists": exists,
                 "template_items": len(page_items) - len(own),
                 "items": [
-                    i.summary() for i in (page_items if include_template_items else own)
+                    i.summary(notes)
+                    for i in (page_items if include_template_items else own)
                 ],
             }
         )
@@ -1109,7 +1219,9 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
 
 def _connectors_without_table(source: str | None, items: list[DrawingItem]) -> list[dict]:
     """connector_without_table issues: connectors of the layout drawing the
-    drawing reads (its source, a .LdrDoc) that no connection table lists.
+    drawing reads (its source, a .LdrDoc) that no connection table lists. A
+    table without a Component lists every connector; a No Connect table
+    (display mode 3) lists unused cavities only and does not count.
     Draftsman's update adds no table for a connector new to the layout; the
     fix is copy_item of a connection table with component."""
     if not source or Path(source).suffix.lower() != ".ldrdoc" or not Path(source).exists():
@@ -1121,10 +1233,13 @@ def _connectors_without_table(source: str | None, items: list[DrawingItem]) -> l
     except Exception:  # noqa: BLE001 - the review stands without this check
         return []
     listed = {
-        _child_text(i.element, "Component")
+        _child_text(i.element, "Component") or ""
         for i in items
         if i.type == "ConnectionTableData"
+        and _child_text(i.element, "DisplayMode") != "3"
     }
+    if "" in listed:
+        return []
     seen: set[str] = set()
     out = []
     for c in layout["connectors"]:
@@ -1559,15 +1674,205 @@ def _op_move_item(doc: HarnessDrawing, op: dict) -> dict:
     return out
 
 
-def _style_ids(xml: str, list_tag: str, data_tag: str) -> set[str]:
-    """Ids of a document style list (FontStyles / FontStyleData, ...)."""
+# The document's style lists and the item elements that name their entries by id
+# (an id of 0 or less is no style). The tags are the DataMember names and the
+# list entries the DataContract names: tables write <LineStyle>, a designator
+# <FontStyle>, and a fill style is stored as <FillStyle>.
+_STYLE_KINDS = (
+    ("line", "LineStyles", "LineStyleData", r"\w*LineStyle(?:Id)?|StyleId|PenId"),
+    ("fill", "FillStyles", "FillStyle", r"\w*Fill(?:ing)?StyleId|\w*FillId"),
+    ("font", "FontStyles", "FontStyleData", r"\w*FontStyle(?:Id)?|TextFontId|FontId"),
+    ("arrow", "ArrowStyles", "ArrowStyleData", r"ArrowStyle(?:Id)?"),
+)
+_VIEW_REFS = r"SnapTargetItemId|SourceViewId|SourceAssemblyViewId"
+
+
+def _ref_re(tags: str) -> re.Pattern:
+    """An element of one of these tags holding an id: (opening tag, id)."""
+    return re.compile(rf"(<(?:\w+:)?(?:{tags})(?:\s[^>]*)?>)(\d+)(?=</)")
+
+
+def _canonical(el: ET.Element, skip: str = "") -> tuple:
+    return (
+        _local(el.tag),
+        tuple(sorted(el.attrib.items())),
+        (el.text or "").strip(),
+        tuple(_canonical(c) for c in el if _local(c.tag) != skip),
+    )
+
+
+def _styles(xml: str, list_tag: str, data_tag: str) -> dict[str, tuple[str, tuple]]:
+    """{id: (XML, what it looks like)} of a style list."""
     start = xml.find(f"<{list_tag}>")
     if start < 0:
-        return set()
-    end = _element_end(xml, start, list_tag)
-    return set(
-        re.findall(rf"<{data_tag}>.*?<Id>(\d+)</Id>", xml[start:end], re.DOTALL)
-    )
+        return {}
+    segment = xml[start : _element_end(xml, start, list_tag)]
+    out = {}
+    for m in re.finditer(rf"<{data_tag}[\s>].*?</{data_tag}>", segment, re.DOTALL):
+        el = _parse_fragment(m.group(0))
+        out[_child_text(el, "Id") or ""] = (m.group(0), _canonical(el, skip="Id"))
+    return out
+
+
+def _append_to_list(doc: HarnessDrawing, list_tag: str, fragment: str) -> None:
+    m = re.search(rf"<{list_tag}(?=[\s/>])", doc.xml)
+    if not m:
+        raise DrawingEditError(f"the document has no {list_tag} list")
+    end = _element_end(doc.xml, m.start(), list_tag)
+    if doc.xml[m.start() : end].endswith("/>"):
+        doc._replace(m.start(), end, f"<{list_tag}>{fragment}</{list_tag}>")
+    else:
+        close = end - len(f"</{list_tag}>")
+        doc._replace(close, close, fragment)
+
+
+def _map_styles(
+    doc: HarnessDrawing, source_doc: HarnessDrawing, item: DrawingItem, text: str
+) -> tuple[str, list[tuple[str, str]], dict]:
+    """The item's XML naming doc's style ids for the styles it has in
+    source_doc, the (list, XML) definitions doc has to add for that, and the
+    changed ids as {kind: {old: new}}."""
+    additions: list[tuple[str, str]] = []
+    changed: dict[str, dict[str, str]] = {}
+    for kind, list_tag, data_tag, tags in _STYLE_KINDS:
+        pattern = _ref_re(tags)
+        used = sorted({m.group(2) for m in pattern.finditer(text)} - {"0"}, key=int)
+        if not used:
+            continue
+        theirs = _styles(source_doc.xml, list_tag, data_tag)
+        missing = [i for i in used if i not in theirs]
+        if missing:
+            raise DrawingEditError(
+                f"item {item.id} uses {kind} style(s) {', '.join(missing)}, which "
+                "its own drawing does not define"
+            )
+        ours = _styles(doc.xml, list_tag, data_tag)
+        looks = {i: look for i, (_, look) in ours.items()}
+        mapping = {}
+        for old in used:
+            fragment, look = theirs[old]
+            same = [i for i, other in looks.items() if other == look]
+            if old in same:
+                continue
+            if same:
+                mapping[old] = same[0]
+                continue
+            new = str(max((int(i) for i in looks), default=0) + 1)
+            looks[new] = look
+            mapping[old] = new
+            additions.append(
+                (list_tag, re.sub(r"<Id>\d+</Id>", f"<Id>{new}</Id>", fragment))
+            )
+        if mapping:
+            changed[kind] = mapping
+            text = pattern.sub(
+                lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)), text
+            )
+    return text, additions, changed
+
+
+def _view_identity(item: DrawingItem) -> tuple | None:
+    """What makes a view of another drawing the same one: the source drawing
+    and, for a component view, connector and side."""
+    e = item.element
+    source = _child_text(e, "BoardSourceName") or _child_text(e, "SourceDocumentName")
+    source = (source or "").replace("/", "\\").lower()
+    if item.type == "HarnessComponentViewData":
+        side = _side_name(_child_text(e, "ViewSide") or "0")
+        return item.type, source, _child_text(e, "Designator") or "", side
+    if item.type in ("LayoutDrawingViewData", "WiringDiagramViewData"):
+        return item.type, source
+    return None
+
+
+def _map_views(
+    doc: HarnessDrawing,
+    source_doc: HarnessDrawing,
+    item: DrawingItem,
+    text: str,
+    page_no: int,
+    new_id: str,
+) -> tuple[str, dict[str, str]]:
+    """The item's XML pointing at the views on doc's page that match those it
+    points at in source_doc, and {old id: new id}; refuses when one has no
+    single match."""
+    pattern = _ref_re(_VIEW_REFS)
+    refs = sorted({m.group(2) for m in pattern.finditer(text)} - {"0"}, key=int)
+    theirs = {i.id: i for i in source_doc.items()}
+    here = [i for i in doc.items() if i.page == page_no]
+    mapping: dict[str, str] = {}
+    for ref in refs:
+        if ref == item.id:
+            mapping[ref] = new_id
+            continue
+        view = theirs.get(ref)
+        identity = _view_identity(view) if view else None
+        found = [i for i in here if identity and _view_identity(i) == identity]
+        what = f"{view.type} {' '.join(identity[2:])}".strip() if identity else "no view"
+        if len(found) != 1:
+            raise DrawingEditError(
+                f"item {item.id} points at item {ref} ({what}), and page {page_no} "
+                f"of this drawing has {len(found)} views of the same connector, side "
+                "and source; a link holds only within a page (copy that view there "
+                "first; add_callout makes a new callout)"
+            )
+        if view.type == "HarnessComponentViewData":
+            key = (identity[2], identity[3])
+            a = projection_bounds(source_doc).get(key)
+            b = projection_bounds(doc).get(key)
+            if a and b and any(abs(a[k] - b[k]) > 0.01 for k in a):
+                raise DrawingEditError(
+                    f"item {item.id} points into the view of {what}, whose stored "
+                    "projection differs here: the point would sit elsewhere"
+                )
+        mapping[ref] = found[0].id
+    text = pattern.sub(lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)), text)
+    return text, {k: v for k, v in mapping.items() if k != v}
+
+
+def _renew_note_ids(doc: HarnessDrawing, item: DrawingItem, text: str) -> str:
+    """A note's XML with a new id for every element whose id doc already has."""
+    taken = doc.note_elements()
+    for element in _children(item.element, "Elements"):
+        old = _child_text(element, "Id")
+        if old in taken:
+            text = text.replace(f"<Id>{old}</Id>", f"<Id>{uuid.uuid4().hex}</Id>")
+    return text
+
+
+def _renew_page_group(doc: HarnessDrawing, text: str) -> tuple[str, dict[str, str]]:
+    """A table split over pages shares a PageGroupId with its other pages: a
+    copy from another drawing must not join an unrelated group here."""
+    pattern = _ref_re("PageGroupId")
+    taken = {int(m.group(2)) for m in pattern.finditer(doc.xml)} - {0}
+    mapping = {
+        m.group(2): str(max(taken) + 1)
+        for m in pattern.finditer(text)
+        if int(m.group(2)) in taken
+    }
+    text = pattern.sub(lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)), text)
+    return text, mapping
+
+
+def _check_note_links(
+    doc: HarnessDrawing, source_doc: HarnessDrawing, item: DrawingItem
+) -> None:
+    """A note callout names a note's element by id: it must be the same here."""
+    if item.type != "Callout":
+        return
+    ours, theirs = doc.note_elements(), source_doc.note_elements()
+    for source in _callout_sources(item.element):
+        if _callout_type(source) != "note_item":
+            continue
+        ref = _child_text(source, "NoteElementId") or ""
+        a, b = theirs.get(ref), ours.get(ref)
+        if not a or not b or a["text"] != b["text"]:
+            raise DrawingEditError(
+                f"item {item.id} shows a note item that this drawing has with another text"
+                if b else
+                f"item {item.id} shows a note item this drawing does not have "
+                "(copy its note first)"
+            )
 
 
 def _op_copy_item(doc: HarnessDrawing, op: dict) -> dict:
@@ -1591,31 +1896,49 @@ def _op_copy_item(doc: HarnessDrawing, op: dict) -> dict:
     new_id = str(max(ids) + 1)
     text = source_doc.xml[item.start : item.end]
     text = text.replace(f"<Id>{item.id}</Id>", f"<Id>{new_id}</Id>", 1)
-    if source_doc is doc and "page" not in op:
+    links: dict = {}
+    foreign = source_doc is not doc
+    page_no = int(op.get("page", item.page))
+    # all is checked before the document is changed. Ids mean something only in
+    # their own drawing, and a view link only on its own page
+    if foreign and _children(item.element, "RegionFillStyleIds"):
+        raise DrawingEditError(
+            f"item {item.id} stores fill styles per board region, which cannot be "
+            "copied from another drawing"
+        )
+    if foreign:
+        _check_note_links(doc, source_doc, item)
+    if item.type == "Note":
+        text = _renew_note_ids(doc, item, text)
+    if foreign or page_no != item.page:
+        text, views = _map_views(doc, source_doc, item, text, page_no, new_id)
+        if views:
+            links["remapped_items"] = views
+    if not foreign and "page" not in op:
         doc._replace(item.end, item.end, text)
     else:
-        # The item names the document's font styles by id: they must mean the
-        # same here (drawings from the same template do)
-        used = set(re.findall(r"FontStyleId>(\d+)</", text))
-        missing = used - _style_ids(doc.xml, "FontStyles", "FontStyleData")
-        if missing:
-            raise DrawingEditError(
-                f"item {item.id} uses font style(s) {', '.join(sorted(missing))}, "
-                "which this drawing does not define"
-            )
-        page_no = int(op.get("page", item.page))
         page = next((p for p in doc.pages() if p["index"] == page_no), None)
         if page is None:
             raise DrawingEditError(f"no page {page_no}")
-        span = _child_span(doc.xml, page["start"], page["end"], "Items")
-        if not span:
+        if not _child_span(doc.xml, page["start"], page["end"], "Items"):
             raise DrawingEditError(f"page {page_no} has no Items list")
+        if foreign:
+            text, groups = _renew_page_group(doc, text)
+            text, additions, styles = _map_styles(doc, source_doc, item, text)
+            for list_tag, fragment in additions:
+                _append_to_list(doc, list_tag, fragment)
+            if groups:
+                links["remapped_page_group"] = groups
+            if styles:
+                links["remapped_styles"] = styles
+            page = next(p for p in doc.pages() if p["index"] == page_no)
+        span = _child_span(doc.xml, page["start"], page["end"], "Items")
         if doc.xml[span[0] : span[1]].endswith("/>"):
             doc._replace(span[0], span[1], f"<Items>{text}</Items>")
         else:
             close = span[1] - len("</Items>")
             doc._replace(close, close, text)
-    out: dict = {"item_id": item.id, "new_item_id": new_id}
+    out: dict = {"item_id": item.id, "new_item_id": new_id, **links}
     if "x_mm" in op or "y_mm" in op:
         box = doc.item(new_id).box() or (0.0, 0.0, 0.0, 0.0)
         move = {

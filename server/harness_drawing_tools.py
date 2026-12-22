@@ -52,7 +52,12 @@ async def get_harness_drawing_data(
     layout view's content: bundles, connector pictures, points, notes,
     pictures and texts of the layout drawing, mapped onto the page at the
     view's scale from the layout's content extent at the view's location;
-    lists what it covers), todo_text. Each page with a layout view reports
+    lists what it covers), todo_text, connector_without_table (a connector of
+    the layout that no connection table lists; a table without a component
+    lists all, a No Connect table does not count). A callout reports
+    callout_type, sources and targets; text only for a custom one (a note
+    item gives the note's index and text, a BOM item's number is not stored).
+    Each page with a layout view reports
     layout_views: the view's content_mm extent [x1, y1, x2, y2].
 
     Args:
@@ -427,8 +432,12 @@ async def edit_harness_drawing(
                  component?, from_document?, page?}
           Copy an item on its page under a new id (e.g. a second view), or
           from another .HarDwf (from_document; e.g. a backup or a drawing of
-          the same template: its font styles must exist here) onto page
-          (1-based, default the item's page number);
+          the same template) onto page (1-based, default the item's page
+          number). Line, fill, font and arrow styles keep their look (an equal
+          style here is used, else it is added: remapped_styles), a note callout
+          needs the same note here. Onto another page or from another drawing, a
+          callout's or dimension's view must have one match on that page (same
+          source, connector and side; remapped_items), else the copy is refused;
           component: the connector a copied connection table lists (e.g.
           a table for a connector added to the layout; Draftsman fills
           its rows from the layout, the review reports each table's
