@@ -622,6 +622,20 @@ Plan: [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md). Nothing 
   has built-in support for the same feature, and only when it is certain that the edit is valid
   and cannot break the file. Kept for later; the conditions are in the plan, section 7.
 
+### 2026-12-22, feature plan implementation (user: implement waves 1 to 3; decisions taken by the agent: UNREVIEWED)
+
+One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md), section 4.
+
+- **D54 Multi-board connections without connection entries (P4)**: a direct, wire or wire group
+  connection lists the two block entries in `ends`, and `mated_to` of each names the other block
+  entry; `traced: false` says that nets are not followed through it. Not taken: a connection
+  name in `mated_to` (there is no connection entry to name). `harness_not_linked` stays as an
+  info with a text that no longer advises what only a closed beta can do; not taken: dropping it.
+  A net that leaves through a System Entry is no `single_device_net`.
+- **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
+  `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
+  session script.
+
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
 Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`
