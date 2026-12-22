@@ -671,6 +671,16 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   any write to the exchange folder unless `ALTIUM_INTEGRATION=1`. Reason: a test that mocked
   `execute_command` instead of `_execute_command_locked` drew into a running Altium (2026-12-22;
   only its own synthetic sheets). Not taken: relying on the rule in the skill.
+- **D63 Multi-board nets, pin by pin (P9)**: one net name joins pins only inside one PCB module, not
+  across boards, Custom Parts or a module that is itself a multi-board project; not taken: joining by
+  name everywhere (each board has its own GND). A wire that ends nowhere is judged before that join,
+  and pads that share a number count as one place. A connection without stored pin pairs makes the net
+  `not_followed`, not a `single_device_net`. An unmatched harness is not traced through the
+  schematic's own connections. In a merged entry repeated pins are named `<component>-<pin>`; its
+  harness is not traced (`merged_entry_not_traced`).
+- **D64 HarnessDesignator beats part numbers (P9)**: it is the link Altium itself keeps. Two projects
+  with one designator, or part numbers that fit another project better, are issues; not taken: letting
+  the part numbers win silently.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

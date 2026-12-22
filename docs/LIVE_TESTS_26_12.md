@@ -72,3 +72,14 @@ Docs (PDF, folder Rep2, file d.PDF).
 2. **User**: open the BOM in Excel, run Reports: refused, `locked_files` names it, Altium not called.
 3. All outputs of Reports off, run: "No file was written or changed".
 4. Reports release managed: `files_written` under the project's output path.
+
+## Wave 2
+
+**P9, multi-board.** Scratch copy of a multi-board project, `MCP_Test_...`.
+
+1. `get_erc_violations(project_path=<the .PrjMbd>)`: refused, names `get_multiboard_data`.
+2. **User**: in the schematic, import a harness project for one harness connection (Altium writes
+   `HarnessDesignator`), save all. `get_multiboard_data`: `matched_by` is `harness_designator`.
+3. **User**: rename a net on one PCB of the project, Design > Import Changes on the multi-board
+   schematic, leave the conflict unresolved, save. `conflicts` lists the pin with both names and
+   there is a `net_conflict` issue.

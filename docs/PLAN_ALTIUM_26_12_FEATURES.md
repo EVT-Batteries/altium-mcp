@@ -137,7 +137,7 @@ continues from it.
 | 2 Reading | P6 | W1 - W5 | `harness_parser.py`, `harness_check.py`, `harness_routing.py` | Opus | regression | open |
 | 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | open |
 | 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | open |
-| 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | open |
+| 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, live open |
 | 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | open |
 | 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | open |
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | open |
