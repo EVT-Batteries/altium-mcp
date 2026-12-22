@@ -640,6 +640,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   notes get new element ids where the target has them already, a split BOM's page group a free
   number. A copy with board region fills is refused. That Draftsman draws added style definitions
   is not tested live yet.
+- **D57 Output jobs are checked on disk (P5, `output_check.py`)**: a generated-files container that
+  wrote nothing is a failure, but only where Altium's code settles which folder it writes to
+  (release managed, or a plain base path); a time stamp, a missing key, an archive or copy output
+  and a shared folder give `output_verified: false`. Not taken: never failing. Altium's own
+  "Status Report.Txt" does not count as an output. Locked reports refuse the run only in a
+  container's own folder; not taken: checking the whole project output folder (an unrelated open
+  workbook would block it). The folder rules come from decompiled code, not from a live run.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
