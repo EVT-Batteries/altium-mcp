@@ -40,8 +40,11 @@ async def get_multiboard_data(
 
     It lists the blocks (Custom Parts and child-project modules) with their entries,
     linked library components and pins (pin name = the net name Altium gives it), and
-    the connections (harness, cable, direct) with what each entry mates: a block entry,
-    or another harness's entry through an inline connector pair (with its pin pairs).
+    the connections (harness, cable, direct, wire, wire_group). Harness and cable
+    entries mate a block entry, or another harness's entry through an inline connector
+    pair (with its pin pairs). Direct, wire and wire_group connections list the two block entries
+    they mate in ends; nets are not traced through them (traced: false).
+    child_projects kinds: harness, pcb, multiboard (a nested project, not followed).
     Then it matches every harness connection to a harness project (.PrjHar) of the
     multi-board project by connector part numbers (the library's Mating Part, either
     way), each harness entry to one connector of that project, and traces nets pin by
@@ -49,11 +52,12 @@ async def get_multiboard_data(
     Two harness connections built from the same project are traced as two instances.
 
     issues (severity error / warning / info):
-      dangling_entry - harness entry mating nothing. Altium only joins two harnesses by
+      dangling_entry - harness entry mating nothing (not a System Entry). Altium only joins two harnesses by
         an inline connector made by placing an entry ON a harness line (it splits that
         harness in two); an open harness end cannot be dropped onto another harness.
       unconnected_entry, entry_without_component, component_not_in_library,
-      harness_not_linked (no harness project linked yet), duplicate_title,
+      harness_not_linked (normal unless Altium's beta harness source option is used),
+      duplicate_title,
       no_harness_connector (no connector of the matched project mates the device: wrong
         port, key or part), ambiguous_harness_connector (several identical connectors
         fit: pass entry_map), pin_missing_on_device / pin_missing_on_harness,
@@ -78,8 +82,10 @@ async def get_multiboard_data(
         JSON with summary, project, child_projects, library, blocks, connections,
         inline_links, harness_review (matched_project, entries -> connector or
         candidates), pin_review [{entry, harness, pins [{pin, device, harness, net}],
-        unwired_pins}], system_nets [{harness_nets, devices, unmapped_harness_pins}],
-        issues and (on request) geometry.
+        unwired_pins}], system_nets [{harness_nets, devices, unmapped_harness_pins,
+        system_entries (System Entry ends on the net: it leaves this schematic there, so
+        it is no single_device_net)}], issues and (on request) geometry. An entry marked
+        System Entry has system: true.
     """
     from multiboard import drawing_geometry, find_workspace_prjmbd, review_multiboard
 
@@ -240,11 +246,12 @@ async def edit_multiboard_schematic(
       {"op": "swap_entry_parts", "block": "MOD_5", "entries": ["J3", "J4"]}
           Swap the linked components (and designators) of two entries of a block;
           harnesses stay drawn where they are, so each now mates the other part.
+          Custom Part entries only; refused on a direct or wire connection.
           Use it when a harness is plugged into the wrong one of two connectors.
       {"op": "join_harnesses", "entry": "H_1.Entry_4", "to": "H_5",
        "part": "DTM04-6P", "mate_part": "DTM06-6S", "attach": [x, y],
        "via": [[x, y], ...], "entry_gender": "male"}
-          Make an open harness end an inline connector (part) mated with a new entry
+          (both must be harness connections) Make an open harness end an inline connector (part) mated with a new entry
           of the other harness (mate_part), drawn two grid steps further along the
           end's direction - what Altium does when an entry is placed on a harness
           line. A new branch runs from the new entry's connect position through the

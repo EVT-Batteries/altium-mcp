@@ -208,6 +208,13 @@ def swap_entry_parts(
     if e1 is e2:
         raise MbsEditError("swap_entry_parts needs two different entries")
     for c in doc.logical.get("connections", []):
+        # Direct, wire and wire group connections: one link with pin pairs of
+        # these two entries, which a swap would leave on the wrong entry
+        simple = c.get("entriesConnection") or {}
+        if {simple.get("entry1"), simple.get("entry2")} & {e1["id"], e2["id"]}:
+            raise MbsEditError(
+                f"{block} entries are mated directly by {c['designator']}; not supported"
+            )
         for link in c.get("entriesConnections", []) + c.get(
             "interConnectedEntriesConnections", []
         ):
@@ -218,7 +225,13 @@ def swap_entry_parts(
                 raise MbsEditError(
                     f"{block} entries are mated pin by pin to {c['designator']}; not supported"
                 )
-    c1, c2 = e1.get("linkedComponent"), e2.get("linkedComponent")
+    for entry in (e1, e2):
+        if entry.get("linkedComponent") is None:
+            raise MbsEditError(
+                f"{block}.{_entry_name(entry)} has no linked component (a PCB module "
+                "entry): only its label would change"
+            )
+    c1, c2 = e1["linkedComponent"], e2["linkedComponent"]
     comps = {c["id"]: c for c in b.get("components", [])}
     pins1 = {p["id"] for p in comps.get(c1, {}).get("pins", [])}
     pins2 = {p["id"] for p in comps.get(c2, {}).get("pins", [])}
@@ -674,6 +687,9 @@ def join_harnesses(
     c2 = doc.connection(to)
     if c1 is c2:
         raise MbsEditError("join_harnesses needs two different harnesses")
+    for c in (c1, c2):
+        if c.get("$type") != "__logicalHarnessConnection":
+            raise MbsEditError(f"{c.get('designator')} is not a harness connection")
     e1 = doc.entry(c1, entry_name)
     linked = [
         link

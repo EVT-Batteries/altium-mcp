@@ -2,8 +2,10 @@
 
 A multi-board schematic is a ZIP of JSON files (Altium 26.7):
   logical.json   the connectivity: modules (child PCB / harness projects),
-                 virtualModules (Custom Parts), connections (harness, cable,
-                 direct), each with its components, entries and pin maps
+                 virtualModules (Custom Parts), connections. Harness and cable
+                 connections have components, entries and pin maps; direct,
+                 wire and wire group connections only one entriesConnection
+                 between two block entries
   Pages/*.json   the drawing (rectangles, connection points, lines)
 Object references are integer ids unique in the document. Altium omits
 default values: an entry without entryType is male (1 = female), a missing
@@ -42,7 +44,11 @@ CONNECTION_KINDS = {
     "__logicalHarnessConnection": "harness",
     "__logicalCableConnection": "cable",
     "__logicalDirectConnection": "direct",
+    "__logicalWireConnection": "wire",
+    "__logicalWireGroupConnection": "wire_group",
 }
+# Kinds with no entries of their own: they mate two block entries directly
+SIMPLE_KINDS = ("direct", "wire", "wire_group")
 BLOCK_KEYS = (("module", "modules"), ("custom_part", "virtualModules"))
 # Device pin names that should carry no harness wire
 UNUSED_PIN_NAMES = re.compile(r"^(NC|N/?C|RSVD|RESERVED|UNUSED)\d*$", re.IGNORECASE)
@@ -73,14 +79,16 @@ def parse_prjmbd(path: Path | str) -> dict[str, Any]:
             doc = config.get(section, "DocumentPath", fallback="")
             if doc:
                 documents.append(doc.replace("\\", "/"))
+    # A nested multi-board project is listed, not followed
+    kinds = {".prjhar": "harness", ".prjpcb": "pcb", ".prjmbd": "multiboard"}
     children = [
         {
             "path": str((path.parent / d).resolve()),
             "name": Path(d).stem,
-            "kind": "harness" if d.lower().endswith(".prjhar") else "pcb",
+            "kind": kinds[Path(d).suffix.lower()],
         }
         for d in documents
-        if d.lower().endswith((".prjhar", ".prjpcb"))
+        if Path(d).suffix.lower() in kinds
     ]
     return {
         "path": str(path.resolve()),
@@ -182,6 +190,7 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
                     "part_number": comp["part_number"] if comp else None,
                     "library": comp["library"] if comp else None,
                     "connection_id": e.get("logicalConnection"),
+                    "system": bool(e.get("isSystem")),
                     "pins": pins,
                 }
                 labels[e["id"]] = entry["label"]
@@ -218,6 +227,7 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
                 "label": f"{designator}.{_entry_name(e)}",
                 "gender": "female" if e.get("entryType") == 1 else "male",
                 "inline": bool(e.get("isInterConnection")),
+                "system": bool(e.get("isSystem")),
                 # Components whose pins the entry carries: the inline connector,
                 # or the harness connector assigned to a harness end
                 "inline_part_numbers": [comp["part_number"] for comp in own],
@@ -245,6 +255,7 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
                 "entries": entries,
                 "_mates": c.get("entriesConnections", []),
                 "_inter": c.get("interConnectedEntriesConnections", []),
+                "_simple": c.get("entriesConnection"),
                 "branches": len(c.get("connectionEntriesConnections", [])),
             }
         )
@@ -253,6 +264,14 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
     block_entry_index = {e["id"]: e for b in blocks for e in b["entries"]}
     inline_links: list[dict[str, Any]] = []
     for c in connections:
+        simple = c.pop("_simple")
+        if c["kind"] in SIMPLE_KINDS:
+            ids = [simple["entry1"], simple["entry2"]] if simple else []
+            c["ends"] = [labels.get(i, f"#{i}") for i in ids]
+            c["traced"] = False  # nets are not followed through these yet
+            for own, other in zip(ids, reversed(c["ends"]), strict=True):
+                if own in block_entry_index:
+                    block_entry_index[own]["mated_to"] = other
         for link in c.pop("_mates"):
             for own, other in (
                 (link["entry2"], link["entry1"]),
@@ -425,7 +444,7 @@ def _issues(model: dict[str, Any], db: DbLib | None) -> list[dict[str, str]]:
                     e["label"],
                     f"{e['part_number']} is not in {db.name}",
                 )
-            if not e.get("mated_to") and e["connection_id"] is None:
+            if not (e.get("mated_to") or e["system"]) and e["connection_id"] is None:
                 add("warning", "unconnected_entry", e["label"], "no connection")
     for title, designators in titles.items():
         if len(designators) > 1:
@@ -441,11 +460,11 @@ def _issues(model: dict[str, Any], db: DbLib | None) -> list[dict[str, str]]:
                 "info",
                 "harness_not_linked",
                 c["designator"],
-                "no harness project linked (the harness project takes it with "
-                "Design > Import Changes From <multi-board project>)",
+                "no harness project linked (normal: Altium stores this link only with "
+                "its beta harness source option; harness_review matches by part numbers)",
             )
         for e in c["entries"]:
-            if not e["mates"]:
+            if not (e["mates"] or e["system"]):
                 add(
                     "error",
                     "dangling_entry",
@@ -883,6 +902,13 @@ def _trace(
                 union(*nodes)
 
     mapped = {(lbl.split(".")[0], conn) for lbl, (_, conn) in assigned.items()}
+    # Harness connectors at a System Entry end: their nets leave this schematic
+    system_ends = {
+        (c["designator"], assigned[e["label"]][1]): e["label"]
+        for c in model["connections"]
+        for e in c["entries"]
+        if e["system"] and e["label"] in assigned
+    }
     groups: dict[Any, list[Any]] = defaultdict(list)
     for node in set(parent) | set(device_name):
         groups[find(node)].append(node)
@@ -907,8 +933,17 @@ def _trace(
         net = {"harness_nets": nets, "devices": devices}
         if open_ends:
             net["unmapped_harness_pins"] = open_ends
+        leaves = sorted(
+            {
+                system_ends[(n[1], n[2])]
+                for n in members
+                if n[0] == "h" and (n[1], n[2]) in system_ends
+            }
+        )
+        if leaves:
+            net["system_entries"] = leaves
         system_nets.append(net)
-        if len(devices) == 1 and nets and not open_ends:
+        if len(devices) == 1 and nets and not (open_ends or leaves):
             issues.append(
                 _issue(
                     "warning",

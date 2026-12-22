@@ -474,6 +474,54 @@ class EditTest(unittest.TestCase):
                 {"ODD": ["7", "8"]},
             )
 
+    def refused(self, logical, op, message):
+        _write(self.path, logical)
+        before = self.path.read_bytes()
+        doc = me.MbsDocument(self.path)
+        parsed = json.dumps(doc.json)
+        with self.assertRaisesRegex(me.MbsEditError, message):
+            me.apply_operations(doc, [op], PINS)
+        self.assertEqual(json.dumps(doc.json), parsed)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_swap_refuses_direct_and_wire_connections(self):
+        swap = {"op": "swap_entry_parts", "block": "MOD_1", "entries": ["J1", "J2"]}
+        for kind in ("Direct", "Wire", "WireGroup"):
+            for side in ("entry1", "entry2"):
+                with self.subTest(kind=kind, side=side):
+                    logical = _logical()
+                    logical["connections"].append(
+                        {
+                            "$type": f"__logical{kind}Connection",
+                            "designator": "D_1",
+                            "entriesConnection": {
+                                side: 31,
+                                "physicalConnections": [],
+                                "id": 301,
+                            },
+                            "id": 300,
+                        }
+                    )
+                    self.refused(logical, swap, "D_1.*not supported")
+
+    def test_swap_refuses_entry_without_linked_component(self):
+        swap = {"op": "swap_entry_parts", "block": "MOD_1", "entries": ["J1", "J2"]}
+        for k in (0, 1):
+            with self.subTest(entry=k):
+                logical = _logical()
+                del logical["virtualModules"][0]["entries"][k]["linkedComponent"]
+                self.refused(logical, swap, f"J{k + 1} has no linked component")
+
+    def test_join_refuses_other_connection_kinds(self):
+        for kind in ("Direct", "Wire", "WireGroup", "Cable"):
+            for end in (0, 1):
+                with self.subTest(kind=kind, end=end):
+                    logical = _logical()
+                    logical["connections"][end]["$type"] = f"__logical{kind}Connection"
+                    self.refused(
+                        logical, JOIN, f"H_{end + 1} is not a harness connection"
+                    )
+
     def test_join_refusals(self):
         cases = [
             ({**JOIN, "entry": "H_1.Entry_1"}, "already mates"),

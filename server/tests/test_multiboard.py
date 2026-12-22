@@ -158,6 +158,46 @@ def _logical():
     }
 
 
+def _add_simple(logical, kind, designator, base):
+    """Two PCB modules (no linked component) joined by a direct, wire or wire
+    group connection, which stores one entriesConnection and no entries."""
+    ends = []
+    for k, block in enumerate((f"{designator}_A", f"{designator}_B")):
+        entry, pin = base + 10 * k + 1, base + 10 * k + 2
+        ends.append((entry, pin))
+        logical["modules"].append(
+            {
+                "designator": block,
+                "title": block,
+                "components": [_comp(base + 10 * k, "", [_pin(pin, "1", "SIG")])],
+                "entries": [
+                    {
+                        "logicalConnection": base + 30,
+                        "calculatedDesignator": "J1",
+                        "id": entry,
+                    }
+                ],
+                "entryPinMap": {"map": [{"key": pin, "value": entry}]},
+                "id": base + 10 * k + 3,
+            }
+        )
+    logical["connections"].append(
+        {
+            "$type": kind,
+            "designator": designator,
+            "entriesConnection": {
+                "entry1": ends[0][0],
+                "entry2": ends[1][0],
+                "physicalConnections": [
+                    {"pinPair": {"pin1": ends[0][1], "pin2": ends[1][1]}, "id": base + 31}
+                ],
+                "id": base + 32,
+            },
+            "id": base + 30,
+        }
+    )
+
+
 def _db():
     rows = {
         "DEV_A": {"Mating Part": "HDR_A_MATE", "Manufacturer Part Number 1": "DEVA-1"},
@@ -283,6 +323,93 @@ class MultiboardTest(unittest.TestCase):
         self.assertNotIn(("harness_not_linked", "H_2"), types)
         self.assertNotIn("pin_review", result)
         self.assertEqual(result["blocks"][0]["entries"][0]["pin_count"], 2)
+
+    def test_direct_and_wire_connections_have_both_ends(self):
+        logical = _logical()
+        kinds = {
+            "DIR_1": ("__logicalDirectConnection", "direct", 500),
+            "W_1": ("__logicalWireConnection", "wire", 600),
+            "WG_1": ("__logicalWireGroupConnection", "wire_group", 700),
+        }
+        for designator, (kind, _, base) in kinds.items():
+            _add_simple(logical, kind, designator, base)
+        self.write_mbs(logical)
+        result = self.review()
+        connections = {c["designator"]: c for c in result["connections"]}
+        blocks = {e["label"]: e for b in result["blocks"] for e in b["entries"]}
+        for designator, (_, kind, _) in kinds.items():
+            a, b = f"{designator}_A.J1", f"{designator}_B.J1"
+            c = connections[designator]
+            self.assertEqual((c["kind"], c["ends"], c["traced"]), (kind, [a, b], False))
+            self.assertEqual((blocks[a]["mated_to"], blocks[b]["mated_to"]), (b, a))
+        # Not traced is neither an open pin nor an issue
+        wheres = " ".join(i["where"] for i in result["issues"])
+        for designator in kinds:
+            self.assertNotIn(designator, wheres)
+        self.assertNotIn("traced", connections["H_1"])
+
+    def test_system_entry_ends_are_not_reported_open(self):
+        logical = _logical()
+        logical["connections"][0]["entries"][2]["isSystem"] = True
+        logical["virtualModules"][0]["entries"][1]["isSystem"] = True
+        self.write_mbs(logical)
+        result = self.review()
+        types = self.issue_types(result)
+        self.assertNotIn(("dangling_entry", "H_1.Entry_3"), types)
+        self.assertNotIn(("unconnected_entry", "MOD_1.J2"), types)
+        self.assertTrue(result["connections"][0]["entries"][2]["system"])
+        self.assertTrue(result["blocks"][0]["entries"][1]["system"])
+        self.assertFalse(result["blocks"][0]["entries"][0]["system"])
+
+    def test_net_leaving_through_system_entry_is_not_single_device(self):
+        logical = _logical()
+        # H_2's end toward MOD_2 becomes a system end with its connector assigned
+        h2 = logical["connections"][1]
+        h2["entries"][0]["isSystem"] = True
+        h2["entriesConnections"] = []
+        logical["virtualModules"][1]["entries"] = []
+        comp = _comp(240, "HDR_B_MATE", [_pin(241, "1", "1")])
+        comp["designator"] = "P1"
+        h2["components"].append(comp)
+        h2["entryPinMap"]["map"].append({"key": 241, "value": 220})
+        self.write_mbs(logical)
+        result = self.review(harness_map={"H_2": "HAR_B"})
+        net = next(n for n in result["system_nets"] if "H_2:NET_B" in n["harness_nets"])
+        self.assertEqual(net["devices"], ["MOD_1.J1.1 (SIG_A)"])
+        self.assertNotIn(
+            ("single_device_net", "MOD_1.J1.1 (SIG_A)"), self.issue_types(result)
+        )
+        # The same net without the flag is reported
+        h2["entries"][0].pop("isSystem")
+        self.write_mbs(logical)
+        result = self.review(harness_map={"H_2": "HAR_B"})
+        self.assertIn(
+            ("single_device_net", "MOD_1.J1.1 (SIG_A)"), self.issue_types(result)
+        )
+
+    def test_harness_not_linked_gives_no_impossible_advice(self):
+        issue = next(
+            i for i in self.review()["issues"] if i["type"] == "harness_not_linked"
+        )
+        self.assertNotIn("Import Changes", issue["detail"])
+
+    def test_nested_multiboard_project_is_listed(self):
+        prj = self.mbs.with_suffix(".PrjMbd")
+        (prj.parent / "Sub").mkdir()
+        # The child lists its parent again: listing does not follow it
+        (prj.parent / "Sub" / "Sub.PrjMbd").write_text(
+            "[Document1]\nDocumentPath=..\\Sys.PrjMbd\n", encoding="utf-8"
+        )
+        prj.write_text(
+            prj.read_text(encoding="utf-8")
+            + "\n[Document4]\nDocumentPath=Sub\\Sub.PrjMbd\n",
+            encoding="utf-8",
+        )
+        result = self.review()
+        self.assertEqual(
+            [(c["name"], c["kind"]) for c in result["child_projects"]],
+            [("HAR_A", "harness"), ("HAR_B", "harness"), ("Sub", "multiboard")],
+        )
 
     def test_matches_projects_and_traces_through_inline_pair(self):
         result = self.review()
