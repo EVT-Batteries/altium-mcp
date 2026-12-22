@@ -706,6 +706,11 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   connection matrix, so they are listed "by connection" and single pairs in `connections_off`. A file
   without a `[Design]` section is no project file: modes unknown. The modified flag is read before the
   compile, which can set it itself. Seven kinds nothing in Altium checks any more are left out.
+- **D70 A drawing says whether it is out of date (P8, `harness_drawing_sync.py`)**: judged on the data
+  each table prints, shown columns only; not taken: all stored data (it would flag changes no sheet
+  shows). A shown column that cannot be judged is named in `not_compared`. The layout compared is
+  the drawing's own source document; not taken: a file of the same name beside it. A typed-over
+  dimension is an info, since it may be deliberate; a lost anchor is a warning.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

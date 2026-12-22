@@ -125,3 +125,15 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 4. Focus a scratch .PrjMbd, call without a path: refused without a compile, names `get_multiboard_data`.
 5. **User**: on a scratch .PrjPcb set one pair of the connection matrix that is on by default to No
    Report, save. The pair is in `connections_off`, and a clean result has the note.
+
+**P8, drawing against its layout.** Renamed copy of a harness project with an up-to-date .HarDwf
+(wiring list, connection table, BOM, layout view).
+
+1. `get_harness_drawing_data(<copy>.HarDwf)`: `out_of_date.out_of_date` false, no `table_out_of_date`,
+   `layout_data_out_of_date` or `empty_layout_picture`.
+2. Change one bundle length on the .LdrDoc with `edit_harness_layout`, repeat 1:
+   `layout_data_out_of_date` names the bundle; table rows with the field length only for wires on it with a
+   calculated length.
+3. `import_harness_changes` on the .HarDwf, repeat 1: false again. This one checks our reading against what
+   Altium writes.
+4. **User**: type over one dimension in Draftsman, save: `dimension_overridden`.
