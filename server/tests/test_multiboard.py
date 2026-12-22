@@ -245,7 +245,7 @@ HARNESS = {
 }
 
 
-class MultiboardTest(unittest.TestCase):
+class _Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         tmp = Path(self.tmp.name)
@@ -287,6 +287,7 @@ class MultiboardTest(unittest.TestCase):
     def issue_types(self, result):
         return {(i["type"], i["where"]) for i in result["issues"]}
 
+class MultiboardTest(_Fixture):
     def test_parse_labels_mates_and_inline_pairs(self):
         model = mb.parse_mbsdoc(self.mbs)
         self.assertEqual(model["page_count"], 1)
@@ -340,9 +341,9 @@ class MultiboardTest(unittest.TestCase):
         for designator, (_, kind, _) in kinds.items():
             a, b = f"{designator}_A.J1", f"{designator}_B.J1"
             c = connections[designator]
-            self.assertEqual((c["kind"], c["ends"], c["traced"]), (kind, [a, b], False))
+            self.assertEqual((c["kind"], c["ends"], c["traced"]), (kind, [a, b], True))
             self.assertEqual((blocks[a]["mated_to"], blocks[b]["mated_to"]), (b, a))
-        # Not traced is neither an open pin nor an issue
+        # A straight connection is no issue
         wheres = " ".join(i["where"] for i in result["issues"])
         for designator in kinds:
             self.assertNotIn(designator, wheres)
@@ -504,7 +505,557 @@ class MultiboardTest(unittest.TestCase):
         )
 
 
+def _pcb(designator, base, entries, comment="DEV_A"):
+    """A PCB module: entries is {name: [nets]}; one connector component per entry,
+    named by its comment, with no linked component (as Altium stores PCB modules)."""
+    comps, ents, links = [], [], []
+    for k, (name, nets) in enumerate(entries.items()):
+        entry, comp = base + 100 * k + 1, base + 100 * k + 2
+        pins = []
+        for n, net in enumerate(nets):
+            pid = base + 100 * k + 10 + n
+            pin = _pin(pid, str(n + 1), net)
+            pins.append(pin)
+            links.append({"key": pid, "value": entry})
+        comps.append(
+            {
+                "designator": f"J{k + 1}",
+                "comment": comment,
+                "pins": pins,
+                "parameters": [{"name": "SourceId", "value": "x", "id": comp + 5000}],
+                "id": comp,
+            }
+        )
+        ents.append({"calculatedDesignator": name, "logicalConnection": 9, "id": entry})
+    return {
+        "designator": designator,
+        "components": comps,
+        "entries": ents,
+        "entryPinMap": {"map": links},
+        "id": base,
+    }
+
+
+def _pin_id(base, entry_index, number):
+    return base + 100 * entry_index + 9 + number
+
+
+def _entry_id(base, entry_index):
+    return base + 100 * entry_index + 1
+
+
+def _link(entry1, entry2, pairs):
+    return {
+        "entry1": entry1,
+        "entry2": entry2,
+        "physicalConnections": [
+            {"pinPair": {"pin1": a, "pin2": b}, "id": 90000 + i}
+            for i, (a, b) in enumerate(pairs)
+        ],
+        "id": entry1 * 7 + entry2,
+    }
+
+
+def _direct(designator, link, cid, kind="__logicalDirectConnection"):
+    return {"$type": kind, "designator": designator, "entriesConnection": link, "id": cid}
+
+
+def _chain():
+    """A.J1 -direct- B.J1, B.J2 -wire- C.J1. B's board joins J1.1 and J2.1 (net N1);
+    every board also has a pin on a net called SAME that goes nowhere outside."""
+    return {
+        "modules": [
+            _pcb("A", 1000, {"J1": ["TX", "SAME"]}),
+            _pcb("B", 2000, {"J1": ["N1", "SAME"], "J2": ["N1", "OTHER"]}),
+            _pcb("C", 3000, {"J1": ["RX", "SAME"]}),
+        ],
+        "connections": [
+            _direct(
+                "D1",
+                _link(
+                    _entry_id(1000, 0),
+                    _entry_id(2000, 0),
+                    [(_pin_id(1000, 0, 1), _pin_id(2000, 0, 1))],
+                ),
+                500,
+            ),
+            _direct(
+                "W1",
+                _link(
+                    _entry_id(2000, 1),
+                    _entry_id(3000, 0),
+                    [
+                        (_pin_id(2000, 1, 1), _pin_id(3000, 0, 1)),
+                        (_pin_id(2000, 1, 2), -1000),
+                        (_pin_id(3000, 0, 2), None),
+                    ],
+                ),
+                501,
+                "__logicalWireConnection",
+            ),
+        ],
+    }
+
+
+def _cable(internal=True):
+    """A.J1 -cable CB- B.J1; inside the cable pin 1 goes to pin 2."""
+    ends = [
+        _comp(400, "PLUG", [_pin(401, "1", "1"), _pin(402, "2", "2")]),
+        _comp(410, "PLUG", [_pin(411, "1", "1"), _pin(412, "2", "2")]),
+    ]
+    a, b = _entry_id(1000, 0), _entry_id(2000, 0)
+    pa, pb = _pin_id(1000, 0, 1), _pin_id(2000, 0, 2)
+    inner = {
+        "entry1": 420,
+        "entry2": 421,
+        "physicalConnections": [{"pinPair": {"pin1": 401, "pin2": 412}, "id": 431}]
+        if internal
+        else [],
+        "id": 430,
+    }
+    return {
+        "modules": [
+            _pcb("A", 1000, {"J1": ["SIG", "X"]}),
+            _pcb("B", 2000, {"J1": ["Y", "OUT"]}),
+        ],
+        "connections": [
+            {
+                "$type": "__logicalCableConnection",
+                "designator": "CB",
+                "components": ends,
+                "entries": [
+                    {"definedDesignator": "E1", "id": 420},
+                    {"definedDesignator": "E2", "id": 421},
+                ],
+                "entryPinMap": {
+                    "map": [
+                        {"key": k, "value": v}
+                        for k, v in ((401, 420), (402, 420), (411, 421), (412, 421))
+                    ]
+                },
+                "entriesConnections": [
+                    _link(a, 420, [(pa, 401)]),
+                    _link(b, 421, [(pb, 412)]),
+                ],
+                "connectionEntriesConnections": [inner],
+                "id": 9,
+            }
+        ],
+    }
+
+
+class PinTraceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mbs = Path(self.tmp.name) / "Sys.MbsDoc"
+        patcher = patch("multiboard.find_dblib", return_value=None)
+        patcher.start()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(patcher.stop)
+
+    def review(self, logical, **kw):
+        with zipfile.ZipFile(self.mbs, "w") as z:
+            z.writestr("logical.json", json.dumps(logical))
+        return mb.review_multiboard(self.mbs, **kw)
+
+    def test_nets_run_through_direct_and_wire_connections_and_boards(self):
+        result = self.review(_chain())
+        self.assertEqual(
+            [n["devices"] for n in result["system_nets"]],
+            [["A.J1.1 (TX)", "B.J1.1 (N1)", "B.J2.1 (N1)", "C.J1.1 (RX)"]],
+        )
+        # SAME on three boards stays three nets; differing names are no issue
+        self.assertEqual(result["issues"], [])
+        self.assertEqual([c["traced"] for c in result["connections"]], [True, True])
+
+    def test_connection_without_pin_pairs_is_not_traced(self):
+        logical = _chain()
+        logical["connections"][0]["entriesConnection"]["physicalConnections"] = []
+        result = self.review(logical)
+        self.assertFalse(result["connections"][0]["traced"])
+        self.assertEqual(
+            [n["devices"] for n in result["system_nets"]],
+            [["B.J1.1 (N1)", "B.J2.1 (N1)", "C.J1.1 (RX)"]],
+        )
+
+    def test_cable_is_traced_through_its_internal_pin_pairs(self):
+        result = self.review(_cable())
+        self.assertTrue(result["connections"][0]["traced"])
+        self.assertEqual(
+            [n["devices"] for n in result["system_nets"]],
+            [["A.J1.1 (SIG)", "B.J1.2 (OUT)"]],
+        )
+        result = self.review(_cable(internal=False))
+        self.assertFalse(result["connections"][0]["traced"])
+        self.assertEqual(result["system_nets"], [])
+
+    def test_pcb_module_part_comes_from_the_component_comment(self):
+        logical = _chain()
+        logical["modules"][0]["components"][0]["comment"] = "=PartNumber"
+        entries = {
+            e["label"]: e
+            for b in self.review(logical, include_pins=False)["blocks"]
+            for e in b["entries"]
+        }
+        self.assertEqual(
+            (entries["B.J1"]["part_number"], entries["B.J1"]["part_source"]),
+            ("DEV_A", "comment"),
+        )
+        # An unresolved special string is no part number
+        self.assertIsNone(entries["A.J1"]["part_number"])
+
+    def test_comment_part_is_not_reported_missing_from_the_library(self):
+        logical = _chain()
+        logical["modules"][0]["components"][0]["comment"] = "Header"
+        with zipfile.ZipFile(self.mbs, "w") as z:
+            z.writestr("logical.json", json.dumps(logical))
+        with patch("multiboard.load_dblib", return_value=_db()):
+            result = mb.review_multiboard(self.mbs, dblib_path="x.DbLib")
+        self.assertNotIn(
+            "component_not_in_library", [i["type"] for i in result["issues"]]
+        )
+
+    def test_merged_entry_lists_both_parts_and_keeps_pins_apart(self):
+        logical = _chain()
+        a = logical["modules"][0]
+        a["components"].append(
+            {
+                "designator": "J9",
+                "comment": "OTHER",
+                "pins": [_pin(1900, "1", "AUX")],
+                "id": 1901,
+            }
+        )
+        a["entryPinMap"]["map"].append({"key": 1900, "value": _entry_id(1000, 0)})
+        logical["connections"][0]["entriesConnection"]["physicalConnections"].append(
+            {"pinPair": {"pin1": 1900, "pin2": _pin_id(2000, 0, 2)}, "id": 95}
+        )
+        result = self.review(logical)
+        entry = result["blocks"][0]["entries"][0]
+        self.assertTrue(entry["merged"])
+        self.assertEqual(
+            [(c["designator"], c["comment"]) for c in entry["components"]],
+            [("J1", "DEV_A"), ("J9", "OTHER")],
+        )
+        self.assertIsNone(entry["part_number"])
+        devices = [d for n in result["system_nets"] for d in n["devices"]]
+        self.assertIn("A.J1.J9-1 (AUX)", devices)
+        self.assertIn("A.J1.J1-1 (TX)", devices)
+        self.assertNotIn("merged", result["blocks"][1]["entries"][0])
+
+    def test_custom_connection_is_a_block(self):
+        logical = _chain()
+        logical["placeableComponents"] = [logical["modules"].pop(2)]
+        result = self.review(logical)
+        self.assertEqual(result["blocks"][2]["kind"], "custom_connection")
+        self.assertIn("C.J1.1 (RX)", result["system_nets"][0]["devices"])
+
+    def test_stored_conflicts(self):
+        logical = _chain()
+        pid = _pin_id(1000, 0, 1)
+        base = {"$type": "__logicalConflictPinNetName", "object": pid}
+        logical["conflicts"] = [
+            {
+                **base,
+                "oldValue": "OLD",
+                "relatedObjects": [_pin_id(2000, 0, 1)],
+                "id": 7,
+            },
+            {**base, "oldValue": "OLDER", "isResolved": True, "id": 8},
+        ]
+        result = self.review(logical)
+        self.assertEqual(
+            result["conflicts"],
+            [
+                {
+                    "where": "A.J1.1",
+                    "resolved": False,
+                    "old_net": "OLD",
+                    "net": "TX",
+                    "related": ["B.J1.1"],
+                },
+                {"where": "A.J1.1", "resolved": True, "old_net": "OLDER", "net": "TX"},
+            ],
+        )
+        self.assertEqual(
+            [(i["type"], i["severity"], i["where"]) for i in result["issues"]],
+            [("net_conflict", "warning", "A.J1.1")],
+        )
+
+    def test_parameters_gender_and_termination(self):
+        logical = _logical()
+        logical["parameters"] = [{"name": "Title", "value": "Sys", "id": 1}]
+        logical["virtualModules"][0]["parameters"] = [
+            {"name": "Rack", "value": "2", "id": 2}
+        ]
+        logical["virtualModules"][0]["entries"][0]["entryType"] = 1
+        ends = logical["connections"][0]["entries"]
+        ends[0]["terminationType"] = 0
+        ends[0]["parameters"] = [
+            {"name": mb.TERMINATION_PARAMETER, "value": "CrimpFerrule", "id": 3}
+        ]
+        model = self.review(logical, include_pins=False)
+        self.assertEqual(model["parameters"], {"Title": "Sys"})
+        block = model["blocks"][0]
+        self.assertEqual(block["parameters"], {"Rack": "2"})
+        self.assertEqual([e["gender"] for e in block["entries"]], ["female", "male"])
+        h1 = model["connections"][0]["entries"]
+        self.assertEqual(h1[0]["termination"], "CrimpFerrule")
+        self.assertNotIn("parameters", h1[0])
+        self.assertEqual(h1[1]["termination"], "Connector")
+
+
+class BoardJoinTest(_Fixture):
+    """A PCB module's own nets join pins for the net list, and hide nothing."""
+
+    def test_nested_multiboard_module_is_not_joined_by_name(self):
+        nested = _pcb("S", 2000, {"J1": ["GND"], "J2": ["GND"]})
+        nested["source"] = {"sourceProject": "Sub.PrjMbd"}
+        logical = {
+            "modules": [
+                _pcb("A", 1000, {"J1": ["X"]}),
+                nested,
+                _pcb("B", 3000, {"J1": ["Y"]}),
+            ],
+            "connections": [
+                _direct(
+                    name,
+                    _link(
+                        _entry_id(base, 0),
+                        _entry_id(2000, k),
+                        [(_pin_id(base, 0, 1), _pin_id(2000, k, 1))],
+                    ),
+                    500 + k,
+                )
+                for k, (name, base) in enumerate((("D1", 1000), ("D2", 3000)))
+            ],
+        }
+        self.write_mbs(logical)
+        self.assertEqual(
+            sorted(n["devices"] for n in self.review()["system_nets"]),
+            [["A.J1.1 (X)", "S.J1.1 (GND)"], ["B.J1.1 (Y)", "S.J2.1 (GND)"]],
+        )
+
+    def test_board_net_alone_is_no_system_net(self):
+        self.write_mbs(
+            {"modules": [_pcb("A", 1000, {"J1": ["GND"], "J2": ["GND"]})]}
+        )
+        self.assertEqual(self.review()["system_nets"], [])
+
+    def open_wire(self):
+        """A harness from A.J1 whose wire ends nowhere; A.J1 and A.J2 share PWR,
+        and A.J2 plugs straight into board B."""
+        self.harness = {**HARNESS, "HAR_A": HARNESS["HAR_A"][:1]}
+        a = _pcb("A", 1000, {"J1": ["PWR"], "J2": ["PWR"]})
+        return {
+            "modules": [a, _pcb("B", 2000, {"J1": ["IN"]}, comment="OTHER")],
+            "connections": [
+                _direct(
+                    "D1",
+                    _link(
+                        _entry_id(1000, 1),
+                        _entry_id(2000, 0),
+                        [(_pin_id(1000, 1, 1), _pin_id(2000, 0, 1))],
+                    ),
+                    500,
+                ),
+                {
+                    "$type": "__logicalHarnessConnection",
+                    "designator": "H_1",
+                    "entries": [{"definedDesignator": "E1", "id": 600}],
+                    "entriesConnections": [_link(_entry_id(1000, 0), 600, [])],
+                    "id": 9,
+                },
+            ],
+        }
+
+    def test_board_join_does_not_hide_an_open_harness_wire(self):
+        self.write_mbs(self.open_wire())
+        result = self.review()
+        self.assertIn(("single_device_net", "A.J1.1 (PWR)"), self.issue_types(result))
+        # The net list still shows the whole net
+        self.assertEqual(
+            [n["devices"] for n in result["system_nets"]],
+            [["A.J1.1 (PWR)", "A.J2.1 (PWR)", "B.J1.1 (IN)"]],
+        )
+
+    def test_repeated_pin_number_does_not_hide_an_open_harness_wire(self):
+        logical = self.open_wire()
+        a = logical["modules"][0]
+        a["components"][0]["pins"].append(_pin(1900, "1", "AUX"))
+        a["entryPinMap"]["map"].append({"key": 1900, "value": _entry_id(1000, 0)})
+        self.write_mbs(logical)
+        # Two pads with one number are one place on the connector, not two devices
+        self.assertIn(
+            "single_device_net", [t for t, _ in self.issue_types(self.review())]
+        )
+
+    def test_repeated_pin_number_in_one_component_keeps_both_nets(self):
+        logical = self.open_wire()
+        a = logical["modules"][0]
+        a["components"][0]["pins"].append(_pin(1900, "1", "AUX"))
+        a["entryPinMap"]["map"].append({"key": 1900, "value": _entry_id(1000, 0)})
+        self.write_mbs(logical)
+        result = self.review()
+        nets = [n["devices"] for n in result["system_nets"]]
+        # One harness pin number: the harness wire lands on both device pins
+        self.assertEqual(
+            nets,
+            [
+                [
+                    "A.J1.1 (PWR)",
+                    "A.J1.1#2 (AUX)",
+                    "A.J2.1 (PWR)",
+                    "B.J1.1 (IN)",
+                ]
+            ],
+        )
+        # Without the harness the two pins are two nets, as the board has them
+        a["components"][0]["pins"].append(_pin(1910, "1", "OTHER"))
+        a["entryPinMap"]["map"].append({"key": 1910, "value": _entry_id(1000, 0)})
+        b = _pcb("C", 3000, {"J1": ["X", "Y"]})
+        logical = {
+            "modules": [a, b],
+            "connections": [
+                _direct(
+                    "D2",
+                    _link(
+                        _entry_id(1000, 0),
+                        _entry_id(3000, 0),
+                        [(1900, _pin_id(3000, 0, 1)), (1910, _pin_id(3000, 0, 2))],
+                    ),
+                    501,
+                )
+            ],
+        }
+        self.write_mbs(logical)
+        self.assertEqual(
+            sorted(n["devices"] for n in self.review()["system_nets"]),
+            [
+                ["A.J1.1#2 (AUX)", "C.J1.1 (X)"],
+                ["A.J1.1#3 (OTHER)", "C.J1.2 (Y)"],
+            ],
+        )
+
+    def test_merged_entry_is_not_harness_traced_and_the_far_end_is_not_open(self):
+        logical = _logical()
+        block = logical["virtualModules"][0]
+        block["components"].append(_comp(900, "DEV_C", [_pin(901, "1", "AUX")]))
+        block["entryPinMap"]["map"].append({"key": 901, "value": 30})
+        self.write_mbs(logical)
+        result = self.review()
+        types = self.issue_types(result)
+        self.assertIn(("merged_entry_not_traced", "MOD_1.J1"), types)
+        self.assertNotIn("single_device_net", [t for t, _ in types])
+        net = next(n for n in result["system_nets"] if "H_2:NET_B" in n["harness_nets"])
+        self.assertIn("H_1:P1.1", net["unmapped_harness_pins"])
+
+    def test_net_into_an_untraced_cable_is_not_single_device(self):
+        logical = _logical()
+        cable = logical["connections"][1]
+        cable["$type"] = "__logicalCableConnection"
+        cable["entriesConnections"] = []
+        logical["virtualModules"].pop()
+        self.write_mbs(logical)
+        result = self.review()
+        self.assertNotIn(
+            "single_device_net", [t for t, _ in self.issue_types(result)]
+        )
+        net = next(n for n in result["system_nets"] if "H_1:NET_A" in n["harness_nets"])
+        self.assertEqual(net["not_followed"], ["H_2"])
+
+    def test_crimp_end_without_a_connector_is_only_info(self):
+        logical = _logical()
+        logical["virtualModules"][1]["components"][0]["parameters"][0]["value"] = (
+            "DEV_A"
+        )
+        end = logical["connections"][1]["entries"][0]
+        for termination, severity in (("Connector", "error"), ("CrimpFerrule", "info")):
+            end["parameters"] = [
+                {"name": mb.TERMINATION_PARAMETER, "value": termination, "id": 3}
+            ]
+            self.write_mbs(logical)
+            result = self.review(harness_map={"H_2": "HAR_B"})
+            self.assertEqual(
+                [
+                    i["severity"]
+                    for i in result["issues"]
+                    if i["type"] == "no_harness_connector"
+                ],
+                [severity],
+            )
+
+
+class HarnessDesignatorTest(_Fixture):
+    """Harness project to harness connection by the project parameter."""
+
+    def designate(self, **projects):
+        for name, value in projects.items():
+            prj = Path(self.tmp.name) / name / f"{name}.PrjHar"
+            prj.write_text(
+                "[Design]\n\n[Parameter1]\nName=Other\nValue=1\n\n"
+                f"[Parameter2]\nName=HarnessDesignator\nValue={value}\n",
+                encoding="utf-8",
+            )
+
+    def row(self, result, connection):
+        return next(
+            r for r in result["harness_review"] if r["connection"] == connection
+        )
+
+    def test_designator_wins_where_part_numbers_cannot_decide(self):
+        self.harness = {**HARNESS, "HAR_B": HARNESS["HAR_A"]}
+        self.assertIsNone(self.row(self.review(), "H_1")["matched_project"])
+        self.designate(HAR_B="H_1")
+        result = self.review()
+        row = self.row(result, "H_1")
+        self.assertEqual(
+            (row["matched_project"], row["matched_by"]), ("HAR_B", "harness_designator")
+        )
+        self.assertNotIn("harness_designator", str(self.issue_types(result)))
+        self.assertEqual(
+            [c.get("harness_designator") for c in result["child_projects"]],
+            [None, "H_1"],
+        )
+
+    def test_harness_map_still_wins(self):
+        self.designate(HAR_B="H_1")
+        row = self.row(self.review(harness_map={"H_1": "HAR_A"}), "H_1")
+        self.assertEqual(
+            (row["matched_project"], row["matched_by"]), ("HAR_A", "harness_map")
+        )
+
+    def test_two_projects_with_one_designator_fall_back_to_parts(self):
+        self.designate(HAR_A="H_1", HAR_B="H_1")
+        result = self.review()
+        self.assertIn(("harness_designator_clash", "H_1"), self.issue_types(result))
+        row = self.row(result, "H_1")
+        self.assertEqual(
+            (row["matched_project"], row["matched_by"]), ("HAR_A", "part_numbers")
+        )
+
+    def test_designator_against_the_part_numbers_is_reported(self):
+        self.designate(HAR_B="H_1")
+        result = self.review()
+        self.assertEqual(self.row(result, "H_1")["matched_project"], "HAR_B")
+        self.assertIn(("harness_designator_mismatch", "H_1"), self.issue_types(result))
+
+
 class MultiboardToolTest(unittest.IsolatedAsyncioTestCase):
+    async def test_erc_refusal_for_multiboard_says_why(self):
+        import main
+
+        with patch.object(main.altium_bridge, "execute_command") as bridge:
+            data = json.loads(
+                await main.get_erc_violations(
+                    None, project_path="C:/nope/Sys.PrjMbd"
+                )
+            )
+        bridge.assert_not_called()
+        self.assertFalse(data["success"])
+        for words in ("apart from a compile", "Custom Parts", "get_multiboard_data"):
+            self.assertIn(words, data["error"])
+
     async def test_tool_rejects_other_files(self):
         import multiboard_tools
 

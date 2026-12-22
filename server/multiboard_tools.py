@@ -38,29 +38,43 @@ async def get_multiboard_data(
     Read and review an Altium multi-board schematic (.MbsDoc) against its harness
     projects; read-only, works without Altium on the SAVED files.
 
-    It lists the blocks (Custom Parts and child-project modules) with their entries,
-    linked library components and pins (pin name = the net name Altium gives it), and
-    the connections (harness, cable, direct, wire, wire_group). Harness and cable
-    entries mate a block entry, or another harness's entry through an inline connector
-    pair (with its pin pairs). Direct, wire and wire_group connections list the two block entries
-    they mate in ends; nets are not traced through them (traced: false).
-    child_projects kinds: harness, pcb, multiboard (a nested project, not followed).
-    Then it matches every harness connection to a harness project (.PrjHar) of the
-    multi-board project by connector part numbers (the library's Mating Part, either
-    way), each harness entry to one connector of that project, and traces nets pin by
-    pin from device pin to device pin through the harness wires and inline connectors.
+    It lists the blocks (Custom Parts, child-project modules, custom_connection
+    placed components) with their entries (gender, system, parameters), linked
+    library components and pins (pin name = the net name Altium gives it), and the
+    connections (harness, cable, direct, wire, wire_group). Harness and cable
+    entries (termination: Connector, CrimpFerrule or WireTermination) mate a block
+    entry, or another harness's entry through an inline connector pair (with its pin
+    pairs). Direct, wire and wire_group connections list the two block entries they
+    mate in ends. A PCB module entry's part_number is its component's comment
+    (part_source: comment); a merged entry has merged and components.
+    child_projects kinds: harness (harness_designator: its HarnessDesignator
+    parameter), pcb, multiboard (a nested project, not followed). conflicts: the net
+    name conflicts Altium stored (where, old_net, net, resolved). Different net
+    names on two mated pins are normal and not reported.
+    Each harness connection is matched to a harness project (.PrjHar) of the
+    multi-board project (matched_by: harness_map, harness_designator or
+    part_numbers = the library's Mating Part, either way), each harness entry to one
+    connector of that project. Nets are traced pin by pin from device pin to device
+    pin through the harness wires, inline connectors, the pin pairs of direct, wire,
+    wire group and cable connections (traced: false where none are stored) and
+    across a PCB module (same net name on the same board only).
     Two harness connections built from the same project are traced as two instances.
 
     issues (severity error / warning / info):
-      dangling_entry - harness entry mating nothing (not a System Entry). Altium only joins two harnesses by
-        an inline connector made by placing an entry ON a harness line (it splits that
-        harness in two); an open harness end cannot be dropped onto another harness.
-      unconnected_entry, entry_without_component, component_not_in_library,
+      dangling_entry - harness entry mating nothing (not a System Entry). Altium only
+        joins two harnesses by an inline connector made by placing an entry ON a
+        harness line (it splits that harness in two); an open harness end cannot be
+        dropped onto another harness.
+      net_conflict (unresolved stored conflict), harness_designator_clash (two
+      projects name one connection), harness_designator_mismatch (the part numbers
+      fit another project better), unconnected_entry, entry_without_component,
+      component_not_in_library,
       harness_not_linked (normal unless Altium's beta harness source option is used),
       duplicate_title,
       no_harness_connector (no connector of the matched project mates the device: wrong
-        port, key or part), ambiguous_harness_connector (several identical connectors
-        fit: pass entry_map), pin_missing_on_device / pin_missing_on_harness,
+        port, key or part; info on a crimp / wire termination end),
+      ambiguous_harness_connector (several identical connectors fit: pass entry_map),
+      pin_missing_on_device / pin_missing_on_harness, merged_entry_not_traced,
       wired_to_unused_pin (harness wire on a device pin named NC / RSVD),
       single_device_net (a wired net that reaches no other device pin, with every
         harness connector on it mapped).
@@ -79,12 +93,13 @@ async def get_multiboard_data(
             routes.
 
     Returns:
-        JSON with summary, project, child_projects, library, blocks, connections,
-        inline_links, harness_review (matched_project, entries -> connector or
-        candidates), pin_review [{entry, harness, pins [{pin, device, harness, net}],
+        JSON with summary, project, parameters, child_projects, library, blocks,
+        connections, inline_links, conflicts, harness_review (matched_project,
+        matched_by, entries -> connector or candidates), pin_review [{entry, harness, pins [{pin, device, harness, net}],
         unwired_pins}], system_nets [{harness_nets, devices, unmapped_harness_pins,
         system_entries (System Entry ends on the net: it leaves this schematic there, so
-        it is no single_device_net)}], issues and (on request) geometry. An entry marked
+        it is no single_device_net), not_followed (connections the net enters that
+        could not be traced)}], issues and (on request) geometry. An entry marked
         System Entry has system: true.
     """
     from multiboard import drawing_geometry, find_workspace_prjmbd, review_multiboard

@@ -9806,6 +9806,15 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
              [{level, type, detail}]. total, fatal, errors and warnings
              count the violations that are not suppressed.
     """
+    if project_path.lower().endswith(".prjmbd"):
+        return json.dumps({"success": False, "error": (
+            "Multi-board projects are not checked here: Altium's multi-board "
+            "checks run apart from a compile (so a compile would report a false "
+            "'no violations') and do not cover Custom Parts. Use "
+            "get_multiboard_data: its issues list open and unmatched entries, "
+            "stored net name conflicts, harness matching and pin mismatches "
+            "and single-device nets."
+        )})
     project_path, error = _project_path(project_path)
     if error:
         return json.dumps({"success": False, "error": error})
