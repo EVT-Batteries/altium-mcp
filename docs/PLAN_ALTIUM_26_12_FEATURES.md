@@ -187,8 +187,8 @@ close a project by script. Stop on `executor_wedged` or "not executed" and ask t
 | Q14 | Pump with a hung command, hand-assigned bundle, shown view without a picture (HANDOVER Next Steps) | As described there | present, last one may crash Altium |
 
 Tests marked *present* or needing the user's hands are collected and done with the user at the
-end; they block no other package. Afterwards the 27-step regression of [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md);
-put its driver into the skill's `scripts/` when wave 1 starts.
+end; they block no other package. Afterwards the regression of [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md)
+with `scripts/regression.py` of the skill `altium-mcp-development`.
 
 ## 6. Not possible, and why
 

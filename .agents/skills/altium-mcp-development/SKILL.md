@@ -162,6 +162,10 @@ before "fixing" them (e.g. every cavity component is written twice with the same
 parameters appear twice; text with non-ASCII exists in a plain and a `%UTF8%` field). Script API,
 bridge and layout findings that are not file format: `references/altium-api-findings.md`.
 
+Before a merge that touches the bridge or several tools, run the whole path once on scratch copies:
+`scripts/regression.py` (`setup`, `run`, `compare`; usage in its header) calls 31 tool steps in
+sequence, stops at the first wedge, and compares the answers of two checkouts.
+
 Finally, for anything visual (routing, labels, graphics) take a screenshot of the scratch document
 (`get_screenshot(view_type="sch", document_path=...)`) and look at it.
 
