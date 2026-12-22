@@ -318,6 +318,42 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         return data["documents"][0]
 
+    async def test_no_drawing_is_imported_when_one_would_lose_closed_beta_objects(self):
+        second = self.layout.with_name("Second.LdrDoc")
+        write_wirdoc(self.layout, harness(layout=True).records)
+        write_wirdoc(second, [*harness(layout=True).records, {"RECORD": 150, "UniqueID": "DYN"}])
+        with self.project.open("a", encoding="utf-8") as f:
+            f.write("\n[Document5]\nDocumentPath=Second.LdrDoc\n")
+        data = json.loads(await harness_tools.import_harness_changes(None, str(self.project)))
+        self.assertFalse(data["success"])
+        self.assertIn("1 dynamic_symbol", data["error"])
+        self.assertIn("allow_closed_beta_loss", data["error"])
+        self.assertEqual([Path(d["document"]).name for d in data["documents"]], ["Second.LdrDoc"])
+        self.mock_bridge.assert_not_awaited()
+        self.assertEqual((self.open_scripts, self.scripts()), ([], []))
+
+        self.mock_bridge.return_value = {"success": False, "error": "asked Altium"}
+        data = json.loads(await harness_tools.import_harness_changes(
+            None, str(self.project), allow_closed_beta_loss=True))
+        self.assertEqual([d["error"] for d in data["documents"][:2]], ["asked Altium"] * 2)
+
+    async def test_dropped_3d_models_are_a_warning_when_the_import_ends_in_an_error(self):
+        """Saved, but the layout still differs from the wiring diagrams."""
+        before = {**_layout(), "embedded_3d_models": {"count": 2, "of": []}}
+        self.mock_bridge.side_effect = [_opened()]
+        self.mock_script.side_effect = [IMPORTED, SAVED] * 2
+        self.mock_gaps.return_value = ["W1"]
+
+        def saved_file(_path):
+            return _layout() if "save" in self.scripts() else before
+
+        with patch("harness_tools.parse_ldrdoc", side_effect=saved_file):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+        (doc,) = data["documents"]
+        self.assertFalse(doc["success"])
+        self.assertIn("still differs", doc["error"])
+        self.assertIn("dropped 2 of 2", " ".join(doc.get("warnings", [])))
+
     async def test_import_names_every_change_and_ends_up_to_date(self):
         saved = harness(layout=True)
         saved.find("C1")["DesignItemId"] = "CABLE-B"
@@ -371,7 +407,9 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         doc = data["documents"][0]
         self.assertEqual(doc["pin_repair"]["connection_point_pins_synced"], 2)
         self.assertEqual(doc["unassigned_pins"], {})
-        repair.assert_awaited_once_with(None, str(self.layout.resolve()))
+        repair.assert_awaited_once_with(
+            None, str(self.layout.resolve()), allow_closed_beta_loss=True
+        )
         self.assertNotIn("closed", doc)
 
     async def test_repair_names_the_pins_of_a_split_connector(self):
@@ -409,6 +447,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         repair.assert_awaited_once_with(
             None,
             str(self.layout.resolve()),
+            allow_closed_beta_loss=True,
             connection_points=[
                 {"unique_id": "UCP1", "pins": {"UJ1": ["1"]}},
                 {"unique_id": "UCP2", "pins": {"UJ1": ["2"]}},

@@ -17,9 +17,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import harness_tools
 import main
+from harness_fixture import write_wirdoc
 
 
 class _Table:
@@ -192,6 +194,39 @@ class TestHook(unittest.TestCase):
             )
         )
         self.edit.assert_not_awaited()
+
+    def test_a_drawing_with_closed_beta_objects_is_left_alone(self):
+        write_wirdoc(self.tmp / "H.LdrDoc", [{"RECORD": 150, "UniqueID": "DYN"}])
+        _, report = self.run_hook(["Manufacturing Data"])
+        self.assertFalse(report["success"])
+        (doc,) = report["documents"]
+        self.assertFalse(doc["success"])
+        self.assertIn("1 dynamic_symbol", doc["error"])
+        # what the reports lack, and the tool that has the argument
+        self.assertIn("Description of 3 coverings / layout labels", doc["error"])
+        self.assertIn("sync_harness_library(allow_closed_beta_loss=True)", doc["error"])
+        self.assertEqual(doc["refreshed"], 0)
+        self.edit.assert_not_awaited()
+
+    def test_dropped_3d_models_are_a_warning(self):
+        def saved_file(_path):
+            left = 0 if self.edit.await_count else 2
+            return {**_layout(), "embedded_3d_models": {"count": left, "of": []}}
+
+        # the last two: a first run saved the drawing, a later one failed
+        for reply in (
+            {"success": True, "saved": True},
+            {"success": False, "saved": False, "error": "not saved"},
+            {"success": False, "error": "no answer"},
+        ):
+            with self.subTest(reply):
+                self.edit.reset_mock()
+                self.edit.return_value = json.dumps(reply)
+                with patch("harness_tools.parse_ldrdoc", side_effect=saved_file):
+                    _, report = self.run_hook(["Manufacturing Data"])
+                self.assertEqual(report["success"], reply["success"])
+                (doc,) = report["documents"]
+                self.assertIn("dropped 2 of 2", " ".join(doc.get("warnings", [])))
 
     def test_a_failed_write_is_reported(self):
         self.edit.return_value = json.dumps({"success": False, "error": "no document"})

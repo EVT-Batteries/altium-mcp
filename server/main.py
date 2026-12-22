@@ -10172,7 +10172,8 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     Manufacturing Data output of a harness project (outjob_path given), the
     project's layout drawings get those descriptions written again first (from
     the database library, else the saved file) and stay open;
-    "layout_descriptions_refreshed" reports it.
+    "layout_descriptions_refreshed" reports it. A drawing whose save would delete
+    closed-beta objects is left as it is; its error says what the reports lack.
 
     Args:
         container_names (list): List of container names to run

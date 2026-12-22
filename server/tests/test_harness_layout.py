@@ -16,8 +16,10 @@ from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import harness_layout  # noqa: E402
+from harness_fixture import write_wirdoc  # noqa: E402
 from harness_layout import (
     _follow_end,
     _wire_length,
@@ -1665,6 +1667,23 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data["success"], data)  # a warning: normal work goes on
             self.assertEqual("dropped 2 of 2" in " ".join(data.get("warnings", [])), dropped)
 
+    async def test_a_drawing_with_closed_beta_objects_is_not_saved(self):
+        import harness_tools
+
+        write_wirdoc(self.doc, [{"RECORD": 150, "UniqueID": "DYN"}])
+        call = {"document_path": str(self.doc),
+                "bundles": [{"designator": "B2", "from": "CP1", "to": "P1"}]}
+        data = json.loads(await harness_tools.edit_harness_layout(None, **call))
+        self.assertFalse(data["success"])
+        self.assertIn("1 dynamic_symbol", data["error"])
+        self.assertIn("allow_closed_beta_loss", data["error"])
+        self.mock_bridge.assert_not_awaited()
+        data = json.loads(
+            await harness_tools.edit_harness_layout(None, allow_closed_beta_loss=True, **call)
+        )
+        self.assertTrue(data["success"], data)
+        self.mock_bridge.assert_awaited_once()
+
     async def test_covering_type_refused_on_an_older_altium(self):
         import harness_tools
 
@@ -2044,6 +2063,87 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
                 "OBJPARAM|UCOV1|Description|Braided Sleeve 12 mm",
             ],
         )
+
+    def _covering_library(self):
+        """A library holding the part of the first covering, with a description."""
+        from csv_dblib import DbLib, DbTable
+
+        row = {"PartNumber": "K-1", "Description": "Sleeve"}
+        table = DbTable(name="parts", key="PartNumber", rows={"K-1": row}, columns=list(row))
+        self.before["coverings"][0].update(part_number="K-1", parameters={})
+        self.after["coverings"][0].update(
+            part_number="K-1", parameters={"Description": "Sleeve"})
+        return DbLib(path=None, name="my.DbLib", tables={"parts": table})
+
+    async def test_dropped_3d_models_are_a_warning_when_a_later_run_fails(self):
+        """The first run saved the drawing, the run writing the descriptions failed."""
+        import harness_tools
+
+        library = self._covering_library()
+        self.before["embedded_3d_models"] = {"count": 2, "of": ["J1"]}
+        self.after["embedded_3d_models"] = {"count": 0, "of": []}
+        call = {"coverings": [
+            {"designator": "COV1", "parameters": {"Size": "12", "Description": "Sleeve"}}]}
+
+        async def edit():
+            return json.loads(await harness_tools.edit_harness_layout(None, str(self.doc), **call))
+
+        async def sync():
+            return await harness_tools._sync_layout_from_library(None, str(self.doc), library)
+
+        def saved_file(_path):
+            return self.after if self.mock_bridge.await_count else self.before
+
+        not_saved = {"success": True, "result": {"success": False, "saved": False}}
+        for tool in (edit, sync):
+            for failure in (not_saved, TimeoutError("no answer")):
+                with self.subTest(tool=tool.__name__, failure=failure):
+                    self.mock_bridge.reset_mock()
+                    self.mock_bridge.side_effect = [
+                        copy.deepcopy(self.mock_bridge.return_value), copy.deepcopy(failure)]
+                    with patch("harness_tools.parse_ldrdoc", side_effect=saved_file):
+                        data = await tool()
+                    self.assertEqual(self.mock_bridge.await_count, 2)
+                    self.assertFalse(data["success"])
+                    self.assertIn("dropped 2 of 2", " ".join(data.get("warnings", [])))
+
+    async def test_an_allowed_layout_sync_writes_the_descriptions(self):
+        import harness_tools
+
+        write_wirdoc(self.doc, [{"RECORD": 150, "UniqueID": "DYN"}])
+        dblib = self.doc.with_name("my.DbLib")
+        dblib.write_text("", encoding="utf-8")
+        library = self._covering_library()
+        specs = self._record_specs()
+
+        def saved_file(_path):
+            return self.after if specs else self.before
+
+        with (
+            patch("harness_tools.load_dblib", return_value=library),
+            patch("harness_tools.parse_ldrdoc", side_effect=saved_file),
+        ):
+            data = json.loads(await harness_tools.sync_harness_library(
+                None, str(self.doc), dblib_path=str(dblib), allow_closed_beta_loss=True))
+        self.assertTrue(data["success"], data)
+        self.assertEqual(specs[-1][1:], ["OBJPARAM|UCOV1|Description|Sleeve"])
+
+    async def test_layout_sync_warns_of_dropped_3d_models(self):
+        import harness_tools
+
+        library = self._covering_library()
+        self.before["embedded_3d_models"] = {"count": 2, "of": ["J1"]}
+
+        def saved_file(_path):
+            return self.after if self.mock_bridge.await_count else self.before
+
+        for left, warned in ((0, True), (2, False)):
+            self.mock_bridge.reset_mock()
+            self.after["embedded_3d_models"] = {"count": left, "of": []}
+            with patch("harness_tools.parse_ldrdoc", side_effect=saved_file):
+                data = await harness_tools._sync_layout_from_library(None, str(self.doc), library)
+            self.assertTrue(data["success"], data)
+            self.assertEqual("dropped 2 of 2" in " ".join(data["warnings"]), warned)
 
     async def test_layout_sync_keeps_the_library_s_own_part_number(self):
         """A table keyed by another column can have a PartNumber column of its own;

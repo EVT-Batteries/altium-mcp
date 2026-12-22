@@ -1683,6 +1683,7 @@ async def edit_harness_layout(
     rerender_views: list | str | None = None,
     wire_sides: dict | None = None,
     wire_side_column: str = WIRE_SIDE_COLUMN,
+    allow_closed_beta_loss: bool = False,
 ) -> str:
     """
     Create, move, edit and delete objects on a Harness Layout Drawing (.LdrDoc): connectors
@@ -1910,6 +1911,10 @@ async def edit_harness_layout(
     Altium (length_type, length_offset, via_bundles, length) and routes wires through
     their assigned bundles.
 
+    allow_closed_beta_loss (bool): Save a drawing holding a dynamic symbol or generic
+    component (closed-beta objects) although Altium drops them. Default False: refused,
+    a dry run too.
+
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
              warnings (also when the save dropped 3D models stored in the drawing),
@@ -1928,6 +1933,8 @@ async def edit_harness_layout(
         return json.dumps(
             {"success": False, "error": f"not an existing .LdrDoc: {doc_path}"}
         )
+    if refusal := _closed_beta_refusal(str(doc_path), allow_closed_beta_loss):
+        return refusal
     flat_report = None
     try:
         layout = parse_ldrdoc(doc_path)
@@ -2165,17 +2172,22 @@ async def edit_harness_layout(
                     )
     except TimeoutError as e:
         result = {"success": False, "error": str(e)}
+    # Not saved can mean that a later run failed: an earlier one may have saved
+    dropped = [] if result.get("saved") else _dropped_models(layout, str(doc_path))
     if "saved" not in result:
         return json.dumps(
             {
                 "success": False,
                 "error": result.get("error", "unknown error"),
+                **({"warnings": dropped} if dropped else {}),
                 **_pins_to_give_back(doc_path, layout, spec["expect"]["pins"]),
             }
         )
     result.update(_pins_to_give_back(doc_path, layout, spec["expect"]["pins"]))
     if spec["warnings"]:
         result["warnings"] = spec["warnings"]
+    if dropped:
+        result["warnings"] = [*result.get("warnings", []), *dropped]
     if flat_report:
         result["flat_layout"] = flat_report
     if result.get("saved"):
@@ -3393,6 +3405,19 @@ async def _sync_harness_from_library(
     }
 
 
+def _dropped_models(before: dict[str, Any], layout_path: str) -> list[str]:
+    """The warning about embedded 3D models a save of the layout drawing dropped
+    (before: the drawing as parsed before it), as a list; empty when none. The file
+    tells: a tool whose last run failed can have saved it in an earlier one."""
+    if not embedded_models_warning(before):
+        return []
+    try:
+        lost = embedded_models_warning(before, parse_ldrdoc(layout_path))
+    except Exception as e:  # noqa: BLE001 - report, never fail the write
+        return [f"embedded 3D models not checked after the save: {e}"]
+    return [lost] if lost else []
+
+
 async def _sync_layout_from_library(
     ctx: Context,
     document_path: str,
@@ -3579,6 +3604,7 @@ async def _sync_layout_from_library(
             coverings=cov_updates or None,
             layout_labels=lbl_updates or None,
             connection_points=cp_updates or None,
+            allow_closed_beta_loss=True,  # sync_harness_library has checked it
         )
         try:
             res_json = json.loads(res_str)
@@ -3588,6 +3614,7 @@ async def _sync_layout_from_library(
         res_json = {"success": True, "note": "nothing to update"}
     if DESCRIPTION_VOLATILE_WARNING in (res_json.get("warnings") or []):
         warnings.append(DESCRIPTION_VOLATILE_WARNING)
+    warnings += _dropped_models(layout, target_path)
 
     if stale:
         warnings.append(
@@ -3843,7 +3870,8 @@ async def _refresh_layout_descriptions(
     one layout drawing again (Altium drops it whenever it loads the drawing,
     and the saved file cannot tell whether the open document still has it).
     Opens the drawing if needed and leaves it open: a report run afterwards
-    reads the open document, a closed one would be loaded without it."""
+    reads the open document, a closed one would be loaded without it. A drawing
+    with closed-beta objects is not saved: an error saying what the reports lack."""
     entry: dict[str, Any] = {"document": str(layout_path)}
     try:
         layout = parse_ldrdoc(str(layout_path))
@@ -3856,6 +3884,18 @@ async def _refresh_layout_descriptions(
         entry["without_description"] = without
     if not covs and not lbls:
         entry["success"] = True
+        return entry
+    if lost := closed_beta_lost_on_save(str(layout_path)):
+        error = (
+            f"the reports can lack the Description of {len(covs) + len(lbls)} coverings / "
+            "layout labels: it was not written, because the drawing holds objects of a "
+            f"closed-beta feature ({', '.join(f'{n} {name}' for name, n in lost.items())}) "
+            "that Altium drops when it loads the drawing, so saving it deletes them. Only if "
+            "they may go: run sync_harness_library(allow_closed_beta_loss=True) on this "
+            ".LdrDoc (edit_harness_layout with the same argument when none of its parts is "
+            "in the library), then the output jobs again"
+        )
+        entry.update(success=False, refreshed=0, error=error)
         return entry
     raw = await edit_harness_layout(
         ctx,
@@ -3871,6 +3911,8 @@ async def _refresh_layout_descriptions(
     for key in ("error", "problems", "not_found"):
         if res.get(key):
             entry[key] = res[key]
+    if dropped := _dropped_models(layout, str(layout_path)):
+        entry["warnings"] = dropped
     return entry
 
 
@@ -4568,7 +4610,10 @@ def _drawing_import_report(
 
 @_tool()
 async def import_harness_changes(
-    ctx: Context, document_path: str, reload_project: bool = False
+    ctx: Context,
+    document_path: str,
+    reload_project: bool = False,
+    allow_closed_beta_loss: bool = False,
 ) -> str:
     """
     Run Altium's "Import Changes From ..." on a harness project's layout drawing
@@ -4612,6 +4657,10 @@ async def import_harness_changes(
         reload_project: Reload the harness project from disk before the first
             import (as above), e.g. after connectors were copied, renamed or
             removed on the wiring diagrams in this Altium session.
+        allow_closed_beta_loss: Save a layout drawing holding a dynamic symbol or
+            generic component (closed-beta objects) although Altium drops them and the
+            import cannot bring them back. Default False: refused, and with several
+            drawings none is imported while one of them holds any.
 
     Returns:
         JSON with success and, per document, changed / saved and a report: for a
@@ -4661,6 +4710,19 @@ async def import_harness_changes(
                 "success": False,
                 "error": f"{path.name} has no layout or Draftsman drawing",
             }
+        )
+    refused = [
+        {"document": str(doc), **json.loads(refusal)}
+        for doc in targets
+        if doc.suffix.lower() == ".ldrdoc"
+        and (refusal := _closed_beta_refusal(str(doc), allow_closed_beta_loss))
+    ]
+    if refused:
+        error = "; ".join(f"{Path(d['document']).name}: {d['error']}" for d in refused)
+        return json.dumps(
+            {"success": False, "error": error, "documents": refused},
+            indent=2,
+            ensure_ascii=False,
         )
 
     documents = []
@@ -4715,6 +4777,8 @@ async def import_harness_changes(
         if entry.get("success") and entry.get("changed"):
             await _report_harness_import(ctx, doc, is_layout, before, entry)
             _report_layout_changes(doc, synced_before, entry)
+        elif is_layout and (dropped := _dropped_models(before, str(doc))):
+            entry.setdefault("warnings", []).extend(dropped)
         if is_layout and entry.get("saved"):
             entry["out_of_date"] = harness_sync.out_of_date(doc)
             if entry["out_of_date"]["up_to_date"] is False:
@@ -5203,7 +5267,10 @@ async def _report_harness_import(
         lost, notes = pins_lost_by_import(before, after)
         repair = json.loads(
             await edit_harness_layout(
-                ctx, str(doc), **({"connection_points": lost} if lost else {})
+                ctx,
+                str(doc),
+                allow_closed_beta_loss=True,  # import_harness_changes has checked it
+                **({"connection_points": lost} if lost else {}),
             )
         )
         entry["pin_repair"] = {
