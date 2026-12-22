@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,6 +29,14 @@ def test_exchange_folder_is_not_written(mode):
     with pytest.raises(ReachedAltium):
         open(EXCHANGE_DIR / "guard_probe.json", mode)
     assert not (EXCHANGE_DIR / "guard_probe.json").exists()
+
+
+def test_the_state_of_a_running_altium_does_not_count():
+    # an Altium that hangs or shows a dialog must not fail an unrelated test
+    import sandbox
+
+    assert isinstance(sandbox.altium_hung, Mock) and sandbox.altium_hung() is False
+    assert isinstance(sandbox.altium_dialogs, Mock) and sandbox.altium_dialogs() == []
 
 
 def test_other_programs_and_files_are_free(tmp_path):

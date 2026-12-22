@@ -51,6 +51,22 @@ def _last_fault_in_temp():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _altium_idle():
+    """The server asks Windows whether a running Altium hangs or shows a dialog.
+    Tests run as if it did neither; one about these states patches them itself."""
+    import sandbox
+
+    if os.environ.get("ALTIUM_INTEGRATION"):
+        yield
+        return
+    with (
+        patch.object(sandbox, "altium_hung", return_value=False),
+        patch.object(sandbox, "altium_dialogs", side_effect=lambda *a, **k: []),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _desktop_shown():
     """get_screenshot refuses on a locked workstation: tests run as if the
     user's desktop were shown, whatever the machine shows."""
