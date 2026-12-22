@@ -422,6 +422,10 @@
       "description": "Review a multi-board schematic (.MbsDoc): structure, issues, harness matches and nets traced through the harness wiring (read-only)"
     },
     {
+      "name": "get_kit_bom",
+      "description": "Kit BOM of a multi-board system from the saved files: harness projects, boards and devices with part number, manufacturer data and quantity, optionally each harness's parts; JSON and CSV"
+    },
+    {
       "name": "edit_multiboard_schematic",
       "description": "Edit a saved multi-board schematic (.MbsDoc): swap or assign entry parts, join harnesses with inline connectors, set the title"
     },

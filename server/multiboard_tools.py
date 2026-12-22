@@ -5,6 +5,8 @@
 - edit_multiboard_schematic edits the saved file (multiboard_edit.py; Altium's
   multi-board editor has no script interface); Altium is asked only to close
   the document before the write and to open it again afterwards.
+- get_kit_bom lists what one system is made of, from the saved files
+  (kit_bom.py); it works without Altium and writes only the CSV asked for.
 - _multiboard_document is that hold on a document the server edits on disk
   (bridge command multiboard_document, AltiumScript/multiboard_document.pas);
   the Draftsman and import tools use it too.
@@ -13,7 +15,7 @@ main.py imports this module, which registers its tools on main's server with
 main's _tool() (see the note where main.py imports it).
 
 Tests (synthetic data, bridge mocked): tests/test_multiboard.py,
-tests/test_multiboard_edit.py.
+tests/test_multiboard_edit.py, tests/test_kit_bom.py.
 """
 
 import json
@@ -40,7 +42,7 @@ async def get_multiboard_data(
 
     It lists the blocks (Custom Parts, child-project modules, custom_connection
     placed components) with their entries (gender, system, parameters), linked
-    library components and pins (pin name = the net name Altium gives it), and the
+    library components (a block's components: which entries each one has) and pins (pin name = the net name Altium gives it), and the
     connections (harness, cable, direct, wire, wire_group). Harness and cable
     entries (termination: Connector, CrimpFerrule or WireTermination) mate a block
     entry, or another harness's entry through an inline connector pair (with its pin
@@ -126,6 +128,122 @@ async def get_multiboard_data(
         return json.dumps({"success": False, "error": f"Could not read {p}: {e!s}"})
     data.update(_disk_source(Path(data["file_path"])))
     return json.dumps({"success": True, **data}, indent=2, ensure_ascii=False)
+
+
+@_tool()
+async def get_kit_bom(
+    ctx: Context,
+    file_path: str = "",
+    include_parts: bool = False,
+    harness_map: dict | None = None,
+    device_map: dict | None = None,
+    field_names: dict | None = None,
+    dblib_path: str = "",
+    csv_path: str = "",
+    overwrite: bool = False,
+    project_quantities: dict | None = None,
+) -> str:
+    """
+    Kit BOM of a multi-board system: what to buy or build for ONE system, from the
+    SAVED files, without Altium (whose own system BOM leaves out Custom Parts). It
+    changes no design file; it writes a CSV only when csv_path is given.
+
+    One line per harness project, PCB or nested multi-board project, cable and device
+    (Custom Part, Custom Connection) of the multi-board schematic, with part number,
+    description, manufacturer data from the database library (.DbLib) and quantity.
+    Nothing is dropped: what has no part number, project or library row is a line with
+    an issue, and a quantity the files do not settle is null with quantity_reason.
+
+    How to use it: call it without include_parts first and settle the lines whose
+    quantity is null or part number is missing (harness_map, project_quantities,
+    device_map). Then, for the parts, pass include_parts with csv_path: the parts of a
+    whole system are a long answer, and with a CSV they are only in the file.
+
+    - harness: quantity = the harness connections of the project: by harness_map, else
+      the project the schematic links, else as get_multiboard_data matches them. Null
+      when a match by part numbers fits only in part, another harness project's wiring
+      diagram is missing or damaged, or several connections fit together on one harness
+      (harness_map naming each says that they are several). A connection without a project is a line of its own.
+    - pcb / multiboard: quantity = the modules that use the project; a child project
+      no module uses is a line with quantity null. Variants are not in the file.
+    - device: the file has no part number for the block, only the components it links,
+      often just its connectors. Used, in this order: device_map, a part number
+      parameter of the block, the one linked component whose library row states a
+      component type that belongs in a BOM (part_number_source: linked_component; may be
+      only a connector).
+      Without a part number each block is a line; same_linked_parts_as names blocks
+      that link the same components. Linked components are in linked_parts, never lines.
+
+    Args:
+        file_path: .PrjMbd or .MbsDoc. Default: the first .PrjMbd in the workspace.
+        include_parts: each harness's own parts under its line: connectors, crimps,
+            seals, plugs, associated parts, wires, cables, coverings, labels, with
+            quantity_per_harness and quantity_total (all harnesses of the line); wires,
+            cables and coverings also length_mm_per_harness / length_mm_total from the
+            layout drawing (null with length_missing where one has none).
+            parts_left_out: objects that are no BOM part, with the reason.
+        harness_map: {"H_1": "<harness project name or path>"}; H_1 must be a harness
+            connection of the schematic.
+        device_map: {"MOD_1": "<part number>"}, or {"MOD_2": {"part_number": "...",
+            "same_as": "MOD_1", "separate": true}}: same_as = both blocks are one
+            device; separate = a device of its own although it shows other connectors
+            than another block of the same part number.
+        field_names: names used here for part_number, title, revision, description,
+            manufacturer, manufacturer_part_number (project parameters and library
+            columns), when the common ones do not fit, e.g. {"part_number": "Item No"}.
+        dblib_path: the CSV-backed .DbLib. Default: found from the schematic's folder.
+        csv_path: full path of a .csv to write as well (UTF-8 with byte order mark; Level 1
+            = line, 2 = part of the harness above, its Quantity being the total). Text
+            that would run as a formula gets a leading apostrophe.
+        overwrite: replace csv_path if it is a kit BOM this tool wrote; no other file is
+            ever replaced.
+        project_quantities: {"<child project name or path>": number in one system} for
+            harness and board projects, e.g. one the schematic does not show. The line
+            says quantity_source: caller; a number that contradicts the schematic is
+            used and is an issue (quantity_contradicts_schematic).
+
+    Returns:
+        JSON (no indentation) with success, project, library, library_columns (columns
+        used), summary, lines, issues [{severity, type, where, detail}] and csv {path,
+        rows, escaped_cells}. With a CSV written, lines have parts_count in place of
+        parts, and parts_only_in_csv is their number. If the CSV cannot be written: success false, error, and the BOM.
+    """
+    from kit_bom import build_kit_bom, check_csv_path, write_csv
+    from multiboard import find_workspace_prjmbd
+
+    p = Path(file_path.strip()) if file_path.strip() else find_workspace_prjmbd()
+    if not p or not p.exists() or p.suffix.lower() not in (".mbsdoc", ".prjmbd"):
+        return json.dumps(
+            {"success": False, "error": f"No .MbsDoc or .PrjMbd found ('{file_path}')"}
+        )
+    if dblib_path and not Path(dblib_path).is_file():
+        return json.dumps({"success": False, "error": f"No library {dblib_path}"})
+    try:
+        if csv_path:
+            check_csv_path(csv_path, overwrite)
+        bom = build_kit_bom(
+            p, harness_map, device_map, field_names, dblib_path or None, include_parts,
+            project_quantities,
+        )
+    except Exception as e:
+        logger.error(f"Error making the kit BOM: {e}")
+        return json.dumps({"success": False, "error": f"No kit BOM for {p}: {e!s}"})
+    result = {"success": True, **bom, **_disk_source(Path(bom["file_path"]))}
+    if csv_path:
+        try:
+            result["csv"] = write_csv(bom, csv_path, overwrite)
+        except (OSError, ValueError) as e:
+            error = f"The CSV was not written: {e!s}"
+            result = {"success": False, "error": error} | {k: v for k, v in result.items() if k != "success"}
+        else:
+            for line in result["lines"]:
+                if "parts" in line:
+                    line["parts_count"] = len(line.pop("parts"))
+            if include_parts:
+                result["parts_only_in_csv"] = sum(
+                    x.get("parts_count", 0) for x in result["lines"]
+                )
+    return json.dumps(result, ensure_ascii=False)
 
 
 async def _multiboard_document(action: str, path: Path) -> dict | None:

@@ -158,6 +158,22 @@ def _text(props: dict[str, str], key: str) -> str:
     return "" if value == "*" else value
 
 
+def component_kind(props: dict[str, str]) -> str:
+    """The component type of a component record (RECORD 106), a name of
+    COMPONENT_KIND_NAMES. Altium keeps the newer types in keys of their own,
+    with ComponentKind=0 beside them: ComponentKindVersion3 (jumper), then
+    ComponentKindVersion2 (standard, no BOM). The other harness objects write
+    every type in ComponentKind, which this reads as well."""
+
+    def number(key: str) -> int:
+        return int(props.get(key, 0) or 0)
+
+    kind = 6 if number("ComponentKindVersion3") == 6 else number("ComponentKindVersion2")
+    if kind < 5:
+        kind = number("ComponentKind")
+    return COMPONENT_KIND_NAMES.get(kind, "standard")
+
+
 def _uid_list(props: dict[str, str], count_key: str, item_key: str) -> list[str]:
     count = int(props.get(count_key, 0) or 0)
     return [
@@ -579,11 +595,14 @@ def parse_wirdoc_records(
             }
             if rtype == "117":
                 obj["style"] = int(props.get("Style", 0) or 0)
+                obj["part_number"] = _text(props, "DesignItemId")
+                obj["source_library"] = _text(props, "SourceLibraryName")
                 obj["drain_wire_uids"] = _uid_list(
                     props, "ConnectedPinWiresUniqueIdsCount", "ConnectedPinWireUniqueId"
                 )
             if rtype in ("117", "123"):
                 obj["comment"] = ""
+                obj["component_kind"] = component_kind(props)
             if rtype == "123":
                 obj["part_number"] = _text(props, "DesignItemId")
                 obj["source_library"] = _text(props, "SourceLibraryName")
@@ -621,6 +640,10 @@ def parse_wirdoc_records(
                 # all pins; only those of its current part are drawn on it
                 "current_part_id": int(props.get("CurrentPartId", 1) or 1),
                 "part_count": max(1, int(props.get("PartCount", 2) or 2) - 1),
+                "design_item_id": _text(props, "DesignItemId"),
+                "source_library": _text(props, "SourceLibraryName"),
+                "source_table": _text(props, "DatabaseTableName"),
+                "component_kind": component_kind(props),
                 "pins": [],
                 "parameters": {},
                 "associated_parts": [],
@@ -861,6 +884,7 @@ def parse_wirdoc_records(
             "source_library": _text(props, "SourceLibraryName"),
             "source_table": _text(props, "DatabaseTableName"),
             "description": _text(props, "ComponentDescription"),
+            "component_kind": component_kind(props),
             "unique_id": uid,
             "parameters": params,
         }

@@ -35,6 +35,7 @@ from harness_parser import (
     _coord,
     _text,
     _uid_list,
+    component_kind,
     extract_ole_records,
     sheet_graphics,
 )
@@ -475,6 +476,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                     "source_library": _text(props, "SourceLibraryName"),
                     "source_table": _text(props, "DatabaseTableName"),
                     "description": _text(props, "ComponentDescription"),
+                    "component_kind": component_kind(props),
                     "parameters": {},
                 }
                 cp_assoc_parts[idx] = part
@@ -541,6 +543,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "show_only_first_line": props.get("ShowOnlyFirstLine") == "T",
                 "part_number": _text(props, "DesignItemId"),
                 "source_library": _text(props, "SourceLibraryName"),
+                "component_kind": component_kind(props),
                 "unique_id": props.get("UniqueID", ""),
                 # Altium 26.10+: a label snapped to a bundle follows it
                 # (UniqueID here, bundle designator after the read)
@@ -557,6 +560,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "closure_type": closure,
                 "part_number": _text(props, "DesignItemId"),
                 "source_library": _text(props, "SourceLibraryName"),
+                "component_kind": component_kind(props),
                 "thickness": int(props.get("Thickness", 0) or 0),
                 "start_offset": _length(props, "PhysicalStartDistance"),
                 "end_offset": _length(props, "PhysicalEndDistance"),

@@ -311,6 +311,7 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
                 labels[e["id"]] = entry["label"]
                 entries.append(entry)
             labels[b["id"]] = designator
+            names = {e["id"]: e["designator"] for e in entries}
             blocks.append(
                 {
                     "id": b["id"],
@@ -319,6 +320,24 @@ def parse_mbsdoc(path: Path | str) -> dict[str, Any]:
                     "title": b.get("title", ""),
                     "source": _source(b.get("source")),
                     "entries": entries,
+                    # A component's symbol may give it several entries
+                    "components": [
+                        {
+                            k: c[k]
+                            for k in ("designator", "comment", "part_number", "library", "table")
+                        }
+                        | {
+                            "entries": sorted(
+                                {names[i] for p in c["pins"] if (i := pin_entry.get(p["id"])) in names}
+                                | {
+                                    names[e["id"]]
+                                    for e in b.get("entries", [])
+                                    if e.get("linkedComponent") == c["id"]
+                                }
+                            )
+                        }
+                        for c in comps.values()
+                    ],
                     **_parameters(b),
                 }
             )

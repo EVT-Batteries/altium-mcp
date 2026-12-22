@@ -262,6 +262,7 @@ class TestHarnessParser(unittest.TestCase):
         conn = res["connectors"][0]
         self.assertEqual(conn["pins"][0]["cavity_parts"], [
             {"type": "seal", "part_number": "SEAL-1", "source_library": "", "source_table": "",
+             "component_kind": "standard",
              "description": "Wire seal", "unique_id": "K1", "parameters": {}}])
         self.assertEqual([p["part_number"] for p in conn["associated_parts"]], ["BOOT-1"])
         self.assertEqual(res["twists"][0]["wires"], ["W1"])
