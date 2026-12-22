@@ -711,6 +711,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   shows). A shown column that cannot be judged is named in `not_compared`. The layout compared is
   the drawing's own source document; not taken: a file of the same name beside it. A typed-over
   dimension is an info, since it may be deliberate; a lost anchor is a warning.
+- **D71 Pins are grouped by connection (P6b, `harness_connections.py`)**: unnamed wires (comment `*`) are
+  nets of their own, labelled with their wire's designator. Two separate wires of one real name stay one
+  net: our convention, Altium's compile has one net per wire (D41); not taken: splitting them, which
+  would change every existing result.
+- **D72 Parts of one connector (P6b)**: same designator, library symbol and source library, each part
+  once. Different connectors with one designator are an error and none is traced; not taken: the first
+  one (a guess would give wrong device pins).
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
