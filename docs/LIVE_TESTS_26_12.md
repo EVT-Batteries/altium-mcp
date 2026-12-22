@@ -137,3 +137,9 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 3. `import_harness_changes` on the .HarDwf, repeat 1: false again. This one checks our reading against what
    Altium writes.
 4. **User**: type over one dimension in Draftsman, save: `dimension_overridden`.
+
+**P9b, kit BOM.** Reads saved files only, so nothing runs in Altium. After a restart of the MCP server:
+
+1. `get_kit_bom(file_path=<.PrjMbd>, include_parts=true, csv_path=<new .csv outside the project>)`:
+   success, `csv.rows` = lines + parts; **user**: accents and part numbers intact in Excel.
+2. The same call again: refused, the file exists. With `overwrite=true`: replaced.

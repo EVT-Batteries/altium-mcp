@@ -718,6 +718,15 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D72 Parts of one connector (P6b)**: same designator, library symbol and source library, each part
   once. Different connectors with one designator are an error and none is traced; not taken: the first
   one (a guess would give wrong device pins).
+- **D73 Kit BOM quantities are never guessed (P9b, `kit_bom.py`)**: a project is settled by
+  `harness_map`, then the schematic's link, `HarnessDesignator`, part numbers; a part-number match that
+  fits only in part gives null. A number the caller gives is used even when it contradicts the schematic,
+  with an issue. Not taken: 0 or 1 for a harness no connection uses.
+- **D74 Devices in a kit BOM (P9b)**: counted together by part number only; not taken: by identical
+  connectors (two sensors can share one). A linked component names the device only when its library row
+  says it is a BOM part. A cable replaces its wires and is as long as its longest wire, as in Altium.
+- **D75 `get_kit_bom` is not marked read-only (P9b)**: it can write a CSV, and clients may approve
+  read-only tools unasked. It writes only to the path given and replaces only its own files.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
