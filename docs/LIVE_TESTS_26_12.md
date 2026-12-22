@@ -98,3 +98,18 @@ Docs (PDF, folder Rep2, file d.PDF).
 5. A crimp with `StripLength` 1574803, saved: `get_harness_data` gives 4.0 mm.
 
 Closed-beta objects (150, 152) cannot be tested without a document that holds them.
+
+**P7, layout drawing against its wiring diagrams.**
+
+1. On an up-to-date layout: change a cable part, a twist and one crimp in the .WirDoc, delete a
+   connector alone on its point, save. `get_harness_data(<LdrDoc>, fields=["out_of_date"])`:
+   `up_to_date` false, exactly these changes plus the wires of the deleted connector.
+   `import_harness_changes`: the same in `changes`, the point in `connection_points_removed`, then
+   `out_of_date.up_to_date` true.
+2. `edit_harness_layout(wires=[{"designator": <jumper>, "length_mm": 80}])`: success, 80 mm,
+   `length_type` user, `check_harness_bundles` matches. Again with `null`: success, a jumper warning,
+   the length of its bundle.
+3. A layout with a cable: `check_harness_bundles` `matches` true (cables are read for the first time).
+4. **User**: turn on `HarnessDesign.Embed3DModel`, save a layout with a physical view:
+   `embedded_3d_models.count` above 0. Turn it off, then any `edit_harness_layout`: success, with the
+   warning "dropped N of N".

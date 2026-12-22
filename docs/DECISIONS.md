@@ -690,6 +690,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D66 No save of a document with closed-beta objects (P6)**: every tool that saves a wiring diagram
   refuses it unless `allow_closed_beta_loss=True`, because Altium drops the objects on load. Not
   taken: only reporting them.
+- **D67 A layout drawing says whether it is out of date (P7, `harness_sync.py`)**: the saved files are
+  compared by the rules of Altium's own import; `null` with a reason when it cannot be told. Connectors
+  whose pins a rendered view replaced are listed (`connectors_with_renewed_pins`), not counted, though
+  an import would update them; not taken: counting them (every view render would flag the drawing).
+  After an import `out_of_date` only warns; `sync_gaps` still decides retry and failure.
+- **D68 Stored 3D models of a layout: warn, not refuse (P7)**: a save may drop them, and the server
+  cannot read Altium's option. Not taken: refusing (it would block every edit of such a drawing).
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

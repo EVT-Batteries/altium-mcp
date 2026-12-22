@@ -135,7 +135,7 @@ continues from it.
 | 1 | P4 | F5 - F9 | `multiboard.py`, `multiboard_edit.py`, `multiboard_tools.py` | Sonnet | - | merged `e108821` |
 | 1 | P5 | F15 | output jobs in `main.py`, `other_utils.pas` | Sonnet | Q12 | merged `6fb8e89`, live open |
 | 2 Reading | P6 | W1 - W5 | `harness_parser.py`, `harness_check.py`, `harness_routing.py` | Opus | regression | merged `7cbc85c`, live open |
-| 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | open |
+| 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | merged `e41c14f`, live open |
 | 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | open |
 | 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, live open |
 | 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | open |

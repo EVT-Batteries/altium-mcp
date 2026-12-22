@@ -282,7 +282,7 @@ layout drawing 17 (was 15).
 | 41 image parameter (`LayoutDrawingSymbolModel*`) | `Text` keys `RotationAngle` (degrees, any angle), `CavityViewType`, `IsDefinedView` | `RotationAngle` replaces the quarter-turn `Rotation` key (still written; older files fall back to it). The picture is drawn at `RotationAngle` + the connector's orientation |
 | 30 image (the rendered picture) | `RotationAngle` | the picture's own turn |
 | 109 layout label | `CoveredItemId`, `RotationAngle`, `CoveredBundleDistanceToBundleStart` | the bundle a snapped label follows (26.10+) |
-| 121 / 122 / 127 shield / twist / cable (wiring diagram) | `KeepAspect` | stored **inverted**: `T` = free width / height, absent = fixed ratio |
+| 117 / 118 / 123 shield / twist / cable (wiring diagram; 124 is the cable of a layout drawing) | `KeepAspect` | stored **inverted**: `T` = free width / height, absent = fixed ratio |
 | 145 / 146 (new) | `Location`, `Radius`, `Zoom`; items: `HarnessSegmentItem*`, colours | bundle segment view (child of the bundle) and its wire items |
 | 139-144, 147-152 (new) | | cavity library objects, connection table, reference symbols, dynamic symbols, generic components |
 
