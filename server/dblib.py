@@ -121,6 +121,12 @@ def read_dblib(path: str) -> dict:
         ini.read_string(text.replace("\x00", ""))
     except (configparser.Error, UnicodeDecodeError) as e:
         raise DbLibError(f"cannot read {p.name}: {e}")
+    return dblib_from_ini(ini, p)
+
+
+def dblib_from_ini(ini: configparser.ConfigParser, p: Path) -> dict:
+    """read_dblib's result from the parsed file (csv_dblib reads its own). Each
+    map also has options, the raw Options of its section."""
     links = ini["DatabaseLinks"] if ini.has_section("DatabaseLinks") else {}
     add_default = _int(links.get("AddMode"), ADD_ALWAYS) or ADD_ALWAYS
     db = links.get("LibraryDatabasePath", "")
@@ -148,7 +154,7 @@ def read_dblib(path: str) -> dict:
                 "visible": o.get("VisibleOnAdd", "False") == "True", "key": o.get("FieldType") == "0",
                 # ParameterName= with nothing after it: the column is mapped to no parameter
                 "unmapped": "ParameterName" in o and not o["ParameterName"].strip(),
-                "add": _int(o.get("AddMode"), ADD_DEFAULT) or add_default})
+                "add": _int(o.get("AddMode"), ADD_DEFAULT) or add_default, "options": o})
     return {"path": str(p), "name": p.name, "database": db, "tables": tables, "fields": fields,
             "search_path": links.get("LibrarySearchPath", ""), "add": add_default,
             "connection": links.get("ConnectionString", ""), "table_keys": table_keys,
@@ -415,7 +421,7 @@ def find_part_in_database(lib: dict, part: str, tables: List[str]) -> List[Tuple
     if not lib["database"] and not lib.get("connection"):
         raise DbLibError(f"{lib['name']} names no database")
     keys = {}
-    unknown = [t for t in tables if not _table_key(lib, t)]
+    unknown = [t for t in tables if not table_key(lib, t)]
     if unknown:
         # No key mapped: the first column, as for an Excel table
         answers = run_selects(lib, [f"SELECT * FROM {_quoted(lib, t)}" for t in unknown])
@@ -424,7 +430,7 @@ def find_part_in_database(lib: dict, part: str, tables: List[str]) -> List[Tuple
                 raise DbLibError(f"cannot read table {t} of {lib['name']}: {a}")
             keys[t] = next(iter(a[0]), "") if a else ""
     for t in tables:
-        keys.setdefault(t, _table_key(lib, t))
+        keys.setdefault(t, table_key(lib, t))
     asked = [t for t in tables if keys[t]]
     answers = run_selects(lib, [f"SELECT * FROM {_quoted(lib, t)} WHERE {_quoted(lib, keys[t])} = ?" for t in asked],
                           part.strip())
@@ -439,7 +445,8 @@ def find_part_in_database(lib: dict, part: str, tables: List[str]) -> List[Tuple
     return found
 
 
-def _table_key(lib: dict, table: str) -> str:
+def table_key(lib: dict, table: str) -> str:
+    """The key column the DbLib names for a table ('' if none)."""
     for f in field_maps(lib, table):
         if f["key"]:
             return f["field"]

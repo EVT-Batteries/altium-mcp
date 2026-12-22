@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from csv_dblib import DbLib, DbTable  # noqa: E402
 from harness_flat_layout import FlatLayoutError, plan_flat_layout  # noqa: E402
 from harness_wire_side import (  # noqa: E402
     check_wire_sides,
@@ -42,13 +43,9 @@ def _layout(ori=0, mirrored=False, **kw):
     }
 
 
-class _Lib:
-    def __init__(self, rows):
-        self.rows = rows
-
-    def find(self, pn):
-        row = self.rows.get(pn)
-        return (type("T", (), {"name": "connectors.csv"})(), row) if row else None
+def _lib(rows):
+    table = DbTable(name="connectors.csv", key="PartNumber", rows=rows)
+    return DbLib(path=None, name="my.DbLib", tables={table.name: table})
 
 
 def test_parse_wire_side():
@@ -102,7 +99,7 @@ def test_unknown_symbol_view_and_invalid_values():
 
 def test_wire_sides_from_library_and_overrides():
     lay = _layout(0)
-    lib = _Lib({"CONN-4P": {"PartNumber": "CONN-4P", "layout wire side": "+x"},
+    lib = _lib({"CONN-4P": {"PartNumber": "CONN-4P", "layout wire side": "+x"},
                 "CONN-2P": {"PartNumber": "CONN-2P", "Layout Wire Side": "-X"}})
     sides = wire_sides_for(lay, lib)
     assert sides["P1"]["wire_side"] == "+X" and sides["J1"]["wire_side"] == "-X"

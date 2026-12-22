@@ -284,8 +284,9 @@ def _new_connector_lines(items: list | None, document_path: str) -> list[str]:
     edited. So a part number the library lacks, a table it does not have, a
     part of another library or no readable library at all is refused (ValueError).
     source_library / source_table default to the library and the table that
-    holds the part. Without a comment, the part gets '=<key column>', as
-    Place > Part gives a database part (the comment shows its part number)."""
+    holds the part. Without a comment, the part gets '=<parameter of the key
+    column>', as Place > Part gives a database part (the comment shows its part
+    number), or the part number when the key column becomes no parameter."""
     lines: list[str] = []
     library = None
     library_tried = False
@@ -340,7 +341,8 @@ def _new_connector_lines(items: list | None, document_path: str) -> list[str]:
             table = found[0].name
         src_lib = library.name
         if not comment:
-            comment = "=" + library.tables[table].key
+            key = library.tables[table].key_parameter
+            comment = f"={key}" if key else pn
         orientation = item.get("orientation")
         if orientation is None:
             ori = -1
@@ -622,6 +624,33 @@ def _part_fields(item: dict) -> list[str]:
     return fields
 
 
+# Parameters Altium keeps a crimp's lengths in (on the pin while its cavity is
+# empty): integer text in internal units, read with int.TryParse
+CRIMP_LENGTHS = {"striplength", "pullofflength"}
+CRIMP_LENGTH_UNITS = "an integer in Altium's internal units (1 mil = 10000, 1 mm = 393701)"
+
+
+def _crimp_length(value: Any) -> str | None:
+    """A crimp length as Altium stores it, or None when value is no such number:
+    any other text ("4 mm") shows as 0 in Altium and blank in Draftsman."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = str(value).strip()
+    return text if re.fullmatch(r"[0-9]+", text) and int(text) < 2**31 else None
+
+
+def _checked_crimp_lengths(item: dict, where: str) -> dict:
+    """A crimp entry with its given lengths as Altium stores them; ValueError
+    for one that is no integer. Blank ones count as not given."""
+    params = dict(item.get("parameters") or {})
+    for name, value in _param_pairs(params):
+        if name.lower() in CRIMP_LENGTHS:
+            params[name] = _crimp_length(item["parameters"][name])
+            if params[name] is None:
+                raise ValueError(f"{where}: {name} must be {CRIMP_LENGTH_UNITS}, not {value!r}")
+    return {**item, "parameters": params}
+
+
 def _rect(item: dict) -> list[int]:
     return [int(item.get(k, 0)) for k in ("x1", "y1", "x2", "y2")]
 
@@ -859,7 +888,11 @@ async def add_harness_wiring(
             [{"connector": "P1", "pin": "1", "terminal": "64900613722DEC",
               "source_library": "my.DbLib", "source_table": "terminals-db.csv",
               "parameters": {"Description": "...", "Manufacturer 1": "..."}}]
-            Same as cavity_parts with type "crimp".
+            Same as cavity_parts with type "crimp". A crimp put in a cavity keeps the
+            cavity's strip and pull-off length (from the crimp before it, or the empty
+            cavity), and an emptied cavity keeps them too ("crimp_lengths_kept"), unless
+            parameters gives StripLength / PullOffLength: integers in internal units
+            (1 mil = 10000, 1 mm = 393701); other text is refused.
         cavity_parts (list): Parts in connector cavities: crimp terminal, seal, cavity plug or
             any number of "other" parts, e.g.:
             [{"connector": "P1", "pin": "3", "type": "seal", "part_number": "7158-3138",
@@ -1031,7 +1064,7 @@ async def add_harness_wiring(
             false when it was not applied).
 
     Returns:
-        str: JSON string reporting counts, saved state and not_found items.
+        str: JSON string reporting counts, saved state ("view_only" when that is why) and not_found items.
     """
     logger.info(
         f"Adding harness wiring: {len(wires or [])} wires, "
@@ -1293,6 +1326,11 @@ async def add_harness_wiring(
                 }
             )
         if conn_des and pin_des:
+            if cav_type == 0:
+                try:
+                    cp = _checked_crimp_lengths(cp, f"{conn_des}.{pin_des}")
+                except ValueError as e:
+                    return json.dumps({"success": False, "error": str(e)})
             lines.append(
                 _spec_line("CAVITYPART", conn_des, pin_des, cav_type, *_part_fields(cp))
             )
@@ -2427,6 +2465,16 @@ def _merge_items(computed: list, given: list | None) -> list:
     return out
 
 
+def _failed_write(response: dict[str, Any]) -> dict[str, Any]:
+    """The tool result for a failed write command: its error, and saved /
+    view_only (the project is open in view-only mode) when the script says so."""
+    out = {"success": False, "error": response.get("error", "unknown error")}
+    result = response.get("result")
+    if isinstance(result, dict):
+        out.update({k: result[k] for k in ("saved", "view_only") if k in result})
+    return out
+
+
 @_tool()
 async def convert_netlabels_to_text(ctx: Context, document_path: str = "") -> str:
     """Convert all net labels (eNetLabel, RECORD=25) in a Harness Wiring Diagram (.WirDoc)
@@ -2436,7 +2484,7 @@ async def convert_netlabels_to_text(ctx: Context, document_path: str = "") -> st
         document_path (str): Absolute or relative path to target .WirDoc file. Required.
 
     Returns:
-        str: JSON string reporting conversion status and count.
+        str: JSON string reporting conversion status, count and whether the document was saved.
     """
     logger.info(f"Converting netlabels to text strings for doc: {document_path}")
     if not document_path:
@@ -2447,9 +2495,7 @@ async def convert_netlabels_to_text(ctx: Context, document_path: str = "") -> st
         "convert_netlabels_to_text", {"document_path": doc_path}
     )
     if not response.get("success", False):
-        return json.dumps(
-            {"success": False, "error": response.get("error", "unknown error")}
-        )
+        return json.dumps(_failed_write(response))
 
     result = response.get("result", {})
     if isinstance(result, str):
@@ -2619,6 +2665,8 @@ NON_DATABASE_PARAMETERS = {
     "crimp",
     "net",
     "systemdesignuniqueid",
+    # Lengths typed on a cavity's crimp
+    *CRIMP_LENGTHS,
     # Altium's built-in harness wire properties (read-only parameters)
     "gauge",
     "color",
@@ -2725,7 +2773,7 @@ def _apply_field_options(
     (blank values are never written). The table's key column (the part link)
     is always written. Each one dropped is recorded in held under where."""
     columns = {c.lower() for c in getattr(table, "columns", [])}
-    key = str(getattr(table, "key", "")).lower()
+    key = str(getattr(table, "key_parameter", "")).lower()
     have = {k.lower() for k in current}
     for name in list(write):
         low = name.lower()
@@ -2812,8 +2860,11 @@ async def _sync_harness_from_library(
             if not des or des == "?":
                 continue
             wp = w.get("parameters", {})
+            mapped = des_map.get(des)
+            placed = None if mapped else library.placed(wp)
             part_num = (
-                des_map.get(des)
+                mapped
+                or (placed and placed[0])
                 or wp.get("PartNumber")
                 or wp.get("Design Item Id")
                 or w.get("design_item_id")
@@ -2825,8 +2876,9 @@ async def _sync_harness_from_library(
                     pn
                     for table in library.tables.values()
                     for pn, row in table.rows.items()
-                    if row.get("Color", "").lower() == color
-                    and _awg(row.get("Wire Gauge") or row.get("Gauge")) == gauge
+                    if table.value(row, "Color").lower() == color
+                    and _awg(table.value(row, "Wire Gauge") or table.value(row, "Gauge"))
+                    == gauge
                 ]
                 if len(matches) != 1:
                     unresolved.append(
@@ -2838,7 +2890,7 @@ async def _sync_harness_from_library(
                     )
                     continue
                 part_num = matches[0]
-            found = library.find(part_num)
+            found = placed[1:] if placed else library.find(part_num)
             if found is None:
                 unresolved.append(
                     {
@@ -2851,7 +2903,8 @@ async def _sync_harness_from_library(
             params = with_aliases(table.parameters(row))
             params.update(extra_wire_parameters or {})
             params["Design Item Id"] = part_num
-            params["PartNumber"] = part_num
+            # a library with another key may have a PartNumber of its own
+            params.setdefault("PartNumber", part_num)
             params["Source Table"] = table.name
             if src_lib:
                 params["Source Library"] = src_lib
@@ -2863,36 +2916,42 @@ async def _sync_harness_from_library(
                 update["delete_parameters"] = to_delete
             if to_blank:
                 update["blank_parameters"] = to_blank
-            tcolor = color_to_tcolor(row.get("Color", ""), color_map)
+            color = table.value(row, "Color")
+            tcolor = color_to_tcolor(color, color_map)
             if tcolor is not None:
                 update["tcolor"] = tcolor
-            elif row.get("Color"):
+            elif color:
                 warnings.append(
-                    f"{des}: no drawing colour for {row['Color']!r}; pass color_map"
+                    f"{des}: no drawing colour for {color!r}; pass color_map"
                 )
             # stripes: Altium's own parameter names, drawn while the wire carries them
             for column, key in STRIPE_COLUMNS:
-                name = next((c for c in row if c.lower() == column.lower()), None)
-                if not name or not row[name] or name not in params:
+                given = table.parameters(row)
+                name = next((c for c in given if c.lower() == column.lower()), None)
+                if not name or name not in params:
                     continue
-                stripe = color_to_tcolor(row[name], color_map)
+                stripe = color_to_tcolor(given[name], color_map)
                 if stripe is not None:
                     update[key] = stripe
                 else:
                     warnings.append(
-                        f"{des}: no drawing colour for {column} {row[name]!r}; pass color_map"
+                        f"{des}: no drawing colour for {column} {given[name]!r}; pass color_map"
                     )
             wire_updates.append(update)
 
     def library_parts(
-        where: str, part_numbers: list[str], current: list[dict] | None = None
+        where: str,
+        part_numbers: list[str],
+        current: list[dict] | None = None,
+        crimp: bool = False,
     ) -> list[dict] | None:
         """Database-backed part dicts for part_numbers, or None (reported)
         when one is not in the database: a slot is replaced as a whole, so
         it is left alone rather than losing that part. Parameters the
         current part of the same number carries that are no database column
-        (e.g. a strip length typed in Altium) are kept, unless they are
-        stale ones to delete: replacing the part would otherwise drop them."""
+        (typed in Altium) are kept, unless they are stale ones to delete:
+        replacing the part would otherwise drop them. A crimp's lengths are
+        not sent from the saved file: the script carries over those in memory."""
         kept = {
             p["part_number"]: p.get("parameters", {})
             for p in current or []
@@ -2908,11 +2967,19 @@ async def _sync_harness_from_library(
                 return None
             table, row = found
             params = with_aliases(table.parameters(row))
+            for name in [n for n in params if crimp and n.lower() in CRIMP_LENGTHS]:
+                if _crimp_length(params[name]) is None:
+                    warnings.append(
+                        f"{where}: {name} {params[name]!r} of {pn} in {table.name} left "
+                        f"out: it is not {CRIMP_LENGTH_UNITS}"
+                    )
+                    del params[name]
             columns = {c.lower() for c in table.columns}
             dropped = set(stale_in(f"{where} {pn}", table, kept.get(pn, {})))
             for name, value in kept.get(pn, {}).items():
                 if (
                     name not in params
+                    and not (crimp and name.lower() in CRIMP_LENGTHS)
                     and name != "Description"
                     and value
                     and name.lower() not in columns  # emptied in the database
@@ -2976,7 +3043,7 @@ async def _sync_harness_from_library(
                         for p in pin.get("cavity_parts", [])
                         if _cavity_type(p.get("type", "crimp")) == cav_type
                     ]
-                    for part in library_parts(where, pns, current) or []:
+                    for part in library_parts(where, pns, current, cav_type == 0) or []:
                         cavity_parts.append(
                             {
                                 "connector": key[0],
@@ -3054,12 +3121,13 @@ async def _sync_harness_from_library(
         refreshed: set[str] = set()
         for c in doc_data.get("connectors", []):
             current = c.get("parameters", {})
-            part_num = current.get("PartNumber")
+            placed = library.placed(current)
+            part_num = placed[0] if placed else current.get("PartNumber")
             # the parts of a multi-part connector are updated together
             if not part_num or c["designator"] in refreshed:
                 continue
             refreshed.add(c["designator"])
-            found = library.find(part_num)
+            found = placed[1:] if placed else library.find(part_num)
             if found is None:
                 unresolved.append(
                     {
@@ -3459,10 +3527,14 @@ async def sync_harness_library(
     layout label but no column of its database table any more (the column was renamed or deleted)
     - are listed under "stale_parameters" ({name: [objects]}) and kept. Ask the user whether to
     keep or delete them, then run again with delete_stale_parameters. The library link, Comment,
-    Description, Net, SystemDesignUniqueId and Altium's built-in wire properties (Gauge,
-    Color, Secondary / Tertiary Color, Border, Min. Bending Radius, Thickness, Include Cut) are
-    never stale. Database columns named "Secondary Color" / "Tertiary Color" also set the wire's
+    Description, Net, SystemDesignUniqueId, a crimp's StripLength / PullOffLength (kept in
+    every sync, also when another crimp is assigned) and Altium's built-in wire properties
+    (Gauge, Color, Secondary / Tertiary Color, Border, Min. Bending Radius, Thickness, Include
+    Cut) are never stale. Database columns named "Secondary Color" / "Tertiary Color" also set the wire's
     stripe drawing colours (names as for Color, color_map applies).
+    Rows are found by the .DbLib's key field (the first column if it names none), and its
+    field mappings apply: a renamed column is written under its parameter name, one mapped to
+    [None] is not written. Column names in this description mean those parameter names.
     The .DbLib's field options (Field Mappings / Default Actions) apply as in Altium's
     Update Parameters From Database: a column the object's database row leaves empty (e.g.
     after a part change through wire_designator_map, the old part's value) is deleted

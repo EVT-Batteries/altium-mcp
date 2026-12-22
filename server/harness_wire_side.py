@@ -141,9 +141,9 @@ def wire_sides_for(layout: dict[str, Any], library: Any = None, column: str = DE
             found = library.find(pn)
             if found:
                 table, row = found
-                key = next((k for k in row if k.lower() == column.lower()), None)
-                if key and str(row[key]).strip():
-                    raw, source = row[key], f"{table.name} '{key}'"
+                value = table.value(row, column)
+                if value:
+                    raw, source = value, f"{table.name} '{column}'"
         if raw is None:
             continue
         side = parse_wire_side(raw)

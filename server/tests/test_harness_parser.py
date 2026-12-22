@@ -1650,7 +1650,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
                         {"type": "crimp", "part_number": "OLD"},
                         # a value typed in Altium survives, database values win
                         {"type": "seal", "part_number": "S-1",
-                         "parameters": {"StripLength": "4mm", "Manufacturer 1": "Old"}}]},
+                         "parameters": {"Lot": "A7", "Manufacturer 1": "Old"}}]},
                     # unknown "other" part: that slot is left alone
                     {"designator": "2", "cavity_parts": [
                         {"type": "other", "part_number": "NOPE"}]},
@@ -1675,7 +1675,7 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cav, [
             "CAVITYPART|P1|1|0|T-1|lib.DbLib|parts.csv|Socket|PartNumber|T-1|Manufacturer 1|Acme",
             "CAVITYPART|P1|1|1|S-1|lib.DbLib|parts.csv|Seal|PartNumber|S-1|Manufacturer 1|Acme"
-            "|StripLength|4mm",
+            "|Lot|A7",
             "CAVITYPART|P1|3|2||||",
         ])
         assoc = [l for l in lines if l.startswith("ASSOCPART|")]

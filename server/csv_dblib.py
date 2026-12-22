@@ -5,9 +5,9 @@ Altium GUI, so the server writes their library link and parameters itself.
 This module supplies the rows: it parses the .DbLib (connection string,
 tables, field maps), loads each table's CSV, and finds parts by key.
 
-The harness and multi-board tools use it. Upstream's dblib.py is a separate
-reader for Excel-backed libraries (edit_schematic places a part by its key);
-the two stay apart so changes on either side merge without conflicts.
+The harness and multi-board tools use it. Upstream's dblib.py reads Excel and
+other databases (edit_schematic places a part by its key); the .DbLib's key
+fields and field maps are read by its dblib_from_ini, so both agree on them.
 """
 
 from __future__ import annotations
@@ -16,8 +16,11 @@ import configparser
 import csv
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from dblib import dblib_from_ini, field_maps, table_key
 
 # Columns that drive Altium's library lookup rather than describe the part
 SYSTEM_COLUMNS = {"Library Ref", "Library Path", "Footprint Ref", "Footprint Path"}
@@ -37,34 +40,59 @@ MODE_FALLBACK = {"update": UPDATE_ALWAYS, "add": ADD_ALWAYS, "remove": REMOVE_IF
 @dataclass
 class DbTable:
     name: str
+    # The key column, and the rows by its value ({column: text})
     key: str
     rows: dict[str, dict[str, str]]
     # Columns whose field map turns them into a system field such as
     # [Library Ref]; they are not copied as parameters
     system_columns: set[str] = field(default_factory=set)
-    # Every column of the table, in file order
+    # The names the table's columns have on a component, in file order: a
+    # renamed column's parameter name; excluded columns are left out
     columns: list[str] = field(default_factory=list)
-    # Field options: {column (lower case): {"update"|"add"|"remove": mode}}
-    # for columns whose field map sets one, and the library's defaults
+    # Columns mapped to a parameter of another name {column: parameter}, and
+    # those mapped to none ([None] on the Field Mappings tab)
+    renamed: dict[str, str] = field(default_factory=dict)
+    excluded: set[str] = field(default_factory=set)
+    # Field options: {parameter name (lower case): {"update"|"add"|"remove":
+    # mode}} for columns whose field map sets one, and the library's defaults
     field_modes: dict[str, dict[str, int]] = field(default_factory=dict)
     default_modes: dict[str, int] = field(default_factory=lambda: dict(MODE_FALLBACK))
 
     def mode(self, column: str, kind: str) -> int:
-        """The column's Update Values / Add To Design / Remove From Design
+        """The column's (by its parameter name) Update Values / Add To Design / Remove From Design
         option (kind "update" / "add" / "remove"), its Default resolved."""
         own = self.field_modes.get(column.lower(), {}).get(kind, 0)
         return own or self.default_modes.get(kind) or MODE_FALLBACK[kind]
 
+    @property
+    def key_parameter(self) -> str:
+        """The parameter the key column becomes, '' when it becomes none."""
+        if self.key in self.excluded or self.key in self.system_columns:
+            return ""
+        return self.renamed.get(self.key, self.key)
+
     def parameters(self, row: dict[str, str]) -> dict[str, str]:
-        """The row's columns that become component parameters."""
+        """The row's columns that become component parameters, by the names
+        the library maps them to."""
         return {
-            k: v
+            self.renamed.get(k, k): v
             for k, v in row.items()
             if k
             and v
-            and k not in SYSTEM_COLUMNS
+            and (k not in SYSTEM_COLUMNS or k in self.renamed)
             and k not in self.system_columns
+            and k not in self.excluded
         }
+
+    def value(self, row: dict[str, str], name: str) -> str:
+        """The row's value of parameter name (any case), else of the column
+        called so; '' if it has neither."""
+        low = name.lower()
+        for named in (self.parameters(row), row):
+            for k, v in named.items():
+                if k.lower() == low and v:
+                    return v
+        return ""
 
 
 @dataclass
@@ -80,26 +108,103 @@ class DbLib:
                 return table, row
         return None
 
+    def placed(
+        self, params: dict[str, str]
+    ) -> tuple[str, DbTable, dict[str, str]] | None:
+        """(key, table, row) of the part a placed object is, by its parameters.
+        PartNumber decides, first in the object's Source Table. In a table with
+        another key and a PartNumber column of its own, PartNumber is only data:
+        there the key's parameter does, as in Altium, else the Design Item Id."""
+        pn = params.get("PartNumber") or ""
+        own = self.tables.get(params.get("Source Table") or "")
 
-def _read_csv_table(path: Path, name: str, system_columns: set[str]) -> DbTable:
+        def keyed(table: DbTable) -> list[tuple[str, DbTable, dict[str, str]]]:
+            if table.key_parameter.lower() == "partnumber":
+                return []
+            if pn and "PartNumber" not in table.columns:
+                return []  # written there as the link, not as a column
+            keys = (params.get(n) for n in (table.key_parameter, "Design Item Id"))
+            return [(k, table, table.rows[k]) for k in keys if k in table.rows]
+
+        if own is not None:
+            for hit in keyed(own):
+                if pn and own.parameters(hit[2]).get("PartNumber") == pn:
+                    return hit
+            if pn in own.rows:
+                return pn, own, own.rows[pn]
+        found = self.find(pn) if pn else None
+        if found is not None:
+            return pn, *found
+        for table in [own, *self.tables.values()] if own else self.tables.values():
+            hits = keyed(table)
+            same = [h for h in hits if table.parameters(h[2]).get("PartNumber") == pn]
+            # another PartNumber is another part, except in the object's own table
+            if same or (hits and (table is own or not pn)):
+                return (same or hits)[0]
+        return None
+
+
+def _read_csv_table(path: Path, name: str, key_column: str = "") -> DbTable:
+    """The CSV's rows by key_column (any case), or by the first column when
+    the library names none or one the file does not have."""
     with open(path, encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
         key = reader.fieldnames[0] if reader.fieldnames else "PartNumber"
+        for column in reader.fieldnames or []:
+            if column and column.lower() == key_column.lower():
+                key = column
+                break
         rows = {}
         for row in reader:
             clean = {k: (v or "").strip() for k, v in row.items() if k}
             if clean.get(key):
                 rows[clean[key]] = clean
     columns = [c for c in reader.fieldnames or [] if c]
-    return DbTable(
-        name=name, key=key, rows=rows, system_columns=system_columns, columns=columns
-    )
+    return DbTable(name=name, key=key, rows=rows, columns=columns)
+
+
+def _apply_field_maps(table: DbTable, maps: list[dict]) -> None:
+    """Give a table just read the names, exclusions and options of its field
+    maps (dblib.field_maps); a map of a column the CSV lacks is ignored."""
+    by_name = {c.lower(): c for c in table.columns}
+    for m in maps:
+        column = by_name.get(m["field"].lower())
+        if column is None:
+            continue
+        name = m["parameter"].strip()
+        if m["unmapped"] or name.lower() == "[none]":
+            table.excluded.add(column)
+            continue
+        if name.lower() == "[description]":
+            name = "Description"
+        if name.startswith("["):
+            table.system_columns.add(column)
+        elif name and name != column:
+            table.renamed[column] = name
+        modes = {
+            kind: _as_mode(m["options"].get(f"{kind.capitalize()}Mode"))
+            for kind in MODE_FALLBACK
+        }
+        if any(modes.values()):
+            table.field_modes[table.renamed.get(column, column).lower()] = {
+                k: v for k, v in modes.items() if v
+            }
+    table.columns = [
+        table.renamed.get(c, c) for c in table.columns if c not in table.excluded
+    ]
+
+
+def _as_mode(text: str | None) -> int:
+    try:
+        return int(text or 0)
+    except ValueError:
+        return 0
 
 
 def load_csv_table(path: Path | str) -> DbLib:
     """A single CSV as a one-table library (no .DbLib)."""
     path = Path(path)
-    table = _read_csv_table(path, path.name, set())
+    table = _read_csv_table(path, path.name)
     return DbLib(path=None, name="", tables={table.name: table})
 
 
@@ -122,55 +227,43 @@ def load_dblib(path: Path | str) -> DbLib:
     if not csv_dir.is_dir():
         csv_dir = path.parent
 
-    def as_mode(text: str | None) -> int:
-        try:
-            return int(text or 0)
-        except ValueError:
-            return 0
-
     defaults = {
-        kind: as_mode(ini.get("DatabaseLinks", f"{kind.capitalize()}Mode", fallback=""))
+        kind: _as_mode(ini.get("DatabaseLinks", f"{kind.capitalize()}Mode", fallback=""))
         or MODE_FALLBACK[kind]
         for kind in MODE_FALLBACK
     }
-    system_columns: dict[str, set[str]] = {}
-    field_modes: dict[str, dict[str, dict[str, int]]] = {}
-    for section in ini.sections():
-        if not section.startswith("FieldMap"):
-            continue
-        opts = dict(
-            part.split("=", 1)
-            for part in ini.get(section, "Options", fallback="").split("|")
-            if "=" in part
-        )
-        modes = {
-            kind: as_mode(opts.get(f"{kind.capitalize()}Mode")) for kind in MODE_FALLBACK
-        }
-        if any(modes.values()):
-            field_modes.setdefault(opts.get("TableNameOnly", ""), {})[
-                opts.get("FieldNameOnly", "").lower()
-            ] = {k: v for k, v in modes.items() if v}
-        param = opts.get("ParameterName", "")
-        if param.startswith("[") and param != "[Description]":
-            system_columns.setdefault(opts.get("TableNameOnly", ""), set()).add(
-                opts.get("FieldNameOnly", "")
-            )
-
+    lib = dblib_from_ini(ini, path)
     tables: dict[str, DbTable] = {}
-    for section in ini.sections():
-        if not section.startswith("Table"):
-            continue
-        name = ini.get(section, "TableName", fallback="")
-        if not name or ini.get(section, "Enabled", fallback="True") != "True":
-            continue
+    for name in lib["tables"]:
         table_path = csv_dir / name
-        if table_path.exists():
-            tables[name] = _read_csv_table(
-                table_path, name, system_columns.get(name, set())
-            )
-            tables[name].field_modes = field_modes.get(name, {})
-            tables[name].default_modes = dict(defaults)
+        if name and table_path.exists():
+            table = _read_csv_table(table_path, name, table_key(lib, name))
+            table.default_modes = dict(defaults)
+            _apply_field_maps(table, field_maps(lib, name))
+            tables[name] = table
     return DbLib(path=path, name=path.name, tables=tables)
+
+
+def _dblibs_below(folder: Path) -> Iterator[Path]:
+    """The .DbLib files in folder, then those one and two levels below it, by
+    path within a level. A folder that cannot be read (deleted meanwhile, no
+    access) is skipped."""
+    level = [folder]
+    for _ in range(3):
+        files: list[Path] = []
+        below: list[Path] = []
+        for parent in level:
+            try:
+                with os.scandir(parent) as entries:
+                    for entry in entries:
+                        if entry.name.lower().endswith(".dblib"):
+                            files.append(parent / entry.name)
+                        elif entry.is_dir():
+                            below.append(parent / entry.name)
+            except OSError:
+                continue
+        yield from sorted(files)
+        level = below
 
 
 def find_dblib(start: Path | str) -> Path | None:
@@ -184,15 +277,14 @@ def find_dblib(start: Path | str) -> Path | None:
         return Path(env)
     start = Path(start)
     for folder in [start, *start.parents] if start.is_dir() else start.parents:
-        for pattern in ("*.DbLib", "*/*.DbLib", "*/*/*.DbLib"):
-            for candidate in sorted(folder.glob(pattern)):
-                if candidate.stem.lower().endswith(".template"):
-                    continue
-                try:
-                    if load_dblib(candidate).tables:
-                        return candidate
-                except (OSError, ValueError, configparser.Error):
-                    continue
+        for candidate in _dblibs_below(folder):
+            if candidate.stem.lower().endswith(".template"):
+                continue
+            try:
+                if load_dblib(candidate).tables:
+                    return candidate
+            except (OSError, ValueError, configparser.Error):
+                continue
     return None
 
 

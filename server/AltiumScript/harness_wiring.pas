@@ -672,19 +672,93 @@ begin
         Result.ComponentDescription := Desc;
 end;
 
+// Text of Owner's own parameter Name ('' if it has none)
+function OwnParameterText(Owner: ISch_GraphicalObject; Name: String): String;
+var
+    ChildIter : ISch_Iterator;
+    Param     : ISch_GraphicalObject;
+begin
+    Result := '';
+    ChildIter := Owner.SchIterator_Create;
+    ChildIter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := ChildIter.FirstSchObject;
+    while (Param <> nil) do
+    begin
+        if (AnsiUpperCase(Param.Name) = AnsiUpperCase(Name)) then
+        begin
+            Result := Param.Text;
+            Break;
+        end;
+        Param := ChildIter.NextSchObject;
+    end;
+    Owner.SchIterator_Destroy(ChildIter);
+end;
+
+// A crimp length of a cavity: parameter PName (StripLength or PullOffLength,
+// integer text in internal units) of the crimp in Pin, else of Pin itself,
+// where Altium keeps it while the cavity is empty. '' when neither has one
+// ('*' is a parameter without a value).
+function P1CavityLength(Pin: ISch_GraphicalObject; PName: String): String;
+var
+    Crimp : ISch_GraphicalObject;
+    k     : Integer;
+begin
+    Result := '';
+    for k := 0 to Pin.GetCount(0) - 1 do
+    begin
+        Crimp := Pin.GetItem(0, k);
+        if (Crimp <> nil) then
+            Result := Trim(OwnParameterText(Crimp, PName));
+        if (Result = '*') then Result := '';
+        if (Result <> '') then Exit;
+    end;
+    Result := Trim(OwnParameterText(Pin, PName));
+    if (Result = '*') then Result := '';
+end;
+
+// Give Owner (a new crimp, or the pin of an emptied cavity) the length PVal the
+// cavity had, unless Rec supplies it (Name|Value pairs from field ParamField
+// on; 0 = no pairs) or Owner has it already. Returns 1 when it was set, else 0.
+function P1KeepCavityLength(Owner: ISch_GraphicalObject; PName, PVal, Rec: String;
+    ParamField: Integer): Integer;
+var
+    fld : Integer;
+begin
+    Result := 0;
+    if (PVal = '') then Exit;
+    if (ParamField > 0) then
+    begin
+        fld := ParamField;
+        while (SpecField(Rec, fld) <> '') do
+        begin
+            if (AnsiUpperCase(SpecField(Rec, fld)) = AnsiUpperCase(PName)) then Exit;
+            fld := fld + 2;
+        end;
+    end;
+    if (OwnParameterText(Owner, PName) = PVal) then Exit;
+    UpsertSchParameter(Owner, PName, PVal);
+    Result := 1;
+end;
+
 // Put part PN into slot CavType (0 crimp, 1 seal, 2 plug, 3 other) of pin
 // PinDes on connector Conn; parameters are the Name|Value pairs of Rec from
 // field ParamField on. The first record for a slot in a run empties it, so
 // repeated runs never stack parts while one run can still put several
 // "other" parts into a cavity. An empty PN only empties the slot.
-// Returns False if the pin does not exist.
+// The strip and pull-off length of the cavity stay: a new crimp takes them over
+// from the old one or the pin, as Altium's own replacement does, and an
+// emptied cavity keeps them on the pin (Altium drops them there). Kept counts
+// the values carried over. Returns False if the pin does not exist.
 function AddCavityPart(Conn: ISch_GraphicalObject; ConnDes, PinDes: String; CavType: Integer;
-    PN, SrcLib, DbTbl, Desc, Rec: String; ParamField: Integer; Cleared: TStringList): Boolean;
+    PN, SrcLib, DbTbl, Desc, Rec: String; ParamField: Integer; Cleared: TStringList;
+    var Kept: Integer): Boolean;
 var
     ChildIter : ISch_Iterator;
     Pin       : ISch_GraphicalObject;
     Part      : ISch_GraphicalObject;
     Key       : String;
+    Strip     : String;
+    PullOff   : String;
 begin
     Result := False;
     ChildIter := Conn.SchIterator_Create;
@@ -701,19 +775,45 @@ begin
     if (Pin = nil) then Exit;
     Result := True;
 
+    Strip := '';
+    PullOff := '';
+    if (CavType = 0) then
+    begin
+        Strip := P1CavityLength(Pin, 'StripLength');
+        PullOff := P1CavityLength(Pin, 'PullOffLength');
+    end;
+
     Key := AnsiUpperCase(ConnDes + '.' + PinDes + '.' + IntToStr(CavType));
     if (Cleared.IndexOf(Key) < 0) then
     begin
         Pin.RemoveAllOfType(CavType);
         Cleared.Add(Key);
     end;
-    if (PN = '') then Exit;
-
-    if (CavType = 0) then
-        UpsertSchParameter(Pin, 'Crimp', PN);
-    Part := NewHarnessPart(PN, SrcLib, DbTbl, Desc);
-    if (Part = nil) then Exit;
+    Part := nil;
+    if (PN <> '') then
+    begin
+        if (CavType = 0) then
+            UpsertSchParameter(Pin, 'Crimp', PN);
+        Part := NewHarnessPart(PN, SrcLib, DbTbl, Desc);
+    end;
+    if (Part = nil) then
+    begin
+        // A crimp an earlier record of this run put here still holds them
+        if (CavType = 0) and (Pin.GetCount(0) = 0) then
+        begin
+            Kept := Kept + P1KeepCavityLength(Pin, 'StripLength', Strip, '', 0);
+            Kept := Kept + P1KeepCavityLength(Pin, 'PullOffLength', PullOff, '', 0);
+        end;
+        Exit;
+    end;
     ApplySpecParameters(Part, Rec, ParamField);
+    if (CavType = 0) then
+    begin
+        Kept := Kept + P1KeepCavityLength(Part, 'StripLength', Strip, Rec, ParamField);
+        Kept := Kept + P1KeepCavityLength(Part, 'PullOffLength', PullOff, Rec, ParamField);
+        RemoveSchParameter(Pin, 'StripLength');
+        RemoveSchParameter(Pin, 'PullOffLength');
+    end;
     Pin.AddItem(CavType, Part);
 end;
 
@@ -1200,28 +1300,6 @@ begin
         SCHM_PrimitiveRegistration, Obj.I_ObjectAddress);
 end;
 
-// Text of Owner's own parameter Name ('' if it has none)
-function OwnParameterText(Owner: ISch_GraphicalObject; Name: String): String;
-var
-    ChildIter : ISch_Iterator;
-    Param     : ISch_GraphicalObject;
-begin
-    Result := '';
-    ChildIter := Owner.SchIterator_Create;
-    ChildIter.AddFilter_ObjectSet(MkSet(eParameter));
-    Param := ChildIter.FirstSchObject;
-    while (Param <> nil) do
-    begin
-        if (AnsiUpperCase(Param.Name) = AnsiUpperCase(Name)) then
-        begin
-            Result := Param.Text;
-            Break;
-        end;
-        Param := ChildIter.NextSchObject;
-    end;
-    Owner.SchIterator_Destroy(ChildIter);
-end;
-
 // Place harness connector PN from table DbTbl of database library SrcLib on
 // Doc, as Place > Part does. A script cannot place a library part on a
 // wiring diagram directly, but an empty harness component (81) registered on
@@ -1307,6 +1385,36 @@ begin
     SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
     Obj.GraphicallyInvalidate;
     Result := Obj;
+end;
+
+// Save Doc. True only when DoFileSave says so (False e.g. for a project in
+// view-only mode, which also ignores the modified flag set here) and the
+// document has no unsaved changes left. Read late bound, as it was verified.
+function P1SaveDocument(Doc: IServerDocument): Boolean;
+var
+    Late : IDispatch;
+    Done : String;
+begin
+    Result := False;
+    if (Doc = nil) then Exit;
+    Doc.Modified := True;
+    Late := Doc;
+    Done := BoolToStr(Late.DoFileSave(''), True);
+    Result := (Done = 'True') and not DocumentModified(Doc);
+end;
+
+// The JSON fields of a result whose document DocPath was not saved: saved,
+// error and, when its project is open in view-only mode, view_only.
+function P1NotSavedFields(DocPath: String): String;
+var
+    Project : IProject;
+begin
+    Result := '"saved": false, "error": "document was not saved"';
+    Project := FindProjectOfDocument(DocPath);
+    if (Project = nil) then Exit;
+    if (BoolToStr(Project.DM_IsViewOnly, True) = 'True') then
+        Result := '"saved": false, "view_only": true, "error": "document was not saved: ' +
+                  'its project is open in view-only mode"';
 end;
 
 // Add wires, splices, no-connect directives, and net labels to the current wiring diagram or schematic
@@ -1411,8 +1519,10 @@ var
     NotesPlaced   : Integer;
     NotesUpdated  : Integer;
     ObjectsMoved  : Integer;
+    LengthsKept   : Integer;
 begin
     Result := '{"success": false, "error": "wiring did not run"}';
+    LengthsKept := 0;
 
     if not FileExists(SpecPath) then
     begin
@@ -2318,7 +2428,7 @@ begin
                         Misses.Add('connector:' + ConnDes);
                 end
                 else if not AddCavityPart(Obj, ConnDes, PName, CavType, PVal, SrcLib, DbTbl,
-                                          PartDesc, Rec, fld, Cleared) then
+                                          PartDesc, Rec, fld, Cleared, LengthsKept) then
                     Misses.Add('pin:' + ConnDes + '.' + PName)
                 else if (PVal <> '') then
                 begin
@@ -2674,14 +2784,7 @@ begin
         SchServer.ProcessControl.PostProcess(TargetDoc, '');
         TargetDoc.GraphicallyInvalidate;
 
-        // Report the save truthfully: the document is clean afterwards only
-        // if DoFileSave actually wrote it.
-        ServerDoc.Modified := True;
-        try
-            ServerDoc.DoFileSave('');
-        except
-        end;
-        Saved := not DocumentModified(ServerDoc);
+        Saved := P1SaveDocument(ServerDoc);
         DocName := TargetDoc.DocumentName;
 
         // Altium links twists, shields, cables and wire breaks to the wires
@@ -2703,12 +2806,7 @@ begin
                 if (ServerDoc <> nil) then
                 begin
                     Client.ShowDocument(ServerDoc);
-                    ServerDoc.Modified := True;
-                    try
-                        ServerDoc.DoFileSave('');
-                    except
-                    end;
-                    Relinked := not DocumentModified(ServerDoc);
+                    Relinked := P1SaveDocument(ServerDoc);
                 end;
                 Saved := Relinked;
             end;
@@ -2728,7 +2826,7 @@ begin
         if Saved then
             Result := Result + ', "saved": true'
         else
-            Result := Result + ', "saved": false, "error": "document was not saved"';
+            Result := Result + ', ' + P1NotSavedFields(TargetDocPath);
         Result := Result + ', "sheet": "' + JSONEscapeString(DocName) +
                   '", "wires": ' + IntToStr(WireCount) +
                   ', "wires_updated": ' + IntToStr(WiresUpdated) +
@@ -2737,6 +2835,7 @@ begin
                   ', "texts_shown_or_hidden": ' + IntToStr(TextVisCount) +
                   ', "crimps": ' + IntToStr(CrimpCount) +
                   ', "cavity_parts": ' + IntToStr(CavPartCount) +
+                  ', "crimp_lengths_kept": ' + IntToStr(LengthsKept) +
                   ', "associated_parts": ' + IntToStr(AssocCount) +
                   ', "twists": ' + IntToStr(TwistCount) +
                   ', "shields": ' + IntToStr(ShieldCount) +
@@ -2879,16 +2978,11 @@ begin
         if (ServerDoc = nil) and (TargetDoc <> nil) then
             ServerDoc := FindOpenDocument(TargetDoc.DocumentName);
 
-        if (ServerDoc <> nil) then
-        begin
-            ServerDoc.Modified := True;
-            try
-                ServerDoc.DoFileSave('');
-            except
-            end;
-        end;
-
-        Result := '{"success": true, "converted_count": ' + IntToStr(ConvCount) +
+        if P1SaveDocument(ServerDoc) then
+            Result := '{"success": true, "saved": true'
+        else
+            Result := '{"success": false, ' + P1NotSavedFields(TargetDocPath);
+        Result := Result + ', "converted_count": ' + IntToStr(ConvCount) +
                   ', "document": "' + StringReplace(TargetDoc.DocumentName, '\', '\\', REPLACEALL) + '"}';
     except
         Result := '{"success": false, "error": "Exception occurred during netlabel conversion"}';
