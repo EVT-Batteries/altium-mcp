@@ -17,7 +17,8 @@ ties break the same way:
    holding one of its ends. A wire ending on a shield's pin takes the routes all the
    shield's wires share that reach its other end.
 4. Choice: cables first, then by how few possible routes hold all the bundles assigned by
-   hand, then by name; each pulls in the wires it meets at a splice ("neighbours") and its
+   hand, then by name; each pulls in the wires it meets at a splice ("neighbours"; at a tap
+   its branch wires only: the wire through it is no neighbour of theirs) and its
    twist / shield partners ("associates"), breadth first. A route must hold every assigned
    bundle, reach a connection point of every primary neighbour's possible routes and share a
    bundle with a possible route of every associate. Preferred: one that ends where a routed

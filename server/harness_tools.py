@@ -65,6 +65,7 @@ from harness_layout_pins import (
 from harness_parser import (
     COMPONENT_KIND_NAMES,
     TEXT_JUSTIFICATIONS,
+    closed_beta_lost_on_save,
     get_harness_wiring_docs,
     objects_in_region,
     parse_prjhar,
@@ -766,6 +767,23 @@ def _wire_label_positions(item: dict, pts: list[int]) -> tuple[list, list]:
     return [int(v) for v in des_pos], [int(v) for v in com_pos]
 
 
+def _closed_beta_refusal(document_path: str, allow: bool) -> str | None:
+    """The answer of a tool that would save a document holding objects Altium drops
+    when it loads it, before anything is sent; None when there are none, or allowed."""
+    lost = {} if allow else closed_beta_lost_on_save(document_path)
+    if not lost:
+        return None
+    return json.dumps(
+        {
+            "success": False,
+            "error": "nothing sent: the document holds objects of a closed-beta feature ("
+            + ", ".join(f"{n} {name}" for name, n in lost.items())
+            + ") that Altium drops when it loads the document, so saving it deletes them. "
+            "Pass allow_closed_beta_loss=True only if they may go.",
+        }
+    )
+
+
 @_tool()
 async def add_harness_wiring(
     ctx: Context,
@@ -801,6 +819,7 @@ async def add_harness_wiring(
     notes: list | None = None,
     note_updates: list | None = None,
     move_objects: list | None = None,
+    allow_closed_beta_loss: bool = False,
 ) -> str:
     """
     Add, update or remove connectors, wires, splices, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
@@ -1069,6 +1088,8 @@ async def add_harness_wiring(
             sheet size replace the current template's. Applied after sheet_style; the saved
             file is checked for the new template ("sheet_template" in the result; success is
             false when it was not applied).
+        allow_closed_beta_loss (bool): Save a document holding a dynamic symbol or generic
+            component (closed-beta objects) although Altium drops them. Default False: refused.
 
     Returns:
         str: JSON string reporting counts, saved state ("view_only" when that is why) and not_found items.
@@ -1083,6 +1104,8 @@ async def add_harness_wiring(
 
     if not document_path:
         return json.dumps({"success": False, "error": "document_path is required"})
+    if refusal := _closed_beta_refusal(document_path, allow_closed_beta_loss):
+        return refusal
 
     lines = [_spec_line("DOCUMENT", Path(document_path).resolve())]
     if clear_existing:
@@ -2566,12 +2589,16 @@ def _failed_write(response: dict[str, Any]) -> dict[str, Any]:
 
 
 @_tool()
-async def convert_netlabels_to_text(ctx: Context, document_path: str = "") -> str:
+async def convert_netlabels_to_text(
+    ctx: Context, document_path: str = "", allow_closed_beta_loss: bool = False
+) -> str:
     """Convert all net labels (eNetLabel, RECORD=25) in a Harness Wiring Diagram (.WirDoc)
     or Schematic back to standard text strings (ISch_Label, RECORD=4).
 
     Args:
         document_path (str): Absolute or relative path to target .WirDoc file. Required.
+        allow_closed_beta_loss (bool): Save a document holding a dynamic symbol or generic
+            component (closed-beta objects) although Altium drops them. Default False: refused.
 
     Returns:
         str: JSON string reporting conversion status, count and whether the document was saved.
@@ -2579,6 +2606,8 @@ async def convert_netlabels_to_text(ctx: Context, document_path: str = "") -> st
     logger.info(f"Converting netlabels to text strings for doc: {document_path}")
     if not document_path:
         return json.dumps({"success": False, "error": "document_path is required"})
+    if refusal := _closed_beta_refusal(document_path, allow_closed_beta_loss):
+        return refusal
     doc_path = str(Path(document_path).resolve())
 
     response = await altium_bridge.execute_command(
@@ -2697,6 +2726,13 @@ async def check_harness_wiring(
     hook tips land on the wires, 500 mils along them).
     Crossings are counted and listed but are not problems: those forced by the pin order
     of two connectors cannot be routed away.
+
+    Also Altium's own checks, at its default levels, by the attachments in the file:
+    unwired_connection, wrong_pin and shorted_nets (errors) against the connections a
+    multi-board design intends (logical signals; a sheet without any gets none),
+    unnecessary_tap, empty_tap (warnings), tap_without_through_wire and segment_mismatch
+    (errors: segments of one broken wire that differ in net, parameters, colours or
+    library link; this sheet only, get_erc_violations compares all sheets of a project).
 
     Args:
         file_path: Full path to the .WirDoc.
@@ -3280,6 +3316,7 @@ async def _sync_harness_from_library(
             # the project compiler sees changed wire parameters and cavity
             # parts only after the sheet is reloaded
             relink=True,
+            allow_closed_beta_loss=True,  # both callers have checked it
         )
         try:
             res_json = json.loads(res_str)
@@ -3591,6 +3628,7 @@ async def sync_harness_library(
     coverings: bool = True,
     layout_labels: bool = True,
     covering_map: dict | None = None,
+    allow_closed_beta_loss: bool = False,
 ) -> str:
     """Link harness wires, cavity parts, associated parts, cables, coverings and layout labels to a local CSV-backed .DbLib and copy their parameters.
 
@@ -3667,6 +3705,8 @@ async def sync_harness_library(
         delete_stale_parameters: True deletes every stale parameter, a list deletes the stale
             parameters of those names (e.g. ["Wire Gauge", "VoltageRating"]); default None
             only reports them. Only ever applied to stale parameters.
+        allow_closed_beta_loss (bool): Save a document holding a dynamic symbol or generic
+            component (closed-beta objects) although Altium drops them. Default False: refused.
 
     Returns:
         str: JSON with counts, stale_parameters, stale_parameters_deleted,
@@ -3688,6 +3728,8 @@ async def sync_harness_library(
                 "error": f"document_path must be a .WirDoc or .LdrDoc: {document_path!r}",
             }
         )
+    if refusal := _closed_beta_refusal(document_path, allow_closed_beta_loss):
+        return refusal
     lib_path = (
         Path(dblib_path) if dblib_path else find_dblib(Path(document_path).resolve())
     )
@@ -3891,6 +3933,7 @@ async def sync_harness_wires(
     source_library_name: str | None = None,
     wire_designator_map: dict | None = None,
     color_map: dict | None = None,
+    allow_closed_beta_loss: bool = False,
 ) -> str:
     """Synchronize harness wire parameters, design item IDs, and visual colors from a wire database CSV onto a .WirDoc.
 
@@ -3913,6 +3956,8 @@ async def sync_harness_wires(
             database row matching both its gauge and color. Wires that cannot be resolved
             unambiguously are listed under "unresolved" and left unchanged.
         color_map (dict, optional): Extra wire drawing colours, {name: "#RRGGBB"}.
+        allow_closed_beta_loss (bool): Save a document holding a dynamic symbol or generic
+            component (closed-beta objects) although Altium drops them. Default False: refused.
 
     Returns:
         str: JSON string detailing updated wires, unresolved wires and Altium's report.
@@ -3924,6 +3969,8 @@ async def sync_harness_wires(
                 "error": f"document_path to an existing .WirDoc is required: {document_path!r}",
             }
         )
+    if refusal := _closed_beta_refusal(document_path, allow_closed_beta_loss):
+        return refusal
 
     csv_path = wires_db_path or os.environ.get("ALTIUM_WIRES_DB_PATH")
     try:
@@ -3991,6 +4038,16 @@ async def get_harness_data(
     rectangles x1/y1/x2/y2 with the wires they link; a shield with connection
     (style 1) also gives its pin and drain_wires. Wire breaks give the wire they sit on;
     wires with the same designator on other sheets of the project are one connection.
+    A splice with style "tap" sits on through_wire and joins branch_wires to it: one net,
+    named after the through wire. logical_signals are the connections the multi-board
+    design intends (name, end1 / end2 as "P1.3" or a no-connect, wired as Altium judges it;
+    joined_otherwise: joined in a way Altium does not count). Wires give their drawing
+    colours (tcolor, tcolor_secondary, tcolor_tertiary, tcolor_border: Altium colour
+    numbers). strip_length / pull_off_length ({raw, mm}; mm null when not a number) stand
+    on a crimp, on the pin of an empty cavity or on a no-connect; unused_lengths are left
+    on the pin of a filled cavity. closed_beta_objects counts objects of Altium's
+    closed-beta features; those in lost_on_save disappear at any save (kept whatever
+    fields asks for).
 
     A layout drawing (.LdrDoc) gives connectors (location, orientation, views, connection
     point), connection_points (objects held, bundles), bundles (points, length and drawn
@@ -4074,7 +4131,7 @@ async def get_harness_data(
              connected_pins, text_count, net_label_count), connectors (designator,
              lib_reference, description, location, unique_id, associated_parts, pins
              with nets and cavity_parts), wires, splices, twists, shields, cables,
-             wire_breaks, no_connects, texts (sheet texts; never nets), net_labels
+             wire_breaks, no_connects, logical_signals, texts (sheet texts; never nets), net_labels
              (net labels, invalid in a harness project; convert_netlabels_to_text
              fixes them) and source.
     """
@@ -4173,6 +4230,11 @@ async def get_harness_data(
                 data["wire_breaks"] = [
                     b for b in data.get("wire_breaks", []) if b["wire"] in touching
                 ]
+                data["logical_signals"] = [
+                    s
+                    for s in data["logical_signals"]
+                    if {s["end1"].rsplit(".", 1)[0], s["end2"].rsplit(".", 1)[0]} & wanted
+                ]
             if summary_only:
                 data["connectors"] = [
                     {
@@ -4195,6 +4257,7 @@ async def get_harness_data(
                 data.pop("texts", None)
                 data.pop("net_labels", None)
                 data.pop("net_connections", None)
+                data.pop("logical_signals", None)
         else:
             return json.dumps(
                 {
@@ -4215,6 +4278,8 @@ async def get_harness_data(
                 keep.add("texts_at_origin")  # a warning: kept whatever fields asks for
             if (data.get("wire_side_check") or {}).get("problems"):
                 keep.add("wire_side_check")
+            if (data.get("closed_beta_objects") or {}).get("lost_on_save"):
+                keep.add("closed_beta_objects")
             data = {k: v for k, v in data.items() if k in keep}
         # last: the parsers (and objects_in_region above) work in DXP units
         data = harness_data_to_mils(data)

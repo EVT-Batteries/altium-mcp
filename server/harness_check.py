@@ -16,6 +16,10 @@ warnings - crossings too close to a bend, parallel wires closer than 100 mils,
            beyond each wire so the hook tips land on the wires, 500 mils along
            them) or on wire labels.
 
+Added to them, with their own types: Altium's checks of the connections a
+multi-board design intends, of taps and of the segments of a broken wire
+(harness_connections), for this sheet alone.
+
 Wires are told apart by UniqueID: unannotated wires that share a designator
 ('W?') are checked as separate wires and named '<designator> (<unique id>)'.
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from harness_connections import wiring_issues
 from harness_parser import parse_wirdoc
 
 # Default drawing style. Designator -> comment distance along the wire
@@ -256,6 +261,11 @@ def check_harness_wiring(document_path: Path | str) -> dict[str, Any]:
     } | {(_mils(b["x"]), _mils(b["y"])) for b in parsed.get("wire_breaks", [])}
     # ... and on no-connect directives (a pigtail's free end)
     splices |= {(_mils(n["x"]), _mils(n["y"])) for n in parsed.get("no_connects", [])}
+    # ... and on the pins of closed-beta components, which no connector lists
+    splices |= {
+        (round(x), round(y))
+        for x, y in parsed.get("closed_beta_objects", {}).get("pin_ends_mils", [])
+    }
 
     # Geometry of each wire on its own
     for w in wires:
@@ -492,6 +502,10 @@ def check_harness_wiring(document_path: Path | str) -> dict[str, Any]:
             if _boxes_overlap(lbox, inner):
                 label_report("label_in_frame", [des], f"label inside the frame of {frame_of}", lbox[:2])
 
+    for issue in wiring_issues([(doc_path.name, parsed)]):
+        at = issue["at"] and (_mils(issue["at"]["x"]), _mils(issue["at"]["y"]))
+        report(issue["level"].lower(), issue["kind"], issue["wires"], issue["detail"], at)
+
     errors = sum(p["severity"] == "error" for p in problems)
     counts: dict[str, int] = {}
     for p in problems:
@@ -517,18 +531,20 @@ def compare_wire_pins(
     """Differences between the connector pins each wire's ends reach in
     parse_wirdoc output (end_pins: matched by attachment, else by a pin's hot end)
     and the pins Altium's harness compile attaches it to (bridge command
-    harness_wire_pins: [{"wire", "pins": [[connector, pin], ...]}]). Returns
-    (wires compared, problems)."""
-    ours = {
-        w["designator"]: sorted(tuple(p) for p in w.get("end_pins", []))
-        for w in parsed.get("wires", [])
-    }
+    harness_wire_pins: [{"wire", "pins": [[connector, pin], ...]}]). Wires of one
+    designator (the segments of a broken wire, one net in Altium) count as one.
+    Returns (wires compared, problems)."""
+
+    def by_wire(items: list[dict[str, Any]], name: str, pins: str) -> dict[str, list[tuple]]:
+        found: dict[str, set[tuple]] = {}
+        for item in items:
+            found.setdefault(item.get(name, ""), set()).update(tuple(p) for p in item.get(pins, []))
+        return {wire: sorted(ends) for wire, ends in found.items()}
+
+    ours = by_wire(parsed.get("wires", []), "designator", "end_pins")
+    altium = by_wire(altium_wires, "wire", "pins")
     problems = []
-    seen = set()
-    for entry in altium_wires:
-        name = entry.get("wire", "")
-        seen.add(name)
-        theirs = sorted(tuple(p) for p in entry.get("pins", []))
+    for name, theirs in altium.items():
         if name not in ours:
             problems.append(f"wire {name}: in Altium's compile, not in the saved file")
             continue
@@ -541,6 +557,6 @@ def compare_wire_pins(
                 f"wire {name}: the saved file reaches {fmt(ours[name])}, "
                 f"Altium attaches it to {fmt(theirs)}"
             )
-    for name in sorted(set(ours) - seen):
+    for name in sorted(set(ours) - set(altium)):
         problems.append(f"wire {name}: in the saved file, not in Altium's compile")
-    return len(seen), problems
+    return len(altium), problems

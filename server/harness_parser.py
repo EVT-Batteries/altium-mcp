@@ -8,11 +8,15 @@ compilation or licensing.
 from __future__ import annotations
 
 import configparser
+import re
 import struct
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import olefile
+
+from harness_connections import Groups, mark_wired_signals, wiring_issues
 
 
 def parse_pipe_record(text: str) -> dict[str, str]:
@@ -42,7 +46,10 @@ def extract_ole_records(
         raise FileNotFoundError(f"File not found: {path}")
 
     if not olefile.isOleFile(str(path)):
-        raise ValueError(f"File is not a valid Altium OLE compound document: {path}")
+        raise ValueError(
+            _text_format_reason(path)
+            or f"File is not a valid Altium OLE compound document: {path}"
+        )
 
     with olefile.OleFileIO(str(path)) as ole:
         if not ole.exists(stream_name):
@@ -64,6 +71,19 @@ def extract_ole_records(
         records.append(_decode_record(block.rstrip(b"\x00")))
 
     return records
+
+
+def _text_format_reason(path: Path) -> str | None:
+    """Why a file Altium saved as text (its header names an "Ascii File" or a
+    "JSON File" instead of a "Binary File") cannot be read; None for any other."""
+    with path.open("rb") as file:
+        found = re.search(rb"(Ascii|JSON) File Version", file.read(1024), re.IGNORECASE)
+    if not found:
+        return None
+    return (
+        f"{path} is saved in Altium's {found[1].decode().upper()} text format, which these "
+        "tools cannot read: save it in the binary format (Altium: File > Save As)"
+    )
 
 
 def sheet_template_file(file_path: Path | str) -> str | None:
@@ -137,6 +157,84 @@ def _uid_list(props: dict[str, str], count_key: str, item_key: str) -> list[str]
         props[f"{item_key}{i}"]
         for i in range(1, count + 1)
         if f"{item_key}{i}" in props
+    ]
+
+
+# Objects of closed-beta Altium features, by RECORD. Altium releases without the
+# feature drop those of CLOSED_BETA_LOST when they load the document, so that any
+# save removes them.
+CLOSED_BETA_RECORDS = {
+    "139": "cavity_library",
+    "140": "cavity",
+    "141": "cavity_component",
+    "142": "cavity_view",
+    "143": "cavity_crimp",
+    "144": "cavity_seal",
+    "147": "connection_table",
+    "150": "dynamic_symbol",
+    "152": "generic_component",
+}
+CLOSED_BETA_LOST = ("150", "152")
+
+
+def closed_beta_lost_on_save(file_path: Path | str) -> dict[str, int]:
+    """Objects (kind -> count) of a saved harness document that Altium drops when
+    it loads it: they are gone after any save. Finds them in the text formats too,
+    which the reader itself refuses. {} for a missing or unreadable file."""
+    path = Path(file_path)
+    try:
+        kinds = [r.get("RECORD") for r in extract_ole_records(path)]
+    except (OSError, ValueError, KeyError):
+        try:  # a document saved as text
+            data = path.read_bytes()
+        except OSError:
+            return {}
+        kinds = [k.decode() for k in re.findall(rb"\|RECORD=(\d+)\b", data)]
+        # JSON names the objects instead of numbering them
+        for name in re.findall(rb'"ObjectType":\s*"Harness(DynamicSymbol|GenericComponent)"', data):
+            kinds.append("150" if name == b"DynamicSymbol" else "152")
+    counts = {CLOSED_BETA_RECORDS[k]: kinds.count(k) for k in CLOSED_BETA_LOST}
+    return {name: n for name, n in counts.items() if n}
+
+
+# Lengths Altium keeps as parameters of a crimp, a pin with an empty cavity or a
+# no-connect: integer text in internal units (1 mil = 10000), "*" = not set
+_TERMINATION_LENGTHS = {"striplength": "strip_length", "pullofflength": "pull_off_length"}
+
+
+def _altium_integer(text: str) -> int | None:
+    """An integer as .NET's NumberStyles.Any reads it in the invariant culture
+    ("1574803.0", "1,000", "1e6"; not its parentheses, currency and trailing signs)."""
+    if not re.fullmatch(r"\s*[+-]?[0-9][0-9,]*(\.[0-9]*)?([eE][+-]?[0-9]{1,3})?\s*", text):
+        return None
+    value = Decimal(text.strip().replace(",", ""))
+    return int(value) if value == value.to_integral_value() and abs(value) < 2**63 else None
+
+
+def termination_lengths(params: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """strip_length / pull_off_length ({"raw", "mm"}) of an object's parameters,
+    those set only. raw is the stored integer, or the text when it is none
+    ("4 mm"): mm is then None, as Altium reads no length either. Integers are read
+    as for its no-connects and manufacturing data; Draftsman reads only plain digits
+    on a crimp or other cavity part."""
+    lengths: dict[str, dict[str, Any]] = {}
+    for name, text in params.items():
+        key = _TERMINATION_LENGTHS.get(name.lower())
+        if key is None or text.strip() in ("", "*"):
+            continue
+        value = _altium_integer(text)
+        if value is None:
+            lengths[key] = {"raw": text, "mm": None}
+        else:
+            lengths[key] = {"raw": value, "mm": round(value * 0.0254 / 10000, 3)}
+    return lengths
+
+
+def _pin_hot_end(props: dict[str, str]) -> tuple[float, float]:
+    """The end of a pin (RECORD 113) that wires connect to."""
+    x, y, length = (_coord(props, k) for k in ("Location.X", "Location.Y", "PinLength"))
+    return [(x + length, y), (x, y + length), (x - length, y), (x, y - length)][
+        int(props.get("PinConglomerate", 0)) & 0x03
     ]
 
 
@@ -415,7 +513,7 @@ def parse_wirdoc_records(
     connectors: dict[int, dict[str, Any]] = {}
     wires_dict: dict[int, dict[str, Any]] = {}
     splices_dict: dict[int, dict[str, Any]] = {}
-    no_connects_list: list[dict[str, Any]] = []
+    no_connects: dict[int, dict[str, Any]] = {}
     net_labels: list[dict[str, Any]] = []
     texts_list: list[dict[str, Any]] = []
     pins_by_index: dict[int, dict[str, Any]] = {}
@@ -428,12 +526,26 @@ def parse_wirdoc_records(
     # Twists, shields, cables (rectangles across wires) and wire breaks
     rect_objects: dict[int, dict[str, Any]] = {}
     wire_breaks: list[dict[str, Any]] = []
+    # Drawn connections of the multi-board design (RECORD 112)
+    signal_records: list[dict[str, str]] = []
+    # Wire UniqueID -> UniqueIDs of the taps it runs through
+    inline_taps: dict[str, list[str]] = {}
+    # Closed-beta objects: count per kind, record numbers of the component-like
+    # ones and the hot ends of their pins
+    beta_counts: dict[str, int] = {}
+    beta_components: set[int] = set()
+    beta_pin_ends: list[tuple[float, float]] = []
     # Points of each connector's own graphics (body, title) for its bbox
     extents: dict[int, list[tuple[float, float]]] = {}
 
     # First pass: collect connectors, wires, splices, parameters, pins, and net labels
     for idx, props in enumerate(records):
         rtype = props.get("RECORD")
+        if rtype in CLOSED_BETA_RECORDS:
+            kind = CLOSED_BETA_RECORDS[rtype]
+            beta_counts[kind] = beta_counts.get(kind, 0) + 1
+            if rtype in CLOSED_BETA_LOST:
+                beta_components.add(idx)
 
         if rtype == "106" and "OwnerIndex" in props:
             # Crimp/seal/plug in a cavity or an associated part, not a placed connector
@@ -527,10 +639,27 @@ def parse_wirdoc_records(
                 "component_kind": COMPONENT_KIND_NAMES.get(
                     int(props.get("ComponentKind", 0) or 0), "standard"
                 ),
+                "description": "",  # its Description parameter, set below
+                # drawing colours (TColor), under the names the write tool takes;
+                # Altium omits black (0)
+                "tcolor": int(props.get("Color", 0) or 0),
+                "tcolor_secondary": int(props.get("SecondaryColor", 0) or 0),
+                "tcolor_tertiary": int(props.get("TertiaryColor", 0) or 0),
+                "tcolor_border": int(props.get("BorderColor", 0) or 0),
                 "parameters": {},
                 # parameters drawn on the sheet besides designator and comment
                 "shown_parameters": [],
             }
+            for key, field in (
+                ("vault_guid", "VaultGUID"),
+                ("item_guid", "ItemGUID"),
+                ("revision_guid", "RevisionGUID"),
+            ):
+                if props.get(field):  # a workspace library part
+                    wires_dict[idx][key] = props[field]
+            inline_taps[props.get("UniqueID", "")] = _uid_list(
+                props, "ConnectedInlineSplicesUniqueIdsCount", "ConnectedInlineSpliceUniqueId"
+            )
         elif rtype == "108":  # Harness Splice
             sx = _coord(props, "Location.X")
             sy = _coord(props, "Location.Y")
@@ -543,6 +672,9 @@ def parse_wirdoc_records(
             splices_dict[idx] = {
                 "index": idx,
                 "designator": "?",
+                # A tap joins its branch wires, which end on it, to the wire
+                # running through it (Altium: THarnessSpliceStyle.eInline)
+                "style": "tap" if props.get("Style") == "1" else "splice",
                 "location": {
                     "x": sx,
                     "y": sy,
@@ -552,15 +684,22 @@ def parse_wirdoc_records(
                 "connected_wire_uids": conn_wire_uids,
                 "associated_parts": [],
             }
+            if splices_dict[idx]["style"] == "tap":
+                splices_dict[idx].update(
+                    orientation=int(props.get("Orientation", 0) or 0),
+                    through_wire=None,
+                    through_wire_uid=props.get("ConnectedObjectUniqueId", ""),
+                    branch_wires=[],
+                )
         elif rtype == "119":  # Harness No-Connect
-            no_connects_list.append(
-                {
-                    "x": _coord(props, "Location.X"),
-                    "y": _coord(props, "Location.Y"),
-                    "name": props.get("Text", ""),
-                    "unique_id": props.get("UniqueID", ""),
-                }
-            )
+            no_connects[idx] = {
+                "x": _coord(props, "Location.X"),
+                "y": _coord(props, "Location.Y"),
+                "name": props.get("Text", ""),
+                "unique_id": props.get("UniqueID", ""),
+            }
+        elif rtype == "112":  # Harness Logical Signal
+            signal_records.append(props)
         elif rtype in ("14", "4") and int(props.get("OwnerIndex", -1)) in connectors:
             # A connector's body rectangle and title: part of its bounding box
             # (only the part drawn on this part object; other parts' bodies
@@ -627,16 +766,8 @@ def parse_wirdoc_records(
                 x_base = _coord(props, "Location.X")
                 y_base = _coord(props, "Location.Y")
                 length = _coord(props, "PinLength")
-                cong = int(props.get("PinConglomerate", 0))
-                orient = cong & 0x03
-                if orient == 0:
-                    hx, hy = x_base + length, y_base
-                elif orient == 1:
-                    hx, hy = x_base, y_base + length
-                elif orient == 2:
-                    hx, hy = x_base - length, y_base
-                else:
-                    hx, hy = x_base, y_base - length
+                orient = int(props.get("PinConglomerate", 0)) & 0x03
+                hx, hy = _pin_hot_end(props)
 
                 conn_count = int(props.get("ConnectedWiresUniqueIdsCount", 0))
                 conn_wire_uids = [
@@ -669,6 +800,8 @@ def parse_wirdoc_records(
                     "cavity_parts": [],
                 }
                 connectors[owner]["pins"].append(pins_by_index[idx])
+            elif owner in beta_components:
+                beta_pin_ends.append(_pin_hot_end(props))
         elif rtype in [
             "4",
             "25",
@@ -726,6 +859,31 @@ def parse_wirdoc_records(
         if part_type is not None:
             part = {"type": part_type, **part}
         parts.append(part)
+
+    # Strip and pull-off lengths: on a crimp, on the pin of an empty cavity (on a
+    # filled one they are left over: Altium reads the crimp's) or on a no-connect
+    for idx, pin in pins_by_index.items():
+        for part in pin["cavity_parts"]:
+            if part["type"] == "crimp":
+                part.update(termination_lengths(part["parameters"]))
+        lengths = termination_lengths(other_params.get(idx, {}))
+        if lengths and pin["cavity_parts"]:
+            pin["unused_lengths"] = lengths
+        else:
+            pin.update(lengths)
+    for idx, nc in no_connects.items():
+        nc.update(termination_lengths(other_params.get(idx, {})))
+    no_connects_list = list(no_connects.values())
+    for idx, s in splices_dict.items():
+        s["parameters"] = {
+            k: "" if v == "*" else v for k, v in other_params.get(idx, {}).items()
+        }
+
+    for w in wires_dict.values():
+        text = w["parameters"].get("Description", "")
+        w["description"] = "" if text == "*" else text
+
+    logical_signals = _logical_signals(signal_records, connectors, no_connects_list)
 
     # Pins not drawn on their part object belong to another part of the
     # connector (which lists them itself): drop them, but report cavity parts
@@ -822,10 +980,12 @@ def parse_wirdoc_records(
         splice_by_uid[s["unique_id"]] = s
         splice_by_loc[(s["location"]["x"], s["location"]["y"])] = s
 
+    end_pins: dict[int, list[dict[str, Any]]] = {}  # the same, as pin records
     for w in wires_dict.values():
         pts = w["points"]
         # [connector, pin] at each end attached to a connector pin
         w["end_pins"] = []
+        end_pins[id(w)] = []
         if len(pts) >= 4:
             e1 = (pts[0], pts[1])
             e2 = (pts[-2], pts[-1])
@@ -838,6 +998,7 @@ def parse_wirdoc_records(
             if matched_pin1:
                 c1, p1 = matched_pin1
                 w["end_pins"].append([c1["designator"], p1["designator"]])
+                end_pins[id(w)].append(p1)
                 p1["connected_wire"] = w["designator"]
                 if w_net and not p1["net"]:
                     p1["net"] = w_net
@@ -849,11 +1010,15 @@ def parse_wirdoc_records(
             if matched_pin2:
                 c2, p2 = matched_pin2
                 w["end_pins"].append([c2["designator"], p2["designator"]])
+                end_pins[id(w)].append(p2)
                 p2["connected_wire"] = w["designator"]
                 if w_net and not p2["net"]:
                     p2["net"] = w_net
 
     # Fourth pass: Trace and propagate nets across splices
+    wire_groups = Groups()
+    # each tap's through wire, else its first branch wire
+    taps: list[dict[str, Any] | None] = []
     for s in splices_dict.values():
         s_loc = (s["location"]["x"], s["location"]["y"])
         s_uid = s["unique_id"]
@@ -871,6 +1036,27 @@ def parse_wirdoc_records(
                     or w["unique_id"] in s["connected_wire_uids"]
                 ):
                     splice_wires.append(w)
+        for w in splice_wires[1:]:
+            wire_groups.join(id(w), id(splice_wires[0]))
+        if s["style"] == "tap":
+            through = next(
+                (
+                    w
+                    for w in wires_dict.values()
+                    if (w["unique_id"] and w["unique_id"] == s["through_wire_uid"])
+                    or (not s["through_wire_uid"] and s_uid in inline_taps[w["unique_id"]])
+                ),
+                None,
+            )
+            branches = [w for w in splice_wires if w is not through]
+            s["branch_wires"] = [w["designator"] for w in branches]
+            if through is not None:
+                s["through_wire"] = through["designator"]
+                s["through_wire_uid"] = through["unique_id"]
+                for w in branches:
+                    wire_groups.join(id(w), id(through))
+            taps.append(through or next(iter(branches), None))
+            continue
 
         splice_pins = []
         splice_net_names = []
@@ -896,6 +1082,23 @@ def parse_wirdoc_records(
         if chosen_net:
             for p in splice_pins:
                 p["net"] = chosen_net
+
+    # A net through a tap is one net: every wire joined by taps and splices around
+    # it. It takes the name of the wire through the first tap, else of the first
+    # wire that has one.
+    named: set[Any] = set()
+    unnamed = (None, "", "?", "*")  # Altium saves an empty comment as "*"
+    for first in taps:
+        if first is None or wire_groups.find(id(first)) in named:
+            continue
+        group = wire_groups.find(id(first))
+        named.add(group)
+        members = [w for w in wires_dict.values() if wire_groups.find(id(w)) == group]
+        pins = [p for w in members for p in end_pins[id(w)]]
+        names = [w["net"] for w in [first, *members] if w["net"] not in unnamed]
+        names += [p["net"] for p in pins if p["net"] not in unnamed]
+        for p in pins if names else ():
+            p["net"] = names[0]
 
     # Fifth pass: Spatial fallback for net labels touching pins
     for c in connectors.values():
@@ -948,7 +1151,7 @@ def parse_wirdoc_records(
     # Sheet texts with their font, orientation and justification
     texts_list = graphics["texts"]
 
-    return {
+    result = {
         "file_path": str(Path(file_path).resolve()),
         "header": {
             "version": header_rec.get("HEADER", ""),
@@ -981,6 +1184,7 @@ def parse_wirdoc_records(
         "cables": sorted(rect_lists["cables"], key=lambda c: c["designator"]),
         "wire_breaks": wire_breaks,
         "no_connects": no_connects_list,
+        "logical_signals": logical_signals,
         "texts": texts_list,
         "notes": graphics["notes"],
         "frames": graphics["frames"],
@@ -990,6 +1194,56 @@ def parse_wirdoc_records(
         "nets": unique_nets,
         "net_connections": nets_to_pins,
     }
+    mark_wired_signals(result)
+    # Counts of what most sheets do not have: absent when 0
+    for key, count in (
+        ("tap_count", len(taps)),
+        ("logical_signal_count", len(logical_signals)),
+        ("unwired_signal_count", sum(not s["wired"] for s in logical_signals)),
+    ):
+        if count:
+            result["summary"][key] = count
+    if beta_counts:
+        result["closed_beta_objects"] = {
+            "counts": beta_counts,
+            "lost_on_save": [
+                name for r in CLOSED_BETA_LOST if (name := CLOSED_BETA_RECORDS[r]) in beta_counts
+            ],
+            # hot ends of their pins, which no connector lists
+            "pin_ends_mils": [[round(v * 10, 4) for v in end] for end in beta_pin_ends],
+        }
+    return result
+
+
+def _logical_signals(
+    signal_records: list[dict[str, str]],
+    connectors: dict[int, dict[str, Any]],
+    no_connects: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The connections a multi-board design intends (RECORD 112), each between two
+    connector pins ("P1.1") or no-connects ("NC1"). connectors with all their
+    pins, those of other parts included."""
+    names = {nc["unique_id"]: nc["name"] for nc in no_connects}
+    names |= {c["unique_id"]: c["designator"] for c in connectors.values()}
+    names |= {
+        p["unique_id"]: f"{c['designator']}.{p['designator']}"
+        for c in connectors.values()
+        for p in c["pins"]
+    }
+    signals = []
+    for props in signal_records:
+        signal: dict[str, Any] = {"name": props.get("Name", "")}
+        for n in ("1", "2"):
+            # an end on a no-connect has no pin
+            uid = props.get(f"HarnessLogicalSignalConnection{n}Pin") or props.get(
+                f"HarnessLogicalSignalConnection{n}Comp", ""
+            )
+            signal[f"end{n}"] = names.get(uid) or f"(not on the sheet: {uid or 'no object'})"
+            signal[f"end{n}_uid"] = uid
+        signal["system_design_unique_id"] = props.get("SystemDesignUniqueId", "")
+        signal["unique_id"] = props.get("UniqueID", "")
+        signals.append(signal)
+    return signals
 
 
 def parse_prjhar(file_path: Path | str) -> dict[str, Any]:
@@ -1288,6 +1542,9 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
     - Unconnected pins
     - Single-pin nets
     - Missing component references (no LibReference or PartNumber)
+    - Altium's checks of the intended connections of a multi-board design
+      (unwired, wrong pin, shorted nets), of taps and of the segments of a broken
+      wire (harness_connections), under Altium's names and default levels
     """
     wiring_docs = get_harness_wiring_docs(file_path)
     violations: list[dict[str, str]] = []
@@ -1295,8 +1552,11 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
     seen_designators: dict[str, str] = {}
     all_net_connections: dict[str, list[str]] = {}
 
+    sheets: list[tuple[str, dict[str, Any]]] = []
+
     for doc in wiring_docs:
         data = parse_wirdoc(doc)
+        sheets.append((doc.name, data))
         for c in data.get("connectors", []):
             des = c["designator"]
             # 1. Unannotated designator check
@@ -1372,6 +1632,10 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                     "detail": f"Net '{net}' has only 1 connection ({pins[0]})",
                 }
             )
+
+    violations += [
+        {k: issue[k] for k in ("level", "type", "detail")} for issue in wiring_issues(sheets)
+    ]
 
     fatal_count = sum(1 for v in violations if v["level"] == "Fatal")
     error_count = sum(1 for v in violations if v["level"] == "Error")

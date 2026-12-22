@@ -310,6 +310,98 @@ def branch_sheet() -> list[dict[str, str]]:
     return s.records
 
 
+class ConnectedSheet(_Sheet):
+    """A sheet whose wires are attached the way Altium stores it: connector P3
+    (pins facing right, hot ends at x 120) and J3 (facing left, x 580), pins 1-4
+    at y 400, 350, 300, 250. finish() writes the attachments of every wire end
+    that lies on a pin, splice, tap, wire break or no-connect."""
+
+    def __init__(self, prefix: str = "") -> None:
+        super().__init__()
+        self.prefix = prefix  # keeps the UniqueIDs of two sheets apart
+        self.pins: dict[str, int] = {}
+        self.spots: dict[tuple[int, int], int] = {}
+        self.loose: set[str] = set()
+        for des, x, facing, hot in (("P3", 100, 0, 120), ("J3", 600, 2, 580)):
+            conn = self.connector(
+                prefix + des, "CONN-4P", "CONN_4", x, 400, f"{prefix}{des}UID"
+            )
+            for n in range(1, 5):
+                y = 450 - 50 * n
+                pin = self.pin(conn, str(n), x, y, facing, f"{prefix}{des}PIN{n}")
+                self.pins[f"{des}.{n}"] = pin
+                self.spots[(hot, y)] = pin
+
+    def join(self, des: str, net: str, *points: int, attached: bool = True, **parameters: str) -> int:
+        idx = self.wire(
+            des, net, list(points), f"{self.prefix}{des}UID", "WIRE-22-BK",
+            {**WIRE_22_BK, **parameters},
+        )
+        if not attached:
+            self.loose.add(self.records[idx]["UniqueID"])
+        return idx
+
+    def splice(self, des: str, x: int, y: int, **fields: object) -> int:
+        idx = self.add(
+            RECORD=108, Location__X=x, Location__Y=y, UniqueID=f"{self.prefix}{des}UID", **fields
+        )
+        self.add(RECORD=34, OwnerIndex=idx, Name="Designator", Text=des)
+        self.spots[(x, y)] = idx
+        return idx
+
+    def tap(self, des: str, x: int, y: int, through: str = "") -> int:
+        """A tap whose branch wires end at (x, y); the wire it sits on passes
+        100 mils above (Orientation 1)."""
+        idx = self.splice(des, x, y, Style=1, Orientation=1)
+        if through:
+            self.records[idx]["ConnectedObjectUniqueId"] = f"{self.prefix}{through}UID"
+            wire = next(
+                r for r in self.records if r.get("UniqueID") == f"{self.prefix}{through}UID"
+            )
+            wire["ConnectedInlineSplicesUniqueIdsCount"] = "1"
+            wire["ConnectedInlineSpliceUniqueId1"] = f"{self.prefix}{des}UID"
+        return idx
+
+    def wire_break(self, wire: str, x: int, y: int, uid: str) -> int:
+        idx = self.add(RECORD=130, Location__X=x, Location__Y=y, Text=wire, UniqueID=uid)
+        self.spots[(x, y)] = idx
+        return idx
+
+    def no_connect(self, name: str, x: int, y: int) -> int:
+        idx = self.add(
+            RECORD=119, Location__X=x, Location__Y=y, Text=name, UniqueID=f"{self.prefix}{name}UID"
+        )
+        self.spots[(x, y)] = idx
+        return idx
+
+    def signal(self, name: str, end1: str, end2: str) -> None:
+        """An intended connection between two of "P3.1", "NC1" (a no-connect)."""
+        fields: dict[str, object] = {"RECORD": 112, "Name": name, "UniqueID": f"SIG{name}"}
+        for n, end in enumerate((end1, end2), start=1):
+            conn, _, pin = end.partition(".")
+            key = f"HarnessLogicalSignalConnection{n}"
+            fields[f"{key}Comp"] = f"{self.prefix}{conn}UID"
+            if pin:
+                fields[f"{key}Pin"] = f"{self.prefix}{conn}PIN{pin}"
+        self.add(**fields)
+
+    def finish(self) -> list[dict[str, str]]:
+        attached: dict[int, list[str]] = {}
+        for wire in [r for r in self.records if r["RECORD"] == "107"]:
+            if wire["UniqueID"] in self.loose:
+                continue
+            for end, n in ((1, 1), (2, int(wire["LocationCount"]))):
+                idx = self.spots.get((int(wire[f"X{n}"]), int(wire[f"Y{n}"])))
+                if idx is not None:
+                    wire[f"EndVertex{end}ConnectedObjectUniqueID"] = self.records[idx]["UniqueID"]
+                    attached.setdefault(idx, []).append(wire["UniqueID"])
+        for idx, wires in attached.items():
+            self.records[idx]["ConnectedWiresUniqueIdsCount"] = str(len(wires))
+            for n, uid in enumerate(wires, start=1):
+                self.records[idx][f"ConnectedWireUniqueId{n}"] = uid
+        return self.records
+
+
 def encode_records(records: list[dict[str, str]]) -> bytes:
     """The FileHeader stream: header record first, each record a uint32
     length, the '|KEY=VALUE' text (cp1252) and a terminating NUL."""
