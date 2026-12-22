@@ -219,6 +219,201 @@ begin
     Conn.SchIterator_Destroy(ChildIter);
 end;
 
+// Save the document and say whether it was saved: DoFileSave returned True
+// and the modified mark is gone. A view-only project refuses the save and
+// ignores Modified := True, so the mark alone reads as saved. DoFileSave is
+// read late bound through BoolToStr, as a Boolean read directly can be wrong.
+function P2SaveDocument(Doc: IServerDocument): Boolean;
+var
+    Late  : IDispatch;
+    Wrote : String;
+begin
+    Result := False;
+    if (Doc = nil) then Exit;
+    Doc.Modified := True;
+    Wrote := '';
+    try
+        Late := Doc;
+        Wrote := BoolToStr(Late.DoFileSave(''), True);
+    except
+    end;
+    Result := (Wrote = 'True') and (not DocumentModified(Doc));
+end;
+
+// True when Altium holds the project of DocPath in view-only mode (no valid
+// licence or subscription): nothing in it can be saved.
+function P2ViewOnly(DocPath: String): Boolean;
+var
+    Project : IProject;
+begin
+    Result := False;
+    Project := FindProjectOfDocument(DocPath);
+    if (Project <> nil) then
+        Result := (BoolToStr(Project.DM_IsViewOnly, True) = 'True');
+end;
+
+// The entry of connector ConnUid in connection point CP, or nil.
+function P2PointEntry(CP: ISch_GraphicalObject; ConnUid: String): ISch_GraphicalObject;
+var
+    i     : Integer;
+    Entry : ISch_GraphicalObject;
+begin
+    Result := nil;
+    for i := 0 to CP.GetState_ConnectorsCount - 1 do
+    begin
+        Entry := CP.GetState_Connector(i);
+        if (Entry.GetState_UniqueId = ConnUid) then
+        begin
+            Result := Entry;
+            Exit;
+        end;
+    end;
+end;
+
+// UniqueIds of the pins of Conn a CPPIN or PINMEM record names, into Ids:
+// part (field 3), display mode (4), designator (5) and, when field 6 is '='
+// and a name, the name. What Altium's own import tells pins apart by.
+procedure P2MatchingPins(Conn: ISch_GraphicalObject; Rec: String; Ids: TStringList);
+var
+    ChildIter : ISch_Iterator;
+    Pin       : ISch_GraphicalObject;
+    PartId    : Integer;
+    Mode      : Integer;
+    Des, Nam  : String;
+begin
+    Ids.Clear;
+    PartId := StrToInt(SpecField(Rec, 3));
+    Mode := StrToInt(SpecField(Rec, 4));
+    Des := SpecField(Rec, 5);
+    Nam := SpecField(Rec, 6);
+    ChildIter := Conn.SchIterator_Create;
+    ChildIter.AddFilter_ObjectSet(MkSet(88));
+    Pin := ChildIter.FirstSchObject;
+    while (Pin <> nil) do
+    begin
+        if (Pin.Designator = Des) and (Pin.OwnerPartId = PartId) and
+           (Pin.OwnerPartDisplayMode = Mode) then
+            if (Nam = '') or (Nam = '=' + Pin.Name) then
+                Ids.Add(Pin.UniqueId);
+        Pin := ChildIter.NextSchObject;
+    end;
+    Conn.SchIterator_Destroy(ChildIter);
+end;
+
+// CPPIN|connection point|connector|<pin>: add the pin to the point, which
+// must hold the connector already. False when one of them is missing.
+function P2AssignPin(Doc: ISch_Document; Rec: String): Boolean;
+var
+    CP, Conn : ISch_GraphicalObject;
+    Entry    : ISch_GraphicalObject;
+    Ids      : TStringList;
+    k        : Integer;
+begin
+    Result := False;
+    CP := FindLayoutObject(Doc, SpecField(Rec, 1));
+    Conn := FindLayoutObject(Doc, SpecField(Rec, 2));
+    if (CP = nil) or (Conn = nil) then Exit;
+    if (CP.ObjectId <> 85) or (Conn.ObjectId <> 81) then Exit;
+    Entry := P2PointEntry(CP, SpecField(Rec, 2));
+    if (Entry = nil) then Exit;
+    Ids := TStringList.Create;
+    try
+        P2MatchingPins(Conn, Rec, Ids);
+        SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+        for k := 0 to Ids.Count - 1 do
+            Entry.AddPin(Ids[k]);
+        SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+        Result := (Ids.Count > 0);
+    finally
+        Ids.Free;
+    end;
+end;
+
+// Take every pin of connector ConnUid off all connection points (they keep
+// the connector): before the CPPIN records that assign its pins anew.
+procedure P2ClearPins(Doc: ISch_Document; ConnUid: String);
+var
+    Iter  : ISch_Iterator;
+    CP    : ISch_GraphicalObject;
+    Entry : ISch_GraphicalObject;
+    j     : Integer;
+begin
+    Iter := Doc.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(85));
+    CP := Iter.FirstSchObject;
+    while (CP <> nil) do
+    begin
+        Entry := P2PointEntry(CP, ConnUid);
+        if (Entry <> nil) then
+        begin
+            SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+            for j := Entry.GetState_PinsCount - 1 downto 0 do
+                Entry.RemovePin(Entry.GetState_PinId(j));
+            SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+        end;
+        CP := Iter.NextSchObject;
+    end;
+    Doc.SchIterator_Destroy(Iter);
+end;
+
+// Give the pins that PINMEM records of Memory name back to their connection
+// points, for the connectors in Lost (UniqueIds). Only pins not in LivePins
+// (held by a point now) are given, so a point changed in Altium since the
+// file was saved keeps its pins. Returns the number of entries changed.
+function P2RestorePins(Doc: ISch_Document; Memory, Lost, LivePins: TStringList): Integer;
+var
+    i, k     : Integer;
+    Uid, Ref : String;
+    LastUid  : String;
+    LastRef  : String;
+    CP, Conn : ISch_GraphicalObject;
+    Entry    : ISch_GraphicalObject;
+    Ids      : TStringList;
+    Done     : TStringList;
+begin
+    Result := 0;
+    LastUid := '';
+    LastRef := '';
+    CP := nil;
+    Conn := nil;
+    Ids := TStringList.Create;
+    Done := TStringList.Create;
+    try
+        for i := 0 to Memory.Count - 1 do
+        begin
+            Ref := SpecField(Memory[i], 1);
+            Uid := SpecField(Memory[i], 2);
+            if (Lost.IndexOf(Uid) < 0) then Continue;
+            if (Uid <> LastUid) then
+                Conn := FindLayoutObject(Doc, Uid);
+            LastUid := Uid;
+            if (Ref <> LastRef) then
+                CP := FindLayoutObject(Doc, Ref);
+            LastRef := Ref;
+            if (CP = nil) or (Conn = nil) then Continue;
+            if (CP.ObjectId <> 85) or (Conn.ObjectId <> 81) then Continue;
+            Entry := P2PointEntry(CP, Uid);
+            if (Entry = nil) then Continue;
+            P2MatchingPins(Conn, Memory[i], Ids);
+            for k := 0 to Ids.Count - 1 do
+                if (LivePins.IndexOf(Ids[k]) < 0) then
+                begin
+                    SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                    Entry.AddPin(Ids[k]);
+                    SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+                    if (Done.IndexOf(Ref + ' ' + Uid) < 0) then
+                    begin
+                        Done.Add(Ref + ' ' + Uid);
+                        Result := Result + 1;
+                    end;
+                end;
+        end;
+    finally
+        Done.Free;
+        Ids.Free;
+    end;
+end;
+
 // A connection point names the pins of each connector it holds by UniqueId,
 // and Altium routes a wire through the bundles only from a pin some
 // connection point names. An update from the library (and Altium's own
@@ -226,8 +421,11 @@ end;
 // wire gets routed. Drop the ids of pins that no longer exist; a connector
 // entry left without pins, whose connector has no pin held anywhere, gets
 // all its pins. Connectors whose UniqueId is in Release lose all their pins
-// instead (none of their wires routed). Returns the number of entries changed.
-function SyncConnectionPointPins(Doc: ISch_Document; Release: TStringList): Integer;
+// instead (none of their wires routed). A connector on several connection
+// points never gets all its pins on one: PINMEM records in Memory say which
+// point held which pin (by part, display mode, designator), and without one
+// its pins stay unassigned. Returns the number of entries changed.
+function SyncConnectionPointPins(Doc: ISch_Document; Release, Memory: TStringList): Integer;
 var
     Iter    : ISch_Iterator;
     CP      : ISch_GraphicalObject;
@@ -235,6 +433,10 @@ var
     Entry   : ISch_GraphicalObject;
     Ids     : TStringList;
     Held    : TStringList;
+    Seen    : TStringList;
+    Several : TStringList;
+    Lost    : TStringList;
+    LivePins : TStringList;
     Uid     : String;
     Pass    : Integer;
     i, j    : Integer;
@@ -243,9 +445,24 @@ begin
     Result := 0;
     Ids := TStringList.Create;
     Held := TStringList.Create;
+    Seen := TStringList.Create;
+    Several := TStringList.Create;
+    Lost := TStringList.Create;
+    LivePins := TStringList.Create;
     try
         for Pass := 1 to 2 do
         begin
+            if (Pass = 2) then
+            begin
+                // Lost their pins: some ids were dead, or no point holds any
+                for i := 0 to Seen.Count - 1 do
+                    if (Held.IndexOf(Seen[i]) < 0) and (Release.IndexOf(Seen[i]) < 0) then
+                        Lost.Add(Seen[i]);
+                Result := Result + P2RestorePins(Doc, Memory, Lost, LivePins);
+                // What the records name is settled: no point gets all pins
+                for i := 0 to Memory.Count - 1 do
+                    Several.Add(SpecField(Memory[i], 2));
+            end;
             Iter := Doc.SchIterator_Create;
             Iter.AddFilter_ObjectSet(MkSet(85));
             CP := Iter.FirstSchObject;
@@ -264,17 +481,25 @@ begin
                         SchServer.RobotManager.SendMessage(CP.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
                         if (Pass = 1) then
                         begin
+                            if (Seen.IndexOf(Uid) >= 0) then
+                                Several.Add(Uid)
+                            else
+                                Seen.Add(Uid);
                             for j := Entry.GetState_PinsCount - 1 downto 0 do
                                 if (Release.IndexOf(Uid) >= 0) or (Ids.IndexOf(Entry.GetState_PinId(j)) < 0) then
                                 begin
                                     Entry.RemovePin(Entry.GetState_PinId(j));
                                     Changed := True;
                                 end;
+                            if Changed and (Release.IndexOf(Uid) < 0) then
+                                Lost.Add(Uid);
+                            for j := 0 to Entry.GetState_PinsCount - 1 do
+                                LivePins.Add(Entry.GetState_PinId(j));
                             if (Entry.GetState_PinsCount > 0) then
                                 Held.Add(Uid);
                         end
                         else if (Entry.GetState_PinsCount = 0) and (Held.IndexOf(Uid) < 0) and
-                                (Release.IndexOf(Uid) < 0) then
+                                (Several.IndexOf(Uid) < 0) and (Release.IndexOf(Uid) < 0) then
                         begin
                             for j := 0 to Ids.Count - 1 do
                                 Entry.AddPin(Ids[j]);
@@ -291,6 +516,10 @@ begin
             Doc.SchIterator_Destroy(Iter);
         end;
     finally
+        LivePins.Free;
+        Lost.Free;
+        Several.Free;
+        Seen.Free;
         Ids.Free;
         Held.Free;
     end;
@@ -305,6 +534,11 @@ end;
 //   CONNECTOR|uid|x|y|orientation 0-3|mirrored 1/0
 //   CPOINT|uid or ''|designator|x|y|style|show_name|orientation|des_x|des_y
 //   CPASSIGN|cp ref|object uid       CPUNASSIGN|cp uid|object uid
+//   CPPINCLEAR|connector uid          (take its pins off every connection point)
+//   CPPIN|cp ref|connector uid|part|display mode|designator|'' or =name
+//                                     (this pin on that point, which holds it)
+//   PINMEM|...                        (as CPPIN: where a split connector's pin
+//                                      was, used only once its UniqueId is lost)
 //   BUNDLE|uid or ''|designator|comment|length or AUTO|break|line_width|x1|y1|...
 //   COVERING|uid or ''|designator|part|library|thickness|start|end|item ref|...
 //   LABEL|uid or ''|designator|text|x|y|orientation|alignment|first_line|part|library
@@ -384,6 +618,7 @@ var
     CopyNone     : TStringList;
     CopyTxtOld   : TStringList;
     CopyTxtNew   : TStringList;
+    PinMemory    : TStringList;
 begin
     Result := '{"success": false, "error": "layout edit did not run"}';
     if not FileExists(SpecPath) then
@@ -399,6 +634,7 @@ begin
     CopyNone := TStringList.Create;
     CopyTxtOld := TStringList.Create;
     CopyTxtNew := TStringList.Create;
+    PinMemory := TStringList.Create;
     try
         Spec.LoadFromFile(SpecPath);
         DocPath := '';
@@ -409,6 +645,8 @@ begin
                 DocPath := StringReplace(SpecField(Spec[i], 1), '/', '\', REPLACEALL);
             if (SpecField(Spec[i], 0) = 'RELOADPROJECT') then
                 ReloadProject := True;
+            if (SpecField(Spec[i], 0) = 'PINMEM') then
+                PinMemory.Add(Spec[i]);
         end;
         if (DocPath = '') then
         begin
@@ -642,6 +880,19 @@ begin
                     Assigned := Assigned + 1;
                     GeoChanged := True;
                 end;
+            end
+            else if (Kind = 'CPPINCLEAR') then
+            begin
+                P2ClearPins(Doc, SpecField(Rec, 1));
+                GeoChanged := True;
+            end
+            else if (Kind = 'CPPIN') then
+            begin
+                if P2AssignPin(Doc, Rec) then
+                    Assigned := Assigned + 1
+                else
+                    Misses.Add('connection_point_pin:' + SpecField(Rec, 1) + '.' + SpecField(Rec, 5));
+                GeoChanged := True;
             end
             else if (Kind = 'BUNDLE') then
             begin
@@ -1126,18 +1377,13 @@ begin
         // rendered (rendering one with routed wires raised a .NET error);
         // the caller repairs them in a run of their own after RENDER
         if not HasRender then
-            PinsSynced := SyncConnectionPointPins(Doc, ViewUids);
+            PinsSynced := SyncConnectionPointPins(Doc, ViewUids, PinMemory);
         if (PinsSynced > 0) then
             GeoChanged := True;
         SchServer.ProcessControl.PostProcess(Doc, '');
         Doc.GraphicallyInvalidate;
 
-        ServerDoc.Modified := True;
-        try
-            ServerDoc.DoFileSave('');
-        except
-        end;
-        Saved := not DocumentModified(ServerDoc);
+        Saved := P2SaveDocument(ServerDoc);
         DocName := Doc.DocumentName;
 
         // New physical views render only after the project is loaded from
@@ -1183,12 +1429,7 @@ begin
             if (ServerDoc <> nil) then
             begin
                 Client.ShowDocument(ServerDoc);
-                ServerDoc.Modified := True;
-                try
-                    ServerDoc.DoFileSave('');
-                except
-                end;
-                Reloaded := not DocumentModified(ServerDoc);
+                Reloaded := P2SaveDocument(ServerDoc);
             end;
             Saved := Reloaded;
         end;
@@ -1205,6 +1446,9 @@ begin
             Result := '{"success": false';
         if Saved then
             Result := Result + ', "saved": true'
+        else if P2ViewOnly(DocPath) then
+            Result := Result + ', "saved": false, "view_only": true, "error": "document was not ' +
+                      'saved: its project is view-only in Altium (no valid licence or subscription)"'
         else
             Result := Result + ', "saved": false, "error": "document was not saved"';
         Result := Result + ', "document": "' + JSONEscapeString(DocName) +
@@ -1234,6 +1478,7 @@ begin
                   ', "graphics_copied": ' + IntToStr(GraphicsCopied) +
                   ', "not_found": [' + InfoStr + ']}';
     finally
+        PinMemory.Free;
         CopyTxtNew.Free;
         CopyTxtOld.Free;
         CopyNone.Free;

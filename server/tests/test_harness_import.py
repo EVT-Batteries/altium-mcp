@@ -319,6 +319,61 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         repair.assert_awaited_once_with(None, str(self.layout.resolve()))
         self.assertNotIn("closed", doc)
 
+    async def test_repair_names_the_pins_of_a_split_connector(self):
+        """the drawing before the import tells which point held them"""
+
+        def split(ids, held, unassigned=()):
+            layout = _layout("5876 BR005", unassigned=unassigned)
+            layout["connectors"][0].update(unique_id="UJ1", _pins=[
+                {"uid": uid, "designator": d, "name": "", "part": 1, "mode": 0, "id": d,
+                 "points": [cp for cp, pins in held.items() if uid in pins]}
+                for uid, d in ids
+            ])
+            layout["connection_points"] = [
+                {"designator": f"CP{cp[-1]}", "unique_id": cp, "_connectors": {"UJ1": 0}}
+                for cp in held
+            ]
+            return layout
+
+        before = split([("A1", "1"), ("A2", "2")], {"UCP1": ["A1"], "UCP2": ["A2"]})
+        after = split([("B1", "1"), ("B2", "2")], {"UCP1": [], "UCP2": []}, ["1", "2"])
+        self.mock_bridge.side_effect = [_opened()]
+        self.mock_script.side_effect = [IMPORTED, SAVED]
+        repair = AsyncMock(return_value=json.dumps(
+            {"success": False, "errors": ["pin J1.1 is refused"]}))
+        listed = _script("LAYOUT_CONNECTORS\nUJ1=J1")
+        self.connector_replies = [listed]
+        with (
+            patch("harness_tools.parse_ldrdoc", side_effect=[before, after, after, after]),
+            patch("harness_tools.edit_harness_layout", repair),
+        ):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+        # a refusal answers with "errors": the reason reaches the caller
+        self.assertEqual(data["documents"][0]["pin_repair"]["errors"], ["pin J1.1 is refused"])
+        self.assertFalse(data["success"])
+        repair.assert_awaited_once_with(
+            None,
+            str(self.layout.resolve()),
+            connection_points=[
+                {"unique_id": "UCP1", "pins": {"UJ1": ["1"]}},
+                {"unique_id": "UCP2", "pins": {"UJ1": ["2"]}},
+            ],
+        )
+
+    async def test_a_view_only_project_fails_the_import(self):
+        self.mock_bridge.side_effect = [_opened()]
+        self.mock_script.side_effect = [
+            IMPORTED,
+            _script("error: the document was not saved: its project is view-only in Altium"),
+        ]
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+        doc = data["documents"][0]
+        self.assertFalse(doc["success"])
+        self.assertTrue(doc["view_only"])
+        self.assertIn("view-only", doc["error"])
+        self.assertNotIn("changed", doc)
+
     async def test_unassigned_pins_without_wires_are_not_repaired(self):
         self.mock_bridge.side_effect = [_opened()]
         self.mock_script.side_effect = [IMPORTED, SAVED]

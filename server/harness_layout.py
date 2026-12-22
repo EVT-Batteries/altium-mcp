@@ -37,7 +37,8 @@ from harness_parser import (
     extract_ole_records,
     sheet_graphics,
 )
-from harness_routing import route_wires
+from harness_layout_pins import PinPlan, check_pins, label_pins, pin_ids
+from harness_routing import ALNUM, route_wires
 
 # Internal Altium coordinate units per mil (lengths such as LengthLong)
 COORD_PER_MIL = 10000
@@ -338,6 +339,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     Bundle), splice neighbours, twist / shield partners and cables included.
     An unrouted wire carries an "unrouted_reason". Bundles list their
     "wires" and "cables" (Altium lists a routed cable instead of its wires).
+    A connection point's "pins" are those it holds of each connector. Keys
+    starting with "_" are for build_layout_spec, not for a tool's answer.
     """
     raw = extract_ole_records(file_path, "FileHeader")
     records = raw[1:]
@@ -401,6 +404,11 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 pins[uid] = {
                     "connector_index": owner,
                     "designator": props.get("Designator", ""),
+                    "uid": uid,
+                    "name": _text(props, "Name"),
+                    "part": int(props.get("OwnerPartId", 0) or 0),
+                    "mode": int(props.get("OwnerPartDisplayMode", 0) or 0),
+                    "points": [],
                 }
                 connectors[owner]["pin_uids"].append(uid)
         elif rtype == "110" and not owned:
@@ -658,14 +666,34 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     # Altium finds a connector wire's connection point by the pin ids the
     # point holds for that connector, not by the connector: pin uid -> cp uid
     pin_holder: dict[str, str] = {}
+    for c in connectors.values():
+        c["_pins"] = [pins[u] for u in c["pin_uids"]]
+        label_pins(c["_pins"])
+    names = [c["designator"] for c in connectors.values()]
     for cp in cps.values():
         cp["objects"] = []
+        cp["pins"] = {}
+        cp["_connectors"] = {}  # connector uid -> held ids of pins that are gone
         for obj in cp_objects.get(cp["unique_id"], []):
             holder[obj["uid"]] = cp["unique_id"]
             for pin_uid in obj.get("pins", []):
                 pin_holder[pin_uid] = cp["unique_id"]
             target = by_uid.get(obj["uid"]) or synced_by_uid.get(obj["uid"])
             cp["objects"].append(target["designator"] if target else obj["uid"])
+            conn = by_uid.get(obj["uid"])
+            if conn is None:
+                continue
+            own = set(conn["pin_uids"])
+            mine = [pins[u] for u in obj.get("pins", []) if u in own]
+            for pin in mine:
+                pin["points"].append(cp["unique_id"])
+            dead = len(obj.get("pins", [])) - len(mine)
+            cp["_connectors"][obj["uid"]] = dead
+            shared_name = names.count(conn["designator"]) > 1
+            key = obj["uid"] if shared_name else conn["designator"]
+            cp["pins"][key] = pin_ids(mine)
+            if dead:
+                cp.setdefault("dead_pin_ids", {})[key] = dead
 
     for bidx, view in segment_views.items():
         if bidx in bundles:
@@ -844,16 +872,24 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     # Cables: Altium lists a routed cable in its bundles instead of its wires
     for b in bundles.values():
         b["cables"] = []
+    # All objects of one designator are one cable (case ignored), whose line
+    # carries the id of one of them
+    cable_lines = {
+        s["designator"].lower(): routing["lines"][s["unique_id"]]
+        for s in synced_kind["cables"]
+        if s["unique_id"] in routing["lines"]
+    }
     for s in synced_kind["cables"]:
-        line = routing["lines"].get(s["unique_id"])
+        line = cable_lines.get(s["designator"].lower())
         route = routing["routes"].get(line.id) if line is not None else None
         s["route"] = (
             [bundle_by_uid[b]["designator"] or b for b in route.bundles] if route else None
         )
         if route:
             for b in route.bundles:
-                if s["designator"] not in bundle_by_uid[b]["cables"]:
-                    bundle_by_uid[b]["cables"].append(s["designator"])
+                listed = bundle_by_uid[b]["cables"]
+                if s["designator"].lower() not in (c.lower() for c in listed):
+                    listed.append(s["designator"])
     for b in bundles.values():
         b.pop("_length_raw")
         b.pop("_index")
@@ -875,6 +911,12 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         c["connection_point"] = (
             cp_by_uid.get(holder.get(c["unique_id"], "")) or {}
         ).get("designator")
+        holding = [cp for cp in cps.values() if c["unique_id"] in cp["_connectors"]]
+        if len(holding) > 1:
+            c["connection_points"] = [cp["designator"] or cp["unique_id"] for cp in holding]
+        twice = [p for p in c["_pins"] if len(p["points"]) > 1]
+        if twice:
+            c["pins_on_several_points"] = pin_ids(twice)
         # Pins no connection point holds: their wires cannot be routed (a
         # connection point keeping the ids of pins replaced by an update
         # from the library holds none)
@@ -980,13 +1022,21 @@ def compare_bundle_content(
     """Differences between the wires parse_ldrdoc routes through each bundle and
     the wires Altium itself holds in it (bridge command layout_bundle_content:
     [{"unique_id", "lines": [{"name", "wires"}]}]). A cable counts as its wires.
-    Empty when they agree."""
-    cable_wires = {c["designator"]: c.get("wires", []) for c in layout.get("cables", [])}
+    The objects of a cable drawn several times with one designator (case
+    ignored) are one cable: its wires are theirs together, and a wire of several
+    cables belongs to the first. Empty when they agree."""
+    cable_wires: dict[str, set[str]] = defaultdict(set)
+    taken: set[str] = set()
+    for name in sorted({c["designator"].lower() for c in layout.get("cables", [])}, key=ALNUM):
+        for c in layout["cables"]:
+            if c["designator"].lower() == name:
+                cable_wires[name] |= set(c.get("wires", [])) - taken
+        taken |= cable_wires[name]
     ours: dict[str, tuple[str, set[str]]] = {}
     for b in layout.get("bundles", []):
         wires = set(b.get("wires", []))
         for c in b.get("cables", []):
-            wires |= set(cable_wires.get(c, []))
+            wires |= cable_wires.get(c.lower(), set())
         ours[b["unique_id"]] = (b["designator"] or b["unique_id"], wires)
     problems = []
     seen = set()
@@ -1451,7 +1501,9 @@ def build_layout_spec(
     (_merge_bundle_edits).
 
     Returns {"records": [[field, ...], ...], "errors": [...], "warnings": [...],
-    "expect": {"bundles": {bundle uid (new: designator): [from_cp, to_cp]},
+    "pin_memory": [PINMEM records, for every run that repairs connection point pins],
+    "render_problems": {connector uid: why its pins could not be given back after a
+    render}, "expect": {"bundles": {bundle uid (new: designator): [from_cp, to_cp]},
     "views": {connector: view}, "wire_lengths": {wire: mm or None}}}, connection
     points by UniqueID (new: DES:<designator>). Records are only usable when
     errors is empty. Objects are named by designator, or by unique_id when they
@@ -1519,6 +1571,7 @@ def build_layout_spec(
     holder = {
         obj: cp for cp in layout["connection_points"] for obj in cp.get("objects", [])
     }
+    pin_plan = PinPlan(layout)
 
     existing_bundles = keyed(layout["bundles"])
     existing_coverings = keyed(layout["coverings"])
@@ -1672,26 +1725,45 @@ def build_layout_spec(
         )
         # Its own connection point travels with it (Altium leaves it
         # elsewhere): same offset, turned with the connector
-        own = cps.get(conn.get("connection_point") or "")
-        target = item.get("connection_point")
-        if own is None or own["unique_id"] in placed_cps:
-            continue
-        if len(own.get("objects", [])) > 1 and not target:
+        # (a split connector: all of its points; "connection_point" places the
+        # one get_harness_data reports)
+        reported = cps.get(conn.get("connection_point") or "")
+        others = [
+            cps[u] for u in pin_plan.before.get(conn["unique_id"], {})
+            if cps[u] is not reported and u not in deleted
+        ]
+        if reported is None and len(others) == 1:
+            reported, others = others[0], []  # a point without a name of its own
+        if reported is None and item.get("connection_point"):
             warnings.append(
-                f"connector '{des}': connection point {own['designator']} also holds "
-                f"{[o for o in own['objects'] if o != des]}; not moved"
+                f"connector '{des}': connection_point x, y not used: "
+                + (
+                    "it is on several points without a name of their own; place them in "
+                    "connection_points by unique_id"
+                    if others
+                    else "no connection point holds it"
+                )
             )
-            continue
-        if target:
-            cx, cy = int(target["x"]), int(target["y"])
-        else:
-            cpx, cpy = _mils(own["location"])
-            dx, dy = cpx - round(old_x), cpy - round(old_y)
-            if mirror is not None and bool(mirror) != conn["mirrored"]:
-                dx = -dx
-            dx, dy = _rotate(dx, dy, ori - conn["orientation"] // 90)
-            cx, cy = x + dx, y + dy
-        move_cp(own, cx, cy)
+        for own in [reported, *others]:
+            target = item.get("connection_point") if own is reported else None
+            if own is None or own["unique_id"] in placed_cps:
+                continue
+            if len(own.get("objects", [])) > 1 and not target:
+                warnings.append(
+                    f"connector '{des}': connection point {own['designator']} also holds "
+                    f"{[o for o in own['objects'] if o != des]}; not moved"
+                )
+                continue
+            if target:
+                cx, cy = int(target["x"]), int(target["y"])
+            else:
+                cpx, cpy = _mils(own["location"])
+                dx, dy = cpx - round(old_x), cpy - round(old_y)
+                if mirror is not None and bool(mirror) != conn["mirrored"]:
+                    dx = -dx
+                dx, dy = _rotate(dx, dy, ori - conn["orientation"] // 90)
+                cx, cy = x + dx, y + dy
+            move_cp(own, cx, cy)
 
     for item in connection_points or []:
         des = item_key(item)
@@ -1761,12 +1833,47 @@ def build_layout_spec(
             errors,
             None if cp is None else cp.get("texts"),
         )
+        point_pins: dict[str, Any] = {}  # connector uid -> pins named for this point
+        named_pins = item.get("pins") or {}
+        if not isinstance(named_pins, dict):
+            errors.append(
+                f"connection point '{des}': pins must be {{connector: [pins] or \"all\"}}"
+            )
+            named_pins = {}
+        for conn_name, wanted in named_pins.items():
+            conn_uid, why = pin_plan.find_connector(str(conn_name))
+            if conn_uid is None:
+                errors.append(f"connection point '{des}': pins: {why}")
+            else:
+                point_pins[conn_uid] = wanted
         for obj_des in item.get("objects") or []:
             obj = held.get(obj_des)
             if obj is None:
                 errors.append(
                     f"connection point '{des}': no connector, splice or no-connect "
                     f"'{obj_des}'"
+                )
+                continue
+            if obj["unique_id"] in point_pins:
+                continue
+            if pin_plan.split(obj["unique_id"]):
+                where = ", ".join(map(pin_plan.name, pin_plan.points[obj["unique_id"]]))
+                errors.append(
+                    f"connection point '{des}': connector '{obj_des}' is split over {where}; "
+                    f"name its pins for this point (\"pins\": {{\"{obj_des}\": [...]}}, or "
+                    '"all" to put the whole connector here)'
+                )
+                continue
+            if obj["unique_id"] in pin_plan.freed:
+                # split until an earlier entry released one of its points: all its
+                # pins, the released ones too, whichever point still holds the rest
+                why = pin_plan.assign(obj["unique_id"], ref, "all")
+                if why:
+                    errors.append(f"connection point '{des}': {why}")
+                continue
+            if obj["unique_id"] in pin_plan.claimed:
+                errors.append(
+                    f"connection point '{des}': {obj_des} is assigned both whole (objects) and by pins"
                 )
                 continue
             old = holder.get(obj_des)
@@ -1782,15 +1889,27 @@ def build_layout_spec(
                 )
             assign_records.append(["CPASSIGN", ref, obj["unique_id"]])
             holder[obj_des] = cp or {"unique_id": ref, "designator": des}
+            if obj["unique_id"] in pin_plan.pins:
+                why = pin_plan.move_whole(obj["unique_id"], ref)
+                if why:
+                    errors.append(f"connection point '{des}': {why}")
         for obj_des in item.get("release") or []:
             obj = held.get(obj_des)
             old = holder.get(obj_des)
+            if obj is not None and ref in pin_plan.points.get(obj["unique_id"], {}):
+                old = cp or {"unique_id": ref}  # one of the points of a split connector
+                pin_plan.release(obj["unique_id"], ref)
             if old is None or cp is None or old["unique_id"] != cp["unique_id"]:
                 errors.append(f"connection point '{des}': does not hold '{obj_des}'")
                 continue
             obj_uid = obj["unique_id"] if obj is not None else obj_des
             assign_records.append(["CPUNASSIGN", old["unique_id"], obj_uid])
-            holder.pop(obj_des)
+            if (holder.get(obj_des) or {}).get("unique_id") == old["unique_id"]:
+                holder.pop(obj_des)
+        for conn_uid, wanted in point_pins.items():
+            why = pin_plan.assign(conn_uid, ref, wanted)
+            if why:
+                errors.append(f"connection point '{des}': {why}")
         if "associated_parts" in item and item["associated_parts"] is not None:
             parts = item["associated_parts"]
             if not isinstance(parts, list):
@@ -1820,6 +1939,9 @@ def build_layout_spec(
                             rec.extend([str(pk), str(pv)])
                     cp_assoc_records.append(rec)
 
+    assign_records = pin_plan.assign_records(assign_records)
+    warnings.extend(pin_plan.dropped())
+
     # Connector connection points moved above but not listed explicitly
     listed = {r[1] for r in cp_records if r[1]}
     for uid, mv in cp_moves.items():
@@ -1846,6 +1968,12 @@ def build_layout_spec(
         if ambiguous(name):
             return None
         cp = cps.get(name)
+        if cp is None and len(conns.get(name, {}).get("connection_points") or []) > 1:
+            errors.append(
+                f"connector '{name}' is on several connection points "
+                f"({', '.join(conns[name]['connection_points'])}): name the one meant"
+            )
+            return None
         if cp is None and name in conns:
             cp = cps.get(conns[name].get("connection_point") or "")
         key = cp["unique_id"] if cp is not None else f"DES:{name}"
@@ -2250,6 +2378,10 @@ def build_layout_spec(
             *text_records,
         ],
         "after_reload_records": after_reload_records,
+        "pin_memory": pin_plan.memory(),
+        "render_problems": {
+            uid: why for uid in pin_plan.pins if (why := pin_plan.render_problem(uid))
+        },
         "errors": errors,
         "warnings": warnings,
         "expect": {
@@ -2260,6 +2392,7 @@ def build_layout_spec(
             "covering_types": expect_cov_types,
             "view_angles": expect_view_angles,
             "segment_views": expect_segment_views,
+            "pins": pin_plan.expected(),
         },
     }
 
@@ -2306,7 +2439,8 @@ def check_layout(
     """Problems and the state of the expected bundles in a re-read drawing:
     every expected bundle must exist with both ends on the expected connection
     points, and no bundle connected at both ends before the edit (before =
-    parse_ldrdoc output of the drawing then) may have lost an end.
+    parse_ldrdoc output of the drawing then) may have lost an end. The points of a
+    split connector must hold the pins expect["pins"] gives them.
 
     expect["bundles"] maps a bundle's UniqueID (or designator) to its ends:
     connection point UniqueIDs, or DES:<designator> / a designator."""
@@ -2356,7 +2490,28 @@ def check_layout(
             problems.append(
                 f"connector {c['designator']}: wired pins {', '.join(loose)} are held "
                 "by no connection point (their wires cannot be routed)"
+                + (
+                    "; name their point: connection_points "
+                    f'[{{"designator": ..., "pins": {{"{c["designator"]}": [...]}}}}]'
+                    if c.get("connection_points") or any(p["points"] for p in c.get("_pins", []))
+                    else ""
+                )
             )
+    problems += check_pins(layout, expect.get("pins") or {})
+    if before is not None:
+        twice = {
+            c["unique_id"]: c.get("pins_on_several_points", []) for c in before["connectors"]
+        }
+        for c in layout["connectors"]:
+            new = [
+                p for p in c.get("pins_on_several_points", [])
+                if p not in twice.get(c["unique_id"], [])
+            ]
+            if new:
+                problems.append(
+                    f"connector {c['designator']}: pins {', '.join(new)} are on several "
+                    "connection points now"
+                )
     for key, ends in expected.items():
         b = bundles.get(key)
         if b is None:

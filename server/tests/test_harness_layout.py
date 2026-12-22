@@ -1839,6 +1839,28 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_layout_sync_keeps_the_library_s_own_part_number(self):
+        """A table keyed by another column can have a PartNumber column of its own;
+        without one, the parameter is the key"""
+        import harness_tools
+        from csv_dblib import DbLib, DbTable
+
+        own = {"Id": "K-1", "PartNumber": "MPN-1", "Description": "Sleeve"}
+        for row, expected in ((own, "MPN-1"), ({"Id": "K-1", "Size": "12"}, "K-1")):
+            table = DbTable(name="parts", key="Id", rows={"K-1": row}, columns=list(row))
+            library = DbLib(path=None, name="my.DbLib", tables={"parts": table})
+            layout = make_layout()
+            layout["coverings"][0].update(part_number="K-1", parameters={})
+            edit = AsyncMock(return_value=json.dumps({"success": True}))
+            with (
+                patch("harness_tools.parse_ldrdoc", return_value=layout),
+                patch("harness_tools.edit_harness_layout", edit),
+            ):
+                await harness_tools._sync_layout_from_library(None, str(self.doc), library)
+            covering = edit.await_args.kwargs["coverings"][0]
+            self.assertEqual(covering["parameters"]["PartNumber"], expected)
+            self.assertEqual(covering["part_number"], "K-1")  # the link stays the key
+
     def _record_specs(self) -> list[list[str]]:
         specs: list[list[str]] = []
 

@@ -55,6 +55,13 @@ from harness_layout import (
     parse_ldrdoc,
     unrouted_reasons,
 )
+from harness_layout_pins import (
+    check_pins,
+    double_note,
+    held_pins,
+    pins_argument,
+    pins_lost_by_import,
+)
 from harness_parser import (
     COMPONENT_KIND_NAMES,
     TEXT_JUSTIFICATIONS,
@@ -1690,7 +1697,8 @@ async def edit_harness_layout(
             the tool closes and reopens the whole harness project (its other tabs close too)
             and then updates the connector from its library, each in a script run of its own
             (in one run Altium raised a .NET error) (as changing its part does: database parameters are refreshed,
-            its pins in the layout get new UniqueIDs, wires stay linked). Refused, with
+            its pins in the layout get new UniqueIDs, wires stay linked; a connector split
+            over several connection points stays split, see rerender_views). Refused, with
             nothing rendered, while a document of that project has unsaved changes. A new
             view's side and zoom are Altium's defaults (change them in Altium).
             "view_rotation": degrees (any angle, counter-clockwise) turns the connector's
@@ -1704,7 +1712,10 @@ async def edit_harness_layout(
             "all" (every connector showing a physical view). The view keeps its side,
             rotation and zoom; no project reload. As a part change does, it refreshes the
             connector's database parameters and gives its layout pins new UniqueIDs: the
-            tool then gives the connection points their pins back in a run of its own.
+            tool then gives the connection points their pins back in a run of its own, a
+            split connector's by part and designator. Refused before anything is written
+            when its split could not be restored for certain (pins that cannot be told
+            apart, or a point naming pins that are gone).
             The result's "views_rerendered" lists the connectors with a new picture that
             shows their part; one still empty fails the call ("problems").
         connection_points (list): New or existing connection points, e.g.
@@ -1716,7 +1727,14 @@ async def edit_harness_layout(
             no-connects (a free wire end) to hold here (taken from the connection point holding
             them); "release" removes held ones; "new_designator" renames. A wire is routed
             through the bundles between the connection points holding its two ends, so every
-            splice and wire-end no-connect needs one. Moving a
+            splice and wire-end no-connect needs one. "pins" puts one connector on several
+            points (its wires leave in several branches): {"designator": "CP2", "pins":
+            {"P3": ["1", "2"]}} makes CP2 hold exactly these pins of P3, taken from the points
+            holding them; "all" takes every pin, which ends a split. Pins are named as
+            get_harness_data lists them per point ("2:1" = pin 1 of part 2, where parts share
+            a designator). A split connector in "objects" is refused unless its pins are named
+            there too; a bundle to it names the point. Pins left on no point are a warning, a
+            wired one is a problem. Moving a
             connection point moves the ends of its bundles (a straight end segment stays
             straight).
         bundles (list): New or existing bundles, e.g.
@@ -1776,7 +1794,9 @@ async def edit_harness_layout(
     UniqueID. An update from the library, and Altium's own import, give pins new UniqueIDs
     and leave the old ones in the connection points, so no wire gets routed. Every call
     repairs that ("connection_point_pins_synced"); a call with only document_path does just
-    the repair. get_harness_data lists each connector's "unassigned_pins".
+    the repair. A split connector gets its pins back point by point, never all on one point;
+    when the saved drawing no longer tells which point held them they stay unassigned (name
+    them with "pins"). get_harness_data lists each connector's "unassigned_pins".
 
     Wire lengths for the fabrication drawing: a wire's length is the sum of the physical
     lengths of the bundles on its route (bundle "length_mm", independent of the drawn
@@ -1867,6 +1887,9 @@ async def edit_harness_layout(
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
              warnings, bundles, problems, unrouted_wires and newly_unrouted_wires;
+             view_only when Altium saved nothing because the project is view-only;
+             pins_to_give_back (connection_points entries for a next call) when a split
+             connector lost pins;
              when a shown physical view stores a picture without its part:
              empty_physical_views, newly_empty_physical_views (a render of this call
              came out empty: success false) and a hint how to re-render.
@@ -1914,6 +1937,13 @@ async def edit_harness_layout(
     except (KeyError, TypeError, ValueError, IndexError) as e:
         return json.dumps({"success": False, "error": f"invalid request: {e!r}"})
     rerender = _rerender_targets(layout, rerender_views, spec["errors"])
+    # A render renews the pins' ids: refuse it where a split could not be restored
+    view_uids = [r[1] for r in spec["records"] if r[0] == "VIEW" and str(r[3]) == "1"]
+    spec["errors"] += [
+        spec["render_problems"][uid]
+        for uid in dict.fromkeys([*view_uids, *(c["unique_id"] for c in rerender)])
+        if uid in spec["render_problems"]
+    ]
     spec["errors"] += altium_too_old({r[0] for r in spec["records"]})
     if spec["errors"]:
         return json.dumps(
@@ -1944,6 +1974,8 @@ async def edit_harness_layout(
     lines += [_spec_line(*rec) for rec in records]
     desc_lines = [lines[0]] + [_spec_line(*rec) for rec in desc_records]
     rerender_uids = [c["unique_id"] for c in rerender]
+    # The pins of split connectors by designator, for every run that repairs pins
+    memory = [_spec_line(*rec) for rec in spec["pin_memory"]]
     if dry_run:
         lines += [_spec_line("RENDER", uid) for uid in rerender_uids]
         lines += desc_lines[1:]
@@ -1954,6 +1986,7 @@ async def edit_harness_layout(
                 "records": lines,
                 **({"after_reload_records": [_spec_line(*r) for r in spec["after_reload_records"]]}
                    if spec.get("after_reload_records") else {}),
+                **({"pin_memory": memory} if memory else {}),
                 "warnings": spec["warnings"],
                 "expect": spec["expect"],
                 **({"flat_layout": flat_report} if flat_report else {}),
@@ -1962,12 +1995,20 @@ async def edit_harness_layout(
         )
 
     async def run(spec_lines: list[str]) -> dict[str, Any]:
+        """One bridge run; "not_run" when Altium gave no answer."""
+        no_repair = ("RELOADPROJECT", "RENDER", "SHOWVIEW")
+        if not any(ln.split("|")[0] in no_repair for ln in spec_lines):
+            spec_lines = [*spec_lines, *memory]
         write_altium_text(HARNESS_LAYOUT_SPEC_FILE, "\n".join(spec_lines) + "\n")
         response = await altium_bridge._execute_command_locked(
             "edit_harness_layout", {}
         )
         if not response.get("success", False):
-            return {"success": False, "error": response.get("error", "unknown error")}
+            return {
+                "success": False,
+                "error": response.get("error", "unknown error"),
+                "not_run": True,
+            }
         out = response.get("result", {})
         if isinstance(out, str):
             try:
@@ -1981,6 +2022,7 @@ async def edit_harness_layout(
             HARNESS_LAYOUT_SPEC_FILE.parent.mkdir(parents=True, exist_ok=True)
             result = await run(lines)
             pending = result.get("render_pending") or []
+            repaired = False
             if result.get("saved") and pending:
                 # New views render only after a project reload. Altium raised
                 # a .NET error when the reload and the rendering ran in the
@@ -1997,6 +2039,9 @@ async def edit_harness_layout(
                         run, lines[0], doc_path, to_render
                     )
                     steps += render_steps
+                    # its last run repairs the pins, unless the first did not save
+                    repaired = bool(render_steps[0].get("saved"))
+                answered = not steps[-1].get("not_run")
                 rendered = sum(s.get("views_rendered", 0) for s in steps)
                 result["views_rendered"] = rendered
                 result["connection_point_pins_synced"] = result.get(
@@ -2016,6 +2061,20 @@ async def edit_harness_layout(
                     result["success"] = False
                     result["views_without_part"] = blank
                     result.setdefault("error", _blank_views_error(blank))
+            else:
+                answered = True
+            if result.get("saved") and view_uids and not repaired and answered:
+                # The first run took the pins of the connectors to render off their
+                # points, and nothing was rendered: give them back all the same
+                back = await run([lines[0]])
+                result["connection_point_pins_synced"] = result.get(
+                    "connection_point_pins_synced", 0
+                ) + back.get("connection_point_pins_synced", 0)
+                if not back.get("saved"):
+                    result["success"] = False
+                    result.setdefault(
+                        "error", f"pins not given back: {back.get('error', 'not saved')}"
+                    )
             if result.get("saved") and rerender_uids:
                 # An existing view renders from the library without a project
                 # reload; the update leaves the connector's pins out of their
@@ -2042,6 +2101,8 @@ async def edit_harness_layout(
                     result["error"] = (
                         f"views not re-rendered: {failed.get('error', 'not saved')}"
                     )
+                    if failed.get("view_only"):
+                        result["view_only"] = True
             after_reload = spec.get("after_reload_records") or []
             if result.get("saved") and after_reload:
                 # Coverings on bundles drawn in this call, once more now that
@@ -2078,8 +2139,13 @@ async def edit_harness_layout(
         result = {"success": False, "error": str(e)}
     if "saved" not in result:
         return json.dumps(
-            {"success": False, "error": result.get("error", "unknown error")}
+            {
+                "success": False,
+                "error": result.get("error", "unknown error"),
+                **_pins_to_give_back(doc_path, layout, spec["expect"]["pins"]),
+            }
         )
+    result.update(_pins_to_give_back(doc_path, layout, spec["expect"]["pins"]))
     if spec["warnings"]:
         result["warnings"] = spec["warnings"]
     if flat_report:
@@ -2148,6 +2214,30 @@ async def edit_harness_layout(
                 result["problems"] = problems
                 result["success"] = False
     return json.dumps(result, indent=2)
+
+
+def _pins_to_give_back(
+    doc_path: Path, before: dict[str, Any], expected: dict[str, Any]
+) -> dict[str, Any]:
+    """{"pins_to_give_back": connection_points entries} when the call changed the pins
+    in the saved drawing and the split connectors' are not on their points, else {}
+    (nothing written: the drawing still has them). "pins_to_give_back_notes" names
+    the pins several points held."""
+    if not expected:
+        return {}
+    try:
+        now = parse_ldrdoc(doc_path)
+    except Exception:  # noqa: BLE001 - the caller reports an unreadable file
+        return {}
+    was, held = held_pins(before), held_pins(now)
+    if all(was.get(c) == held.get(c) for c in expected) or not check_pins(now, expected):
+        return {}
+    names = {c["unique_id"]: c["designator"] for c in before["connectors"]}
+    notes = [n for c, points in expected.items() for n in double_note(names.get(c, c), points)]
+    return {
+        "pins_to_give_back": pins_argument(expected),
+        **({"pins_to_give_back_notes": notes} if notes else {}),
+    }
 
 
 def _layout_wire_sides(
@@ -3313,7 +3403,8 @@ async def _sync_layout_from_library(
             return None
         table, row = found
         params = with_aliases(table.parameters(row))
-        params["PartNumber"] = pn
+        # a table keyed by another column can have a PartNumber of its own
+        params.setdefault("PartNumber", pn)
         params["Source Table"] = table.name
         if src_lib:
             params["Source Library"] = src_lib
@@ -3916,7 +4007,11 @@ async def get_harness_data(
     of older files). Every connector, connection point, bundle, covering and label lists its
     texts (designator, comment, a bundle's length; a connector's shown parameters) with
     position, hidden flag and justification (the corner or edge the position names); a
-    connection point's show_name is whether its Designator text is shown. Edit it with
+    connection point's show_name is whether its Designator text is shown, and its pins are
+    those it holds, per connector ("2:1" = pin 1 of part 2, where parts share a designator;
+    dead_pin_ids: held ids of pins that no longer exist). A connector split over several
+    points lists them in connection_points (connection_point is then one of them);
+    unassigned_pins are held by none, pins_on_several_points by more than one. Edit it with
     edit_harness_layout.
 
     Both document types also list the graphics the sheet owns, each with its unique_id
@@ -4039,6 +4134,11 @@ async def get_harness_data(
                         "length_type": w.get("length_type"),
                     }
                     for w in data["wires"]
+                ]
+            for kind in ("connectors", "connection_points"):  # keys for the edit tool only
+                data[kind] = [
+                    {k: v for k, v in o.items() if not k.startswith("_")}
+                    for o in data.get(kind, [])
                 ]
         elif p.suffix.lower() == ".wirdoc":
             data = parse_wirdoc(p)
@@ -4600,13 +4700,17 @@ else
 begin
     // Obj5 is late bound: 'if Obj5.Modified then' always reads False
     B1 := 0;
+    S5 := 'True';
     if BoolToStr(Obj5.Modified, True) = 'True' then
     begin
         B1 := 1;
         SandboxLog('save');
-        Obj5.DoFileSave('');
+        S5 := BoolToStr(Obj5.DoFileSave(''), True);
     end;
-    if BoolToStr(Obj5.Modified, True) = 'True' then
+    // A view-only project ignores both the modified mark and the save
+    if BoolToStr(GetWorkspace.DM_FocusedProject.DM_IsViewOnly, True) = 'True' then
+        ResultText := 'error: the document was not saved: its project is view-only in Altium'
+    else if (S5 <> 'True') or (BoolToStr(Obj5.Modified, True) = 'True') then
         ResultText := 'error: the document was not saved'
     else
         ResultText := 'saved ' + IntToStr(B1);
@@ -4756,7 +4860,8 @@ async def _harness_import_script(template: str, doc: Path, process: str = "") ->
             "executor_wedged": out.get("executor_wedged", False),
         }
     if text.startswith("error: "):
-        return {"success": False, "error": text[len("error: ") :]}
+        view_only = {"view_only": True} if "is view-only" in text else {}
+        return {"success": False, "error": text[len("error: ") :], **view_only}
     return {"success": True, "text": text}
 
 
@@ -4954,12 +5059,20 @@ async def _report_harness_import(
         for c in after["connectors"]
         for p in c.get("unassigned_pins", [])
     ):
-        repair = json.loads(await edit_harness_layout(ctx, str(doc)))
+        # A split connector's pins go back to the points that held them before
+        lost, notes = pins_lost_by_import(before, after)
+        repair = json.loads(
+            await edit_harness_layout(
+                ctx, str(doc), **({"connection_points": lost} if lost else {})
+            )
+        )
         entry["pin_repair"] = {
             k: repair.get(k)
-            for k in ("success", "saved", "connection_point_pins_synced", "error")
+            for k in ("success", "saved", "connection_point_pins_synced", "error", "errors")
             if k in repair
         }
+        if notes:
+            entry["pin_repair"]["notes"] = notes
         if not repair.get("success"):
             entry["success"] = False
         after = parse_ldrdoc(doc)
