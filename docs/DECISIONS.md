@@ -561,7 +561,7 @@ Review method and findings: `.agents/skills/altium-mcp-development/references/al
   namespace), every stored `.LdrDoc` path that differs, or those equal to `from`. Verified
   on a scratch copy and a real drawing (11 items), review maps the layout view again.
 
-### 2026-12-21, upstream v0.8.1 merge (user: merge upstream, upstream's version wherever possible; D44, D45 taken by the agent: UNREVIEWED)
+### 2026-12-21, upstream v0.8.1 merge (user: merge upstream, upstream's version wherever possible; merge with D44, D45 accepted by the user on 2026-12-22)
 
 Review of the merge: [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md).
 
@@ -580,28 +580,47 @@ Review of the merge: [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md
   Upstream's structure kept, `FileNameOf` in the loader. Alternative not taken: upstream's
   line as is (the `/` path bug again). A small upstream PR.
 
-### 2026-12-22, plan for the 26.8 - 26.12 features (user: list what neither side covers and plan it for subagents; D46-D48 taken by the agent: UNREVIEWED)
+### 2026-12-22, plan for the 26.8 - 26.12 features (user: list what neither side covers and plan it for subagents; D49, D50, D52, D53 the user's; D46, D47, D51 taken by the agent: UNREVIEWED)
 
 Plan: [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md). Nothing implemented.
 
-- **D46 Undocumented 26.12 objects are read, reported and protected, not written**
-  (2026-12-22, agent, UNREVIEWED): dynamic symbols, generic components, the native
-  connection table, the cavity library. They are in no release note and on no documentation
-  page; the first two sit behind the option `HarnessDesign.DynamicSymbol`, the table behind
-  `Harness.ConnectionTable`. With the first option off, Altium removes those symbols from a
-  document it loads, so a tool that saves afterwards could lose them: such a file is to be
-  refused unless the caller overrides. Alternatives not taken: tools to place them now (the
-  behaviour can still change; a generic component has no script way to be replaced);
-  skipping them silently as today.
+- **D46 Closed-beta objects are read, reported and protected, not written** (2026-12-22,
+  agent, UNREVIEWED; narrowed the same day after the feature gates were traced): dynamic
+  symbols, generic components, the native connection table, the cavity library. They sit behind
+  closed beta options (`HarnessDesign.DynamicSymbol`, `Harness.ConnectionTable`,
+  `EDMS.HarnessEntityModel`) that a user cannot switch on. With the first one off, Altium
+  removes records 150 and 152 (not 149 / 151, their schematic-sheet versions) from a harness
+  document it loads, so a tool that saves afterwards would make the loss permanent: such a file
+  is to be refused unless the caller overrides. Alternatives not taken: tools to place them
+  (no user can have the feature without Altium's beta programme); skipping them silently as
+  today.
 - **D47 Subagents write code and unit tests in worktrees; one lead runs everything live**
   (2026-12-22, agent, UNREVIEWED; the split is the user's request). Packages own their
   files, merge one at a time, and hand the lead a live test script. Altium sees one call at a
   time from one agent, on scratch copies. Alternative not taken: each package tests itself
   live (one Altium, one exchange folder).
-- **D48 The PCB rows go to upstream** (2026-12-22, agent, UNREVIEWED): rule sets, more than 32
-  signal layers and advanced pours concern upstream's tools and are Open Beta, so they are
-  written on upstream's `main` as small pull requests, after the harness packages.
-  Alternative not taken: fork-only changes in upstream's files (more merge conflicts).
+- **D48** (PCB rows to upstream): replaced by D49, text in `HANDOVER_LOG.md` (2026-12-22).
+- **D49 Scope: all missing harness and multi-board features, no PCB** (2026-12-22, user):
+  older gaps count as much as the 26.8 - 26.12 ones; PCB features (rule sets, more than 32
+  signal layers, advanced pours) are dropped for now.
+- **D50 Defects before features** (2026-12-22, proposed by the agent, accepted by the user): the review found fifteen
+  defects in today's tools (plan section 2), some losing data or reporting success wrongly.
+  They are the first wave, then reading, then writing. Alternative not taken: fixing each with
+  the feature package that touches the same file (wrong answers would stay for longer).
+- **D51 One skill for release reviews** (2026-12-22, user asked for a skill and helper scripts;
+  the split is the agent's, UNREVIEWED): `altium-release-review` holds the procedure and the
+  documentation, decompile, option and script-name helpers; findings stay in
+  `altium-mcp-development/references/altium-upgrade.md`. Documentation text and decompiled code
+  stay outside the repository. Altium's printer-friendly pages are not used by the script:
+  `robots.txt` closes them and the site answers with a bot challenge.
+- **D52 Multi-board = system block diagram and kit BOM; no 3D assembly for now** (2026-12-22,
+  user): the schematic shows the system, and the BOM lists harnesses, sensors and controllers.
+  The physical assembly, Altium's multi-board checks and the out-of-date comparison (PCB modules
+  only) are kept as ideas (plan section 7). A kit BOM tool of our own is added, since Altium's
+  system BOM leaves out Custom Parts.
+- **D53 Direct edits of Altium files: possible, never first** (2026-12-22, user): not where Altium
+  has built-in support for the same feature, and only when it is certain that the edit is valid
+  and cannot break the file. Kept for later; the conditions are in the plan, section 7.
 
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
@@ -627,9 +646,21 @@ Each entry names the Altium build it was last tried on: `[26.7]` = found on 26.7
 earlier build and not retried since; `[26.12: ...]` = the result of a retry on 26.12.2
 (2026-12-14): "static" = the decompiled 26.12 code settles it, "live" = a sandbox probe on a
 scratch project. `[any build]` = not an Altium limitation. The release notes 26.8 - 26.12
-and the documentation were read again on 2026-12-22: none opens a way for an entry below.
-Fixes worth a retry are in `PLAN_ALTIUM_26_12_FEATURES.md` (R1-R6). An entry that now works says so
-and stays here for its history.
+and the documentation were read again on 2026-12-22: none opens a way for an entry below,
+and no fix since 26.7 retires a workaround. An entry that now works says so and stays here
+for its history. Before trying a new member, check that the script engine knows it:
+`altium_script_names.py check` (skill `altium-release-review`).
+
+- [26.12: static, not run] **Annotation commands without a dialog** (`AnnotateQuiet`, Annotate
+  All, Reset Duplicate; 2026-12-22): called with `showDialog: false` they still end in a Yes/No,
+  information or error box (`AnnotationUtils`), and nothing is applied without a Yes. Over the
+  bridge that blocks. Use `designator_updates`.
+- [26.12: static, not run] **A `.BomDoc` through the BOM script interfaces** (`RT_BOM2`,
+  2026-12-22): the calls that return a BOM manager are not registered in the script engine.
+- [26.12: static, not run] **Custom ERC settings of a harness project**
+  (`DM_GetCustomErcSettings`, 2026-12-22): returns nil there. `DM_ErrorLevels` is the route.
+- [26.12: static, not run] **Import from a multi-board project, or Update Child Projects,
+  without a dialog** (2026-12-22): every path opens the change order dialog.
 
 - [26.12: same, live; the tool now adds a default `.BomDoc` first (D21)] **Draftsman import into a renamed
   scratch copy of a `.HarDwf` in a project without its ActiveBOM document** (2026-12-02 on

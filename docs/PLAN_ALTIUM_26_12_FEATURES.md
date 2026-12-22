@@ -1,238 +1,247 @@
-# Plan: Altium 26.8 - 26.12 features the tools do not cover yet
+# Plan: harness and multi-board features the tools do not cover
 
-**Status 2026-12-22: plan ready for review, nothing implemented.** Covers what neither this
-fork nor upstream v0.8.1 has. Decisions behind it: D46 - D48 in [`DECISIONS.md`](DECISIONS.md)
-(unreviewed). Evidence is code reading (tools, decompiled Altium 26.12.2, release notes,
-documentation); **no row was tried live yet** unless it says so.
+**Status 2026-12-22: approved by the user, nothing implemented; progress in section 4.** Scope set
+by the user (D49, D52): every missing harness and multi-board feature, whatever its age; no PCB
+features. The multi-board project is used as the **system block diagram and the source of a kit
+BOM** (harnesses, sensors, controllers), not for a 3D assembly of boards. Based on Altium
+26.12.2: the whole documentation of these areas, the decompiled code, and the release notes since
+the first harness release.
 
-## 1. What is missing
+Everything here was read in code or documentation. **Nothing was tried live** except where it says
+so; the live queue (section 5) comes before relying on a route marked *probe*.
 
-Route: **script** = a member DelphiScript can call exists; **file** = the saved file has to be
-read or edited; **none** = Altium offers no way in.
+## 1. Result
 
-### New in 26.8 - 26.12
-
-| # | Feature | Tools today | Route | Package |
+| Area | Examined | Covered | Partly | Missing |
 |---|---|---|---|---|
-| G1 | **Dynamic symbols and generic components** in a wiring diagram (records 149-152, reference symbols 148). Undocumented; behind the option `HarnessDesign.DynamicSymbol` | Readers skip the records silently: such a connector is missing from every result | file (read). Write: `ReplaceWithDynamicSymbol` exists for a normal component, on a generic one it throws "not implemented"; not planned (D46) | WP1 |
-| G2 | **Connection table of a connector** inside a harness document (record 147). Undocumented; behind the option `Harness.ConnectionTable` | Skipped | script: `ISch_HarnessComponent.GetState_ConnectionTable`, `ISch_CustomTable` setters (columns, colours, fonts) | WP1 (read); write not planned (D46) |
-| G3 | **Cavity library** (`.CavityLib`, records 139-144) and the cavity view of a connector. Undocumented; no option found, its models are Workspace items | Skipped | file (read) | WP1 (report only) |
-| G4 | **3D models embedded in a layout** (Open Beta, `HarnessDesign.Embed3DModel`; the release is not documented) | Unknown effect on the picture reader and `rerender_views`. With the option off, a save removes embedded models | none needed: Altium does it on save | WP7 probe |
-| G5 | **Harness check settings**: `DM_GetCustomErcSettings` (new in 26.12), and the report mode of each violation type (`DM_ErrorLevels`, `DM_SetErrorLevels`; older) | Violations are listed; their report modes can be neither read nor set | script | WP4 |
-| G6 | **Design Rule Sets** (Open Beta, `PCB.Rules.RuleSets`) | No notion of a set: a rule in a disabled set may look active, `run_drc` cannot name the set | none in the script API (its `TRuleSet` is a set of rule *kinds*); file: to be found | WP8 |
-| G7 | **More than 32 signal layers** (Open Beta, `PCB.IncreaseSignalLayers`) | `pcb_layers.py` knows Mid Layer 1-30; two Pascal loops run from `eTopLayer` to `eBottomLayer` / `eMultiLayer`; the API has no `eMidLayer31` | script: V7 layer ids, `TLayerPartitionSet` | WP8 |
-| G8 | **Advanced polygon pour** (Open Beta, `PCB.Polygon.AdvancedPour`): true arcs; "Arc Approx." and "Optimal Void Rotation" no longer apply | `place_polygon_pour` still sends both; `render_pcb` and the pour report were never checked on such a pour | script (setters still there) | WP8 |
-| G9 | **Hand assignment of wires to bundles** (26.9) | Read, routed, checked (D14, D18) | **none** | - |
-| G10 | **Snapping a layout label to its bundle** (26.10) | Read, warned (D20) | **none** | - |
-| G11 | `ISch_Pin` defined functions, reference pin id | Not read | script (read, remove; no add) | - (serves G1 only) |
+| Wiring diagram, checks | 84 | 26 | 21 | 27 (10 more: no tool worth making) |
+| Layout drawing, Import Changes | 68 | 24 | 22 | 22 |
+| Drawings, BOM, output jobs | 107 | 15 | 28 | 64 |
+| Multi-board schematic and assembly | 86 | 11 | 13 | 62 |
+| Project features, history, routes in | 82 | 14 | 16 | 49 (3 not applicable) |
 
-### Fixes in 26.8 - 26.12 that may retire a workaround
+The areas overlap, so the rows do not add up to distinct features. Most high and medium rows, and
+every defect below, went through a second agent told to disprove them; its verdicts replace the
+reviews where they differ. The full tables are local (section 8).
 
-| # | Release note | What to recheck |
-|---|---|---|
-| R1 | 71640 (26.9.1): a script changing a Folder Structure container's path lost the last directory | "OutJob container paths written to the file" |
-| R2 | 72829 (26.12.2): a new ActiveBOM was blank on first open | D21 (`new_bom_document`) |
-| R3 | 72478, 72562 (26.11.1): layout view gone / "Not-a-Number" after an import into the drawing | Draftsman import in `import_harness_changes` |
-| R4 | 68881 (26.8.1), 71159 (26.8.1) | A harness branch with "No Mated Entry" in `multiboard.py`; a container named by a special string (`=Item`) in the OutJob tools |
-| R5 | 26.12 guards a view without a picture | Rule "keep a new view hidden until rendered" (HANDOVER Next Step 5) |
-| R6 | `GetBundleContent(Bundle)` and `TList` items into typed parameters work | Simplify only where the code is touched anyway |
+What the first version of this plan had wrong is corrected here without comment; the reasons are
+in the check files.
 
-### Documented, older than 26.8, and also missing
+## 2. Defects in today's tools: first
 
-Found while checking the documentation against the code. Not 26.12 features, but the same
-packages touch the same files.
+Confirmed in our source. *Run* = reproduced on synthetic or example files; none was run in Altium.
 
-| # | Capability | Tools today | Route | Package |
-|---|---|---|---|---|
-| H1 | **Taps** (a splice of style Inline: the main wire runs through unbroken) | Read as an ordinary splice; **the wire running through is stored apart** (`ConnectedInlineWireId` in Altium's model) and is not in the reader's wire list, so a net through a tap looks open. Not writable | file (read), script (`ISch_HarnessSplice.SetState_Style`) | WP2 |
-| H2 | Covering weave (black / yellow / red) and BOM kind; layout label BOM kind | Weave read only to tell braiding apart; kinds not reported | script (`SetState_Brush`, `SetState_ComponentKind`) | WP3 |
-| H3 | Physical view side, zoom, style | Read; "change them in Altium" | none direct (keys inside the picture parameter); probe | WP3 probe |
-| H4 | Strip and pull-off length of a crimp or no-connect | Only as free cavity parameters (`StripLength`, `PullOffLength`); not reported by name, units not handled | script | WP2 |
-| H5 | Drawing tables: display mode (Wires Only, Wires & Parts, All Cavities, No Connect), units, precision, page height limit | Neither reported nor editable; `copy_table_format` copies columns only | file | WP5 |
-| H6 | Drawing: detail views, dimensions | Not described in the review (generic items) | file | WP5 (read) |
-| H7 | ASCII `.WirDoc` / `.LdrDoc` | Refused as "not a valid Altium OLE compound document" | file | WP1 (name the cause) |
-| H8 | Import from a multi-board project into the wiring diagram (`HarnessDesignator`) | No tool | GUI dialogs (definition, change order); probe whether a silent run exists | WP6 probe |
-| H9 | Annotation commands | Renaming by `designator_updates` only | processes `WorkspaceManager:ConfigureAnnotate...`; most open a dialog | - (renaming covers it) |
+| # | Defect | When | Smallest fix |
+|---|---|---|---|
+| F1 | **A crimp set by `add_harness_wiring` or replaced by `sync_harness_library` loses `StripLength` / `PullOffLength`** (`AddCavityPart`, `harness_wiring.pas`) | Any cavity crimp, the same part number included, unless the caller passes both; emptying a cavity; filling an empty one leaves them on the pin, where Draftsman no longer looks | Read both from the old crimp, else the pin, before `RemoveAllOfType`; add them to the new crimp unless supplied; remove them from the pin |
+| F2 | `sync_harness_library` calls the same two parameters stale and deletes them on request | `delete_stale_parameters=True`, or a list naming them | Add both to `NON_DATABASE_PARAMETERS` |
+| F3 | **A connector split over several connection points is silently put on one** (`SyncConnectionPointPins`, `harness_layout.pas`) | All pin ids the points hold are dead: after `rerender_views`, a new physical view, or a library update in Altium. Not after an import. Second way: `objects: [connector]` on one point | Keep pin designators per point before the render, assign by designator afterwards. Until then refuse both for such a connector |
+| F4 | A cable, shield or twist drawn as several objects with one designator gives a false bundle mismatch (`harness_layout.py`; *run*) | `check_harness_bundles` and every layout save | Union of the wires per designator, as Altium and `harness_routing.py` do |
+| F5 | **Direct, wire and wire-group connections of a `.MbsDoc` are read without ends or pins, no issue raised** (`multiboard.py`; *run*) | Any such connection: the file stores one `entriesConnection`, the reader knows only the list | Read it as a one-item list, set `mated_to` on both entries, add the two kinds |
+| F6 | **`swap_entry_parts` mis-edits an entry on such a connection and reports success** (`multiboard_edit.py`; *run*) | Custom Parts: pin pairs keep the other entry's pins. PCB modules: only labels change | Add the singular link to the guard; refuse an entry without `linkedComponent` |
+| F7 | `join_harnesses` does not check the type of either connection | `to` is a direct or wire connection | Refuse unless both are harness connections |
+| F8 | False `dangling_entry` / `unconnected_entry` on an end marked System Entry; `harness_not_linked` gives advice that cannot be followed (the link is a closed beta) | Always | Read `isSystem`; drop or reword the second |
+| F9 | A nested `.PrjMbd` is missing from `child_projects` | Nested multi-board projects | Add the suffix with its own kind |
+| F10 | A save that did nothing is reported as saved: the result of `DoFileSave` is ignored | Project in view-only mode | Use the result (*probe*); report `IProject.DM_IsViewOnly` |
+| F11 | `connector_without_table` is false when a table shows all connectors (empty `Component`); a No Connect table counts as a table for its connector | Drawing review | Skip display mode 3; an empty `Component` covers all |
+| F12 | Callouts always report their stored custom text | BOM-item, note and parameter callouts | Report the type (`SourceTypeV2`); text only for a custom one; all sources and anchors |
+| F13 | `copy_item` from another drawing copies line, fill and arrow style ids and target ids unchecked | Copy between drawings | Map or refuse them, as font styles are |
+| F14 | The harness DbLib reader takes the first CSV column as key and ignores renamed or excluded fields (`csv_dblib.py`; *run*). `dblib.py` reads them correctly | A library whose key is another column, or with mapped names | Share `dblib.py`'s reading |
+| F15 | `run_output_jobs` calls every folder container successful and does not notice a locked target file | Always; a locked file may raise a dialog that blocks the bridge | Compare the folder before and after; try the known targets for writing first |
 
-### Covered (checked, no work)
+A clean result can also be false because of settings, not a bug: a check set to No Report is not
+run at all (C1 below).
 
-Free view rotation, segment view, `keep_aspect`, covering type / closure, stripe colours,
-snapped label warning, connection point style and associated parts, bundle break symbol, manual
-bundle length, label alignment and first line, all 24 documented violation types (passed
-through from Altium's own compile), wire `Include Cut` / bending radius / thickness (free
-parameters), wire breaks, shields with connection, cavity types, `.WirDot` templates.
+## 3. Packages
 
-Nothing to do: pin length default, .NET 10, Open CASCADE, Constraint Manager, importers,
-Workspace component editing (no tool of ours works there).
+Route: **file** = our reader or a file edit; **script** = the member is registered in the script
+engine; **process** = a server process without a dialog. Value is for someone designing harnesses.
 
-## 2. Findings that shape the work
+### Wiring diagram
 
-- **Altium may delete dynamic symbols on load.** With `HarnessDesign.DynamicSymbol` off,
-  loading a document removes every dynamic symbol and generic component from it and marks it
-  modified (`SchHarnessDynamicSymbol` / `SchHarnessGenericComponent.HandleAfterImportEvent`).
-  Our tools save after an edit, so an edit could make that loss permanent. Read from the code,
-  not seen live. This is why WP1 comes first.
-- **The option names** come from the strings of `AdvSch.dll`, `Advpcb.dll` and
-  `WorkspaceManager.dll`. `Harness.ConnectionTable` counts only when the option exists and is
-  true. The default of `HarnessDesign.DynamicSymbol` was not determined: whether Place >
-  Generic Component shows in a wiring diagram tells.
-- How a script reads an Advanced Settings option is unknown (probe in WP7). Until then a tool
-  detects a feature by what the file holds, not by the option.
+| # | Missing | Value | Route |
+|---|---|---|---|
+| W1 | **Taps**: style and the wire running through; nets through a tap look open today | high | file: `Style=1`, `ConnectedObjectUniqueId` |
+| W2 | **Logical signals** (record 112): the connections the multi-board design intends. Unwired, wrong-pin and shorted nets checked without Altium | high | file |
+| W3 | Strip and pull-off length by name, with units, on crimp, bare pin and no-connect (integer, 1 mil = 10000); write them | high | file; script: parameters, `SetState_StripLength` / `SetState_PullOfLength` (so spelled on the crimp) |
+| W4 | Closed-beta objects (150, 152; also 139-144, 147): report them; refuse to save a document holding 150 / 152 | low, but cheap and prevents loss | file |
+| W5 | Wire segments of one designator that differ between sheets; wire drawing colours read back; ASCII file named as the cause of a refusal | medium | file |
+| W6 | Place a tap; second object of the same cable / shield / twist | medium | script, *probe* |
+| W7 | Shield and twist parameters and library part; connector component kind; rotate / mirror a placed connector; document length unit | medium | script, *probe* |
 
-## 3. How the work is split
+### Layout drawing
 
-One **lead agent** owns the integration branch and Altium. **Package agents** (subagents) do
-research, code and unit tests, each in its own git worktree, and never touch Altium.
+| # | Missing | Value | Route |
+|---|---|---|---|
+| L1 | **Which pins of a connector each connection point holds**: report, write. Same data as F3 | high | script: `AddPin`, `RemovePin` |
+| L2 | Is the layout out of date: today only missing wires and wire part numbers are compared. Add designators, wire ends, splices, cables, twists, shields, cavities, parameters; the same in the import report, with removed connection points | medium | file: port `SynchronizationObjectsComparator` |
+| L3 | Shields with connection on a connection point; parameters of a point; its physical model filed under `texts` | medium | script, *probe* for the shield id; file |
+| L4 | Jumper wires (Altium makes them user length), cable length = longest wire | medium | file; *probe* |
+| L5 | Covering fill colour, border, transparency; component kind of coverings and labels (a label's decides whether it is in the BOM); length unit; sheet size | medium | script. The weave cannot be set: it follows from type `braiding` and the fill colour |
+| L6 | Warn before saving a layout with embedded 3D models: any save removes them while `HarnessDesign.Embed3DModel` is off (the default) | medium | file |
 
-Rules for a package agent (put them in its brief):
+### Drawings and outputs
 
-1. Work only in your worktree and the files your package lists. Pascal routine and global
-   names start with your package's prefix (one merged script: names must be unique).
-2. **No Altium**: no altium-mcp tool, no `call_tool.py`, no `X2.EXE`, nothing in the exchange
-   folder. Do not commit to another branch, push, or edit `HANDOVER*.md` / `DECISIONS.md`:
-   report proposed decisions, the lead numbers them.
-3. Project-agnostic (`AGENTS.md`); tests from synthetic records in `harness_fixture.py`; `.pas`
-   and docs stay CRLF; no reformatting.
-4. A member new in 26.x goes through `MIN_ALTIUM` (D19). Check every script member in the
-   decompiled `Rt_*` interface first: an unknown one pauses the script.
-5. Run your own test files, `ruff check --select F,E9` on changed files and
-   `script_bundle.bundle_text(...)`. The lead runs the whole suite.
-6. Hand back: the diff summary, test results, proposed decisions, doc text, and a **live test
-   script** (exact calls, expected answers, what to diff) for the lead.
+| # | Missing | Value | Route |
+|---|---|---|---|
+| D1 | **Is the drawing out of date**: compare the data stored for its tables with the layout; empty stored layout picture | high | file |
+| D2 | **Table options**: display mode, units, precision (connection table, wiring list), page split (wiring list, BOM table only), single columns. A connection table has no stored page height | high | file |
+| D3 | Dimensions with a typed-over value or a lost snap | medium | file |
+| D4 | Document parameters (title block), units; view scale and source; detail views and other items by type | high (parameters), medium | file |
+| D5 | Write BOM-item, note and parameter callouts, note elements, sheets (refuse to remove the last one) | medium | file; process `PcbDrawing:AddSheet`; *probe* |
+| D6 | Create a harness drawing | medium | script `Client.OpenNewDocument`, *probe* |
+| D7 | Multi-board drawings (`.MbDwf`, `.MbDot`): every drawing tool refuses the suffix | medium | file, same classes; render *probe* |
+| D8 | Output job options: columns, grouping and sorting of a BOM output, one PDF or several, order; output from scratch | medium | file; script `CreateOutputer`, *probe* |
 
-Rules for the lead:
+### Checks and project
 
-- Merge one package at a time: review the diff, whole test suite, then its live test.
-- **The live queue is strictly serial**: one call at a time, one agent, renamed scratch copies
-  (`MCP_Test_*`) of synthetic or copied projects, never a real document, never close a project by
-  script. Stop on `executor_wedged` / "not executed" and ask the user.
-- A package whose live test fails goes back to its agent; the queue moves on.
+| # | Missing | Value | Route |
+|---|---|---|---|
+| C1 | **Report mode of each check**: say which are off with every ERC result; set modes by name (names mapped in our code) | high | file `Type<kind+1>`; script `DM_ErrorLevels`, `DM_SetErrorLevels`; saving is a *probe* |
+| C2 | Where a violation is (sheet, coordinates) | medium | script `DM_RelatedObjects`, *probe* |
+| C3 | Project parameters: write (remove the old one first: adding appends) | medium | script `DM_AddParameter`, `DM_RemoveParameterByName`, *probe* |
+| C4 | Document parameters of `.WirDoc` / `.LdrDoc`: report, set; the drawing takes them over | medium | file; script *probe* |
+| C5 | Create an empty wiring diagram, layout drawing, system schematic | medium | script `Client.OpenNewDocument`, *probe* |
+| C6 | Compare two versions of a harness (two files) | medium | our readers |
 
-### Waves
+### Multi-board schematic
 
-| Wave | Parallel packages | Starts when |
-|---|---|---|
-| 0 | Lead only: integration branch from the accepted v0.8.1 merge; live probe Q0 | The user accepted the merge and this plan |
-| 1 | WP1, WP4, WP5 | Wave 0 done |
-| 2 | WP2, WP3, WP6 | WP1 merged (same reader files) |
-| 3 | WP7, WP8 | Wave 2 merged; WP8 only if the user wants it here (section 5) |
+| # | Missing | Value | Route |
+|---|---|---|---|
+| M1 | **Pin maps, tracing through direct and cable connections and between PCB modules** (their part comes from `entryPinMap` and the component's `comment`) | high | file |
+| M2 | **Net conflicts** (list; differing net names are normal, no warning); termination type (entry parameter `SystemDesign_ComponentTerminationType`); gender, merged entries, Custom Connections, parameters | high (conflicts), medium | file |
+| M3 | **Harness project to harness connection by `HarnessDesignator`** (project parameter), part numbers only as a fallback | high | file |
+| M4 | **Kit BOM**: one line per harness project and per device (sensor, controller, module) with part number, description, manufacturer data from the DbLib, quantity; optionally each harness's own parts below it. Report devices without a part number instead of dropping them. JSON and CSV | high | file: `.MbsDoc`, the `.PrjMbd`'s child projects, harness readers, DbLib. Altium cannot do it: its system BOM leaves out Custom Parts, and takes the rest from the assembly document after Update All Parts |
+| M5 | **Export the schematic** as a drawing (PDF for several sheets, SVG, bitmap) | high: it is the block diagram | process `SystemDesigner:ExportTo...` with `Path`, *probe* |
+| M6 | Check our file edits with Altium's own loader | medium | script `SystemDesignServer.GetDocumentDataByPath`, *probe* |
+| M7 | `get_erc_violations` on a `.PrjMbd`: keep refusing it, but say why (Altium's multi-board checks run apart from a compile and do not cover Custom Parts) and name `get_multiboard_data`'s own issues instead | medium | our text |
 
-WP2 and WP3 both add spec records to `harness_tools.py`: WP2 owns the wiring half, WP3 the
-layout half, and the lead merges WP2 first.
+Applying Import From / Update Child Projects / Update Assembly stays with the user: every path ends
+in the change order dialog.
 
-## 4. Packages
+## 4. How the work is split
 
-**WP1 Read what 26.12 can store, and never lose it** (G1, G2, G3, H7).
-Files: `harness_parser.py`, `harness_layout.py` (readers), `harness_check.py`, the write entry
-points of `harness_tools.py`; prefix `Wp1`.
-- `get_harness_data` reports `unsupported_objects` (type, count, designators, unique ids) for
-  records 139-144 and 147-152; `check_harness_wiring` lists dynamic / generic connectors as not
-  checked. An ASCII file gets an error that says so and how to save it as binary.
-- Tools that save a wiring diagram or layout refuse a file holding records 149-152 unless the
-  caller passes an explicit override, and name the reason (section 2).
-- Done when: synthetic files with each record type are reported, refused and overridden as
-  above, and files without them give byte-equal results to today.
-- Live: today's answers unchanged on a scratch project (regression only; no test file with these
-  objects exists unless the user creates one, section 5).
+Lead and package agents as in D47: agents write code and unit tests in their own worktree and never
+touch Altium; the lead merges one package at a time and runs everything live. **The lead keeps the
+State column current** (open, in work, merged `<commit>`, live passed, blocked: why): a new session
+continues from it.
 
-**WP2 Taps and strip lengths** (H1, H4).
-Files: `harness_parser.py`, `harness_check.py`, `harness_routing.py`, wiring half of
-`harness_tools.py`, `harness_wiring.pas`; prefix `Wp2`.
-- Find the file keys of the style and the inline wire (`SchDataHarnessSplice`), report
-  `style: splice | tap` and `through_wire`, trace nets through it, port the three tap checks
-  (unconnected, unnecessary, unwired). Write: `splices[].style`.
-- Report `strip_length` / `pull_off_length` of crimps and no-connects with units; accept them in
-  `cavity_parts` and `no_connects`.
-- Done when: the reader's nets through a tap equal Altium's (`altium_check`, D41) live.
-- Live: place a tap on a scratch sheet, reopen, compare nets, compile, screenshot.
+| Wave | Package | Rows | Owns | Model | Live | State |
+|---|---|---|---|---|---|---|
+| 1 Defects | P1 | F1, F2, F14, F10 (wiring) | `harness_wiring.pas`, wiring half of `harness_tools.py`, `csv_dblib.py` | Opus | Q1, Q3 | open |
+| 1 | P2 | F3, F4, F10 (layout), L1 | `harness_layout.pas`, `harness_layout.py`, layout half of `harness_tools.py` | Opus | Q2, Q3 | open |
+| 1 | P3 | F11 - F13 | `harness_drawing.py` | Sonnet | Q4 | open |
+| 1 | P4 | F5 - F9 | `multiboard.py`, `multiboard_edit.py`, `multiboard_tools.py` | Sonnet | - | open |
+| 1 | P5 | F15 | output jobs in `main.py`, `other_utils.pas` | Sonnet | Q12 | open |
+| 2 Reading | P6 | W1 - W5 | `harness_parser.py`, `harness_check.py`, `harness_routing.py` | Opus | regression | open |
+| 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | open |
+| 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | open |
+| 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | open |
+| 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | open |
+| 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | open |
+| 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | open |
+| 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | open |
+| 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | open |
+| 3 | P14 | M5, M6 | `multiboard_tools.py`, `multiboard_document.pas` | Sonnet | Q10 | open |
+| 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | open |
 
-**WP3 Layout properties** (H2, H3 probe).
-Files: `harness_layout.py`, layout half of `harness_tools.py`, `harness_layout.pas`; prefix `Wp3`.
-- `coverings[].weave`, `coverings[].component_kind`, `layout_labels[].component_kind`: read,
-  write, verify after the save.
-- H3: a sandbox probe script that changes side / zoom through the picture parameter, renders and
-  reopens. If the value does not survive, record it as a failed approach and stop there.
-- Live: one covering and one label of each kind, saved file diffed (`record_fields_diff.py`), BOM
-  row present or absent as the kind says.
+A wave's packages run in parallel, P9b after P9. A wave starts when the one before is merged and
+its live tests are done or listed as blocked. A row marked *probe* is written only after its probe
+passed; if it failed, record it under "Approaches that failed" and drop the row.
 
-**WP4 Harness check settings** (G5).
-Files: `other_utils.pas`, `main.py` (`get_erc_violations`) or a small module of its own; prefix
-`Wp4`.
-- Read each harness violation type's report mode and the custom check settings; set modes by
-  name (no report, warning, error, fatal). Map the names to `TErrorKind` from the decompiled
-  interface.
-- Done when: a mode set by the tool is in the saved `.PrjHar` and changes the next compile.
-- Live: turn one type off and on in a scratch project; diff the project file.
+Rules for a package agent, for its brief:
 
-**WP5 Drawing tables, detail views, dimensions** (H5, H6).
-Files: `harness_drawing.py`, `harness_drawing_tools.py`, `draftsman_live.py`; no Pascal.
-- Review reports display mode, units, precision and page limit of connection tables and wiring
-  lists, and detail views and dimensions by type with their targets. New operation
-  `set_table_options`; `copy_table_format` takes the options too.
-- Live: change each option on a scratch `.HarDwf` (views re-pointed first, skill §2), import,
-  render, compare.
+1. Work in your worktree (one of this repository, outside the checkout a running server uses:
+   that server reads its `.pas` files on every call) and the files your package owns. Pascal names start with the package's
+   prefix (`P1` ...): the units are merged into one script.
+2. No Altium: no altium-mcp tool, no `call_tool.py`, no `X2.EXE`, nothing in the exchange folder.
+   No push, no edit of `HANDOVER*.md` or `DECISIONS.md`: propose decisions, the lead numbers them.
+3. Project-agnostic (`AGENTS.md`); tests from `harness_fixture.py`; `.pas` stay CRLF.
+4. Before calling a script member: `altium_script_names.py check "<install>" Interface.Member`
+   (skill `altium-release-review`), always with its interface. A member new in 26.x goes through
+   `MIN_ALTIUM` (D19).
+5. Before writing a file key: read Altium's exporter and importer. Some keys are recomputed at save;
+   BOM table options have a second, `V2` key that must be written too.
+6. Run your own test files, one pytest process at a time (some tests share files and fail under
+   pytest-xdist; the whole suite takes one to two minutes), `ruff check --select F,E9` and `script_bundle.bundle_text(...)`. Hand back: diff
+   summary, results, proposed decisions, doc text, and the exact live test with expected answers.
 
-**WP6 Multi-board** (R4 first half, H8 probe).
-Files: `multiboard.py`, `multiboard_tools.py`; prefix `Wp6`.
-- A connection with "No Mated Entry" is read and reported, not an error.
-- H8: read the import command in the decompiled code; say whether it can run without its dialogs.
-  No tool in this package.
+The live queue is serial: one call at a time, renamed scratch copies, never a real document, never
+close a project by script. Stop on `executor_wedged` or "not executed" and ask the user.
 
-**WP7 Rechecks and probes** (R1, R2, R3, R4 second half, R5, G4, option readout).
-Research part by an agent (decompiled code, one probe script per item); everything else is live
-and the lead's. R5 can crash Altium: only with the user present, last in the queue, nothing else
-open. Each result goes into the workaround table of `references/altium-upgrade.md`; a retired
-workaround is removed in a commit of its own.
+## 5. Live queue
 
-**WP8 PCB** (G6, G7, G8). Upstream's tools: written on upstream's `main` as separate small
-changes, so each can be a pull request.
-Files: `pcb_layers.py`, `pcb_layout.py`, `render.py`, `pcb_utils.pas`, `pcb_layout.pas`,
-`main.py` (PCB tools); prefix `Wp8`.
-- G7 first (layer names and loops from the board's own stack); G8 leaves out the two settings that
-  no longer apply and says so; G6: find where a `.PcbDoc` stores the sets, report a rule's set and
-  whether it is enabled, nothing more.
-- Live: needs a scratch board and the three options switched on by the user.
+| Order | Test | Expected | User |
+|---|---|---|---|
+| Q1 | F1, F2: lengths typed in Altium on a crimp, an empty cavity and a no-connect; then replace the crimp | Stored as integers in the three places; kept by the fixed tool | types the lengths |
+| Q2 | F3, L1: split a connector over two points, save, reopen, re-render | Wires take two branches before and after | - |
+| Q3 | F10: result of `DoFileSave`; `DM_IsViewOnly` | True and False on a licensed seat | - |
+| Q4 | Drawings with F11 - F13 and D2 options changed; import, render | Options kept and drawn | - |
+| Q5 | C1: `DM_ErrorLevels(127)` against `Type128`; set to 0, save, compile | Same number; one line changes; that violation is gone | - |
+| Q6 | C2: one unwired signal, `DM_RelatedObjects(0)` | Sheet name and coordinates | - |
+| Q7 | W6: splice with style 1 on the middle of a wire | `Style=1` and the through wire's id in the file | - |
+| Q8 | W7, L3, L4, C3, C4: one call each | Value in the saved file, ids kept | - |
+| Q9 | C5, D6: `Client.OpenNewDocument` with `HarnessWiringDiagram`, `HarnessLayoutDrawing`, `HarnessDrawing`, `SdDoc` | A valid empty document, no dialog | present |
+| Q10 | M6, then M5 | Counts equal `get_multiboard_data`; PDF and SVG written, document unmodified, no dialog | - |
+| Q12 | D7 render, D8, F15 with a target file open | SVG per sheet; the locked file reported before the run | present for F15 |
+| Q14 | Pump with a hung command, hand-assigned bundle, shown view without a picture (HANDOVER Next Steps) | As described there | present, last one may crash Altium |
 
-### Live queue
+Tests marked *present* or needing the user's hands are collected and done with the user at the
+end; they block no other package. Afterwards the 27-step regression of [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md);
+put its driver into the skill's `scripts/` when wave 1 starts.
 
-| Order | Test | User needed |
-|---|---|---|
-| Q0 | Server status, open documents; is Place > Generic Component shown in a wiring diagram? | A look at the menu |
-| Q1 | WP1 regression, WP4, WP5 | No |
-| Q2 | WP2, WP3 (with the H3 probe) | No |
-| Q3 | WP7: R1, R2, R3, R4, option readout | No |
-| Q4 | Pump with a hung command (HANDOVER Next Step 2), hand-assigned bundle (Next Step 3) | Yes |
-| Q5 | WP8 boards, G4: Advanced Settings changed, Altium restarted | Yes |
-| Q6 | R5 (Next Step 5) | Yes, may crash Altium |
+## 6. Not possible, and why
 
-After the queue: the 27-step regression of
-[`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md) once more, launch and pump. Its
-driver script was a session scratch file: put a generic version in the skill's `scripts/` in
-wave 0.
-
-## 5. For the user to decide
-
-1. **Scope**: WP1 - WP7 as above. The older gaps (H rows) are included because they share files;
-   say so if only the 26.12 rows should be done.
-2. **WP8 (PCB)**: recommended as pull requests to upstream, after the harness packages, not as
-   fork-only code. All three features are Open Beta and off unless switched on.
-3. **Undocumented objects (G1 - G3)**: recommended is read, report and protect only (D46), until
-   Altium documents them.
-4. **A test file**: a wiring diagram with one generic component and one dynamic symbol, if the
-   menu offers them, would turn section 2's first finding into a live test.
-
-## 6. Not possible, not planned
-
-Hand assignment of wires to bundles, wire length offset and user length, label snapping: no
-setter a script can call (`DECISIONS.md`, failed approaches). `.CavityLib` editing and generic
-component replacement: Workspace or search-dialog results. Check again with the next Altium
-build (`references/altium-upgrade.md`).
-
-## Sources
-
-| Source, read 2026-12-22 | Result |
+| Feature | Reason |
 |---|---|
-| `altium.com/documentation/altium-designer/public-release-notes`, `/new` | 26.8.1, 26.9.1, 26.10.1, 26.11.1, 26.12.2 (newest, 2026-11-19), whole |
-| `/harness-design` and its pages (wiring diagram, layout drawing, validating, manufacturing drawing, workspace component, template documents), `/quicknav/harness-design-objects`, `/preferences/harness-design` | Whole, except the opening of "Adding Layout Labels" (option list), read in part |
-| `/improvements-beta` (Open Beta list) | **Not read, HTTP 403**: an Open Beta feature named only there is missing here |
-| Script API 26.7.1 against 26.12.2 | `~/.altium-mcp/decomp/api_diff_26.7.1_26.12.2.txt` |
+| Generic components, dynamic symbols (Place > Generic Component) | `HarnessDesign.DynamicSymbol` is a **closed beta**, off. It is not listed in Advanced Settings and a stored value is ignored unless Altium's beta features are enabled for the user. No check of plan or sign-in in that path. With it off, Altium removes records 150 and 152 when it loads a document |
+| Connection table on a layout connector; link of a harness project to a multi-board connection; harness entity / cavity model | Closed betas too: `Harness.ConnectionTable`, `MBS.HarnessSource`, `EDMS.HarnessEntityModel`. With `MBS.HarnessSource` off, Altium drops harness definitions from a `.MbsDoc` it opens and saves; our file edit keeps them |
+| Assigning wires to bundles by hand, wire length offset and user length, snapping a label, side / zoom of a physical view | No registered script member, no process, nothing in Altium's SDK. Altium rewrites a view's picture parameter at every save, so changing its text does not hold. One untried way in: section 7, I1 |
+| Annotation commands | Every path ends in a dialog, the quiet ones too. Our tools number through `designator_updates` |
+| Reading or editing a `.BomDoc` | The calls that give access to a BOM manager are not registered. Read the BOM from an exported file |
+| Custom ERC settings (`DM_GetCustomErcSettings`) | Returns nothing in a harness project |
+| Variants | Not supported by Altium in harness and multi-board projects |
+| Altium's own MCP server, Altium SDK | The server covers schematics only. The SDK is a closed beta; it writes assemblies, but adds nothing for the harness rows above |
+
+User-switchable options that matter here (Preferences > System > General > Advanced, open beta,
+off): `HarnessDesign.Embed3DModel`, `MBS.PlaceWire` (Place > Wire in a system schematic).
+
+No Altium fix since 26.7 retires one of our workarounds.
+
+## 7. Later: ideas kept, not in this plan
+
+| # | Idea | What it needs first |
+|---|---|---|
+| I1 | **Settings without a script route by editing the saved file**: wires assigned to bundles, wire length offset and user length, label snapping, view side / zoom. Either the binary records, or a copy saved as ASCII, changed, and saved back as binary | The conditions below (D53) |
+| I2 | Physical assembly (`.MbaDoc`, ZIP with JSON; an OLE file is the legacy format): parts, positions, mates; update, collision check, STEP / Parasolid export (processes `MultiBoardAssembly:...`) | A use for 3D assemblies (D52). An assembly of the old geometry engine opened with the new one can lose all its mates: read `DocumentVersion` and the option `System.MBAEngine.UseOpenCascade` first, refuse on a mismatch, work on a copy |
+| I3 | Altium's multi-board checks (`WorkspaceManager:RunERC` with `ObjectKind=Document`), and out-of-date check of a schematic (`DM_Compare`; True also after an aborted comparison) | PCB modules in the schematic: neither covers Custom Parts |
+| I4 | Closed betas of section 6 | Altium opening them: `altium_options.py --diff` on the next version |
+
+**Conditions for I1** (D53). Editing an Altium file directly is allowed in principle, as a tool of
+this server, never as an ad-hoc script, and only when:
+
+1. Altium offers no built-in way (script, process) for the same thing: check again on each version.
+2. Exporter and importer of the key were read, and every other record that has to agree with it.
+   The value is one Altium itself could have written: compare with a file where a person set it.
+3. Altium does not have the document open; a backup is kept; unknown records and keys stay byte
+   for byte.
+4. Proof on a scratch copy: open, compile without new violations, save, reopen: value kept,
+   nothing else changed (`record_fields_diff.py`), bundle check equal to Altium's.
+5. The tool verifies its own result and restores the backup when a check fails.
+
+## 8. Evidence
+
+Local, not in the repository (skill `altium-release-review` says how to make them again):
+
+| What | Where |
+|---|---|
+| Review tables, 26.12.2 | `~/.altium-mcp/reviews/26.12.2/`: `wiring.md`, `layout.md`, `drawing_outputs.md`, `multiboard.md`, `history_routes_project.md`, `release_sweep.md`; verdicts in `check_wiring_layout_drawing.md` and `check_multiboard_routes.md` |
+| Documentation snapshot | `~/.altium-mcp/docs/26.12_2026-12-22/`, 512 pages |
+| Feature gates | `~/.altium-mcp/decomp/notes_26.12.2_feature_gates.md`, `options_26.12.2.json` |
+| Registered script names | `~/.altium-mcp/decomp/script_names_26.12.2.json` |
+| Decompiled code | `~/.altium-mcp/decomp/src/26.12.2/`, 69 assemblies |
+
+Not read: the Open Beta list on Altium's site (`/improvements-beta`, 403 for scripts; the option
+list above comes from the code), text inside screenshots, release notes of unrelated categories and
+before 20.0.9. Not checked a second time: the rows named in section 8 of
+`check_multiboard_routes.md` and those marked "not re-read" in `check_wiring_layout_drawing.md`.

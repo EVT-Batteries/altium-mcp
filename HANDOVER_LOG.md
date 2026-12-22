@@ -1421,3 +1421,24 @@ Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays
 - Next Step 1 of the previous HANDOVER (Draftsman API, done apart from a live move on a drawing in
   mil; scratch copy `milfree/MCP_Test_Mil.HarDwf` in that session's scratchpad) moved to the
   "Smaller" item.
+
+## 2026-12-22: decisions replaced after the full 26.12 review
+
+D46 as first written (narrowed: only records 150 / 152 are at risk, the options are closed betas):
+
+- **D46 Undocumented 26.12 objects are read, reported and protected, not written**
+  (2026-12-22, agent, UNREVIEWED): dynamic symbols, generic components, the native
+  connection table, the cavity library. They are in no release note and on no documentation
+  page; the first two sit behind the option `HarnessDesign.DynamicSymbol`, the table behind
+  `Harness.ConnectionTable`. With the first option off, Altium removes those symbols from a
+  document it loads, so a tool that saves afterwards could lose them: such a file is to be
+  refused unless the caller overrides. Alternatives not taken: tools to place them now (the
+  behaviour can still change; a generic component has no script way to be replaced);
+  skipping them silently as today.
+
+D48 (replaced by D49, user: harness and multi-board only):
+
+- **D48 The PCB rows go to upstream** (2026-12-22, agent, UNREVIEWED): rule sets, more than 32
+  signal layers and advanced pours concern upstream's tools and are Open Beta, so they are
+  written on upstream's `main` as small pull requests, after the harness packages.
+  Alternative not taken: fork-only changes in upstream's files (more merge conflicts).

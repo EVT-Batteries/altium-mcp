@@ -314,15 +314,15 @@ only (missing, e.g., wires whose two ends sit in one connection point).
 Altium's documentation of its script API and file formats is thin. Read its code instead of
 guessing:
 
-- **Decompile** the .NET assemblies with `scripts/decompile_altium.py "<Altium install>"`
-  (ILSpy's `ilspycmd`; output in `~/.altium-mcp/decomp/src/<version>/<assembly>/`, look there
-  first), then grep the C#. Which assemblies hold what, and the **checklist for a new Altium
-  build** (release notes, `.rcs` diffs, `scripts/altium_api_diff.py`, source diffs, live smoke
-  test, `scripts/record_fields_diff.py`) with the last review's findings:
-  `references/altium-upgrade.md`.
+- **Documentation, decompiled code, feature options, new Altium builds**: skill
+  `altium-release-review` (scripts to search a documentation snapshot, decompile, list options and
+  check script members). The decompiled C# is in `~/.altium-mcp/decomp/src/<version>/<assembly>/`:
+  look there first. Findings so far: `references/altium-upgrade.md`.
 - **Only `Rt_*` members (`Rt_Schematic.ISch_*`, ...) are callable from DelphiScript.** The
   objects also implement `SCHInterfaces.*`, but calling those members is a runtime error. Check a
-  member exists in `Altium.Edp.Interfaces/Rt_Schematic/<interface>.cs` before probing it.
+  member exists in `Altium.Edp.Interfaces/Rt_Schematic/<interface>.cs` before probing it, and that
+  the script engine knows it: `altium_script_names.py check "<install>" Interface.Member` (same
+  skill). Declared but not registered has always failed.
 - **Map a .NET error dialog to its method.** The dialog says "Object reference not set to an
   instance of an object at <address>. <dll>, Base Address: <base>". The assemblies are
   ReadyToRun (precompiled), so `<address> - <base>` names a method:

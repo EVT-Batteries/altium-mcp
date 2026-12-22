@@ -1,72 +1,24 @@
-# Decompiling Altium and reviewing an Altium update
+# Findings of Altium release reviews
 
-How to read Altium's own code, and the checklist for a new Altium build: first no regression,
-then which new features the tools should cover. Last done for 26.7.1 -> 26.12.2 (2026-12-14);
-its findings are at the end.
+What past reviews found. The procedure and its scripts (documentation snapshot, decompiling,
+options, script names, API diff, coverage review) are in the skill `altium-release-review`.
+Crash addresses map to methods with `scripts/r2r_method_at.py` (R2R header 9.1 in 26.7, 16.0 in
+26.12: both read).
 
-## Decompiling
+State of the local material (`~/.altium-mcp/`):
 
-- ILSpy's command line: NuGet package `ilspycmd` **9.x** (9.0.0.7889 and 9.1.0.7988 used),
-  unzipped to `~/.altium-mcp/decomp/ilspycmd/pkg` (the `pkg` level matters: the script looks
-  for `pkg/tools/net8.0/any/ilspycmd.dll`); it runs on any installed .NET 8+ runtime, no SDK.
-  (11.x ships per-platform packages, `ilspycmd.win-x64`, instead.) Decompiling the default
-  assemblies plus Draftsman takes a few minutes.
-- An older build can be uninstalled while the registry still lists it: keep its decompiled
-  tree as the baseline (`src/<version>/`), since it cannot be decompiled again.
-  Altium 26.12 itself runs on .NET 10; its assemblies decompile the same way.
-- `scripts/decompile_altium.py "<Altium install>" [assemblies] [--extension <Draftsman folder>]`
-  writes `~/.altium-mcp/decomp/src/<X2.EXE version>/<assembly>/` (kept out of temp folders,
-  which cleanups wipe). Look there first; decompile again after an update.
-- Assemblies, in `<Altium install>\System\`: `Altium.Edp.Interfaces` (`Rt_*` namespaces = the
-  script API), `Altium.Sch.DataModel` (engine objects; file formats in `FileFormatV5`,
-  `PhysicalModelUtils`), `Altium.Har.Core` (wiring -> layout sync, bundle content and routes),
-  `Altium.Har.Base`, `Altium.Har.LayoutDrawing`, `Altium.Har.WiringDiagram`,
-  `Altium.Har.Validation`, `InteractiveProperties.Providers.Harness.*` (what the Properties
-  panel does: the GUI's own way to change something), `Altium.Designer.SystemDesign`
-  (multi-board schematic). Draftsman is an extension:
-  `C:\ProgramData\Altium\<product {GUID}>\Extensions\Draftsman\Altium.Designer.PcbDrawing.dll`.
-- **Only `Rt_*` members are callable from DelphiScript** (`Rt_Schematic.ISch_*`, `RT_PCB.IPCB_*`,
-  `RT_Workspace.*`). The objects also implement `SCHInterfaces.*`; calling those members is a
-  runtime error. Check a member exists in `Altium.Edp.Interfaces/Rt_Schematic/<interface>.cs`.
-- ReadyToRun: crash addresses map to methods with `scripts/r2r_method_at.py` (R2R header 9.1
-  in 26.7, 16.0 in 26.12: both read).
-
-## Reviewing a new build
-
-Several builds can be installed side by side (`HKLM\SOFTWARE\Altium\Builds`: `Version`,
-`ProgramsInstallPath`); the old one is the baseline.
-
-1. **Paths**: `ALTIUM_MCP_EXE` (the MCP client's `env`) pins a build; without it the server
-   drives the running Altium even when `config.json` names another install
-   (`altium_install.running_instead_of`). `get_server_status` shows `altium_exe` and
-   `altium_exe_source`. Point the variable at the new install when moving to it.
-2. **Release notes**: `altium.com/documentation/altium-designer/public-release-notes` and
-   `.../new` for every release since the baseline; harness, multi-board, Draftsman, scripting,
-   file format, defaults changed. Then the documentation pages of those areas: features older
-   than the baseline turn up there. Bug fixes count too: one can retire a workaround.
-3. **Menus and processes**: diff the `System\*.rcs` / `*.ins` files of both installs (text):
-   new process names (`Sch:PlaceHarnessCavity`, ...), document kinds (`.CavityLib`). A name
-   in no release note is probably behind an Advanced Settings option: look for
-   `OptionExists(` and `ISystemFeatures` in the decompiled code, and for the option names
-   (UTF-16 strings such as `HarnessDesign.`) in `AdvSch.dll` and `Advpcb.dll`.
-4. **Script API**: decompile `Altium.Edp.Interfaces` of both, then
-   `scripts/altium_api_diff.py <old> <new>`: `USED-BY-MCP` rows are members the bridge calls
-   that were removed or changed. Check each in the Pascal (matching is by name).
-5. **Behaviour and formats**: `diff -r -u -w` the other decompiled assemblies (skip
-   `*.csproj`, `AssemblyInfo.cs`, resources) and read the hunks for file-format exporters /
-   importers, Import Changes, bundle routing, ERC texts. Large diffs: split per assembly over
-   read-only helpers; never let one touch Altium.
-6. **Unit tests**, then a **live smoke test** on a renamed scratch copy of a small harness
-   project (skill §2): `get_server_status`, `list_open_documents`, a sandbox run, `open_project`,
-   an `add_harness_wiring` write + `wirdoc_diff.py`, `import_harness_changes` on the layout,
-   `parse_ldrdoc` before / after, and `scripts/record_fields_diff.py old.LdrDoc new.LdrDoc` to
-   see what the new build writes. PCB API changes need a PCB: a new unsaved board
-   (`CreateNewDocumentFromDocumentKind('PCB')`) in a sandbox run, closed unmodified afterwards.
-7. Update the docs: README (tested version), these references, `wirdoc-format.md`.
+- `decomp/src/26.12.2/`: 69 assemblies. Twelve of them (Draftsman, `Altium.Har.*` core ones,
+  `Altium.Sch.DataModel`, `Altium.Sch.Core`, `Altium.Edp.Interfaces`, `SystemDesign`) were
+  decompiled before the .NET 10 runtime was installed, so their framework types are unresolved.
+  Clean copies are in `decomp/src_clean/`. The review tables cite line numbers of the first set.
+  **Use the clean copies as the 26.12 side of the next comparison**: against the old ones most of
+  a diff is noise.
+- `decomp/src/26.7.1/`: five assemblies, cannot be made again.
+- `docs/26.12_2026-12-22/`: the documentation; `reviews/26.12.2/`: the coverage review.
 
 ## 26.7.1 -> 26.12.2 (2026-12-14)
 
-No regression found: unit tests, the live smoke test above on 26.12.2 and the source diffs.
+No regression found: unit tests, the live smoke test (skill `altium-release-review`, step 7) on 26.12.2 and the source diffs.
 
 - **Formats**: wiring diagram MinorVersion 11 -> 12, layout drawing 15 -> 17; files saved by
   26.12 may be refused by older builds. New record ids 139-152 (cavity library objects, bundle
@@ -88,19 +40,28 @@ No regression found: unit tests, the live smoke test above on 26.12.2 and the so
   SetState_ShowSegmentView` / `GetState_SegmentView` (`MoveToXY`, `SetState_Zoom`;
   `edit_harness_layout` `bundles[].segment_view`; file record 145 owned by the bundle, a new
   one at the bundle's middle with zoom 2, verified live).
-- **Not covered yet**: full list, routes and work packages in
-  `docs/PLAN_ALTIUM_26_12_FEATURES.md` (2026-12-22). Undocumented and gated: dynamic symbols
-  and generic components by `HarnessDesign.DynamicSymbol` (off: Altium removes them from a
-  document it loads), the native connection table by `Harness.ConnectionTable`; for the
-  cavity library no option was found. `TRuleSet` in the PCB API is a set of rule kinds, not a
+- **Not covered yet**: `docs/PLAN_ALTIUM_26_12_FEATURES.md` (complete review, 2026-12-22).
+- **Feature gates** (`Altium.WorkspaceManager.DataModel`, `AdvancedOptionsX2`: name, state,
+  default, description of every option; traced 2026-12-22). Closed beta, off, not listed in
+  Advanced Settings, a stored value ignored without Altium's beta features:
+  `HarnessDesign.DynamicSymbol` (dynamic symbols, generic components: Altium removes records 150
+  and 152 from a harness document it loads and marks it modified), `Harness.ConnectionTable`,
+  `EDMS.HarnessEntityModel` (harness entity / cavity model), `MBS.HarnessSource` (harness project
+  linked to a multi-board connection; off, Altium drops harness definitions from a `.MbsDoc`).
+  Open beta, off, the user can switch them: `HarnessDesign.Embed3DModel` (off: any save removes
+  embedded models), `MBS.PlaceWire`. `TRuleSet` in the PCB API is a set of rule kinds, not a
   Design Rule Set.
+- **Script engine**: `ScriptingSystem.dll` holds the members DelphiScript knows, each with its
+  interface. All members the bridge uses are there; the setters that failed are not.
+- Outdated extensions give "Method not found" on 26.12.2 (release note 73684): update all
+  extensions, Draftsman included, after an Altium update.
 - **New, not exposed on purpose**: `IHarnessProject.DM_HarnessWiringDiagramFlattened` (the compiled
   view of what `parse_wirdoc` reads from the files), `DM_ExistingViolations` (adds nothing
   to `DM_Compile`), `ISch_Pin` defined functions.
 - **Still no script setter**: manual bundle assignment (`AddBundleToGoThroughUniqueId`, the
   new `IHarnessBundleAssignmentModel`) and wire `LengthOffset` / user length exist only on
-  `SCHInterfaces`. Untested way in: `GetWorkspace.DM_GetHarnessCoreAccess.GetHarnessUtils`
-  returns the full object, whose SCH-only methods DelphiScript may or may not reach.
+  `SCHInterfaces`. The way through
+  `GetHarnessUtils` was tried and fails (`docs/DECISIONS.md`, failed approaches).
 - **Behaviour**: Import Changes also copies wire secondary / tertiary / border colours, adds
   default physical views to components with defined cavity views and re-snaps layout labels
   snapped to a bundle (a bundle edit now moves / turns such a label). The default harness pin
@@ -145,7 +106,7 @@ From the decompiled code of both builds; "probe" = not settled without a live te
 | `render_harness_drawing` publishes through an OutJob PDF | Still the default; without a Publish container `PcbDrawing:ExportToSvg` since 2026-12-15 (D39; the bitmap only on request: empty board views, crashes, D32). `ExportToBitmap` (D31): on the **focused** drawing (open it as kind `HarnessDrawing`, `Client.ShowDocument`), parameters through `Client.SendMessage` (RunProcess drops MaxWidth / MaxHeight), `<name> - page<n>.png` per page, no dialog, drawing unmodified; the folder must exist (else `EOleException` from the handler). `ExportToSvg` the same with `FileName`. Cost: the drawing is Altium's active tab for the export (the tool shows the previous document again), and a drawing it opened stays open (D32) |
 | Multi-board schematic edited as JSON | Still needed (script API read-only) |
 | `get_erc_violations` compiles the project | `DM_ExistingViolations` adds nothing: `DM_ViolationCount` already keeps the last compile between runs (`compile=False`). Found on the way: `DM_Compile` of a `.PrjHar` runs Altium's harness checks (Duplicate Designator (LD), Empty bundle object, ...), now returned as `altium_erc` for a `.PrjHar` |
-| OutJob container paths written to the file | Still needed |
+| OutJob container paths written to the file | Still needed: the 26.9.1 fix (71640) concerns a script method we do not call |
 | DelphiScript quirks (`Modified` via `BoolToStr`, `CloseObject` on projects, path forms) | Scripting engine, not decompiled: assume unchanged |
 
 The "Approaches that failed" in `docs/DECISIONS.md` were retried on 26.12 the same day (static

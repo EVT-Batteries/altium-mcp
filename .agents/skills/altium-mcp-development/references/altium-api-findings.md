@@ -263,7 +263,7 @@ The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitro
     import runs once more; replaced again, nothing is saved.
 
 ## Physical views and wire lengths (session 4, from decompiling + live probes)
-Decompiled with ILSpy (`scripts/decompile_altium.py`, `references/altium-upgrade.md`). Useful
+Decompiled with ILSpy (`decompile_altium.py`, skill `altium-release-review`). Useful
 assemblies in `<Altium install>\System\`: `Altium.Sch.DataModel` (engine objects, file format
 `FileFormatV5`, `PhysicalModelUtils`, `SchPhysicalModelsOwnerImplementation`, `FootprintRetriever`,
 `SchDataImporterDocumentV5`), `Altium.Har.Core` (wiring -> layout sync), `Altium.Har.LayoutDrawing`
