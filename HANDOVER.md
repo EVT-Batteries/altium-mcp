@@ -1,6 +1,6 @@
 # Handover: altium-mcp harness support
 
-Snapshot of 2026-12-21. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.1) that
+Snapshot of 2026-12-22. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.1) that
 creates, edits, syncs and verifies Altium Designer harness projects (`.PrjHar`, `.WirDoc`,
 `.LdrDoc`, `.HarDwf`) and multi-board schematics with a local CSV-backed DbLib, and stays
 generic: no design, workspace, company or user names, no machine paths (`AGENTS.md`).
@@ -10,7 +10,8 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D45 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31 the user's; D32-D48 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/PLAN_ALTIUM_26_12_FEATURES.md`](docs/PLAN_ALTIUM_26_12_FEATURES.md) | **The next work**: what 26.8 - 26.12 has and the tools lack, the work packages for subagents, the serial live queue, what the user has to decide |
 | [`docs/PLAN_DRAFTSMAN_API.md`](docs/PLAN_DRAFTSMAN_API.md) | What Draftsman's script API can and cannot do, the tool-by-tool route, the steps; the other file readers worth an API cross-check |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Decompiling Altium; checklist for a new Altium build; the 26.7.1 -> 26.12.2 findings; every 26.7 workaround rechecked on 26.12 |
 | [`references/altium-api-findings.md`](.agents/skills/altium-mcp-development/references/altium-api-findings.md) | Non-obvious Altium behaviour: bridge, DelphiScript, pump, multi-part connectors, `.LdrDoc` script API, physical views, wire lengths |
@@ -50,21 +51,25 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 1. **Review the upstream v0.8.1 merge** (`docs/UPSTREAM_SYNC_2026-12-21.md`, branch
    `sync/upstream-2026-12-21`); when accepted, fast-forward `feature/harness-support` to it
    and push. D44 / D45 are its hand-merged parts.
-2. Review D1-D12, D22-D24, D26-D29 and D32-D45 (`docs/DECISIONS.md`); D39 makes the SVG
+2. **Review the 26.12 feature plan** (`docs/PLAN_ALTIUM_26_12_FEATURES.md`, section 5: scope,
+   PCB package upstream or here, undocumented objects, a test file). Nothing of it is
+   implemented; it starts once item 1 is accepted.
+3. Review D1-D12, D22-D24, D26-D29 and D32-D48 (`docs/DECISIONS.md`); D39 makes the SVG
    export `render_harness_drawing`'s fallback (the bitmap on request only); D40 / D41 add
    Altium cross-checks of wire lengths and wire end pins; D42 the layout connectors'
    wire-side check (`harness_wire_side.py`), D43 `set_layout_source`.
-3. Restart the MCP server for D42-D45 and upstream v0.8.1.
-4. Close the scratch projects `MCP_Test_RegA_Harness` / `MCP_Test_RegB_Harness` (and the
+4. Restart the MCP server for D42-D45 and upstream v0.8.1.
+5. Close the scratch projects `MCP_Test_RegA_Harness` / `MCP_Test_RegB_Harness` (and the
    scratch `.PcbLib`) in Altium's Projects panel.
-5. With the user present: Next Steps 2, 3 and 5.
+6. With the user present: Next Steps 2, 3 and 5 (Q4 and Q6 of the plan's live queue).
 
 ## Next Steps
 
-1. **Draftsman API** (`docs/PLAN_DRAFTSMAN_API.md`): done (D35-D38). Left: a live move on a
-   drawing in mil (the read check passed, the move is unit-tested only; scratch copy
-   `milfree/MCP_Test_Mil.HarDwf` in the session scratchpad); re-check the inert setters on a
-   new Altium build. Then the multi-board cross-check: Next Step 4.
+1. **Altium 26.12 features** (`docs/PLAN_ALTIUM_26_12_FEATURES.md`): packages WP1 - WP8 in
+   waves, code and unit tests by subagents in worktrees, everything live in one serial
+   queue (D47). First WP1: report the objects the readers skip today and refuse to save a
+   file whose dynamic symbols Altium would drop. Steps 2, 3 and 5 below are part of the
+   queue; 4 and 6 are independent of the plan.
 2. **Pump, with the user present**: a hung command through the pump: no Stop while Altium is
    hung; after a Stop, Altium's access-violation report closed by the server and commands
    falling back to launch; then `DEFAULT_MODE = auto`. Also (b) sandbox through the pump,
@@ -73,7 +78,7 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 3. **Hand-assigned bundle routing on a real assignment** (needs the user's hands): assign a wire
    to a detour bundle in Altium's Assign Objects to Bundle dialog on a scratch layout, save, run
    `check_harness_bundles` (D14 / D18). No script route exists (failed approaches).
-4. **Multi-board API cross-check** (plan doc, last section, item 1; items 2 and 3 done: D40,
+4. **Multi-board API cross-check** (`docs/PLAN_DRAFTSMAN_API.md`, last section, item 1; items 2 and 3 done: D40,
    D41): `ISystemDesignServerModule.GetDocumentDataByPath` -> `ISdDocument` nets (pins,
    mated pins, conflicts) against `multiboard.py`'s traced nets; reachability from
    DelphiScript unproven, probe first. The only place Altium merges nets across splices and
@@ -94,7 +99,8 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
    and was Stopped before BOM / Manufacturing Data. Report progress from these runs (per view,
    per container), or let the watchdog wait while Altium is busy but alive, as it already does
    while `sandbox.altium_hung()`.
-7. Smaller: D25 on a real WPF "Error" box (unit-tested only); the generic tools' harness
+7. Smaller: **Draftsman API** (`docs/PLAN_DRAFTSMAN_API.md`, done: D35-D38): a live move on a
+   drawing in mil (unit-tested only), the inert setters on a new Altium build; D25 on a real WPF "Error" box (unit-tested only); the generic tools' harness
    fallbacks still in DXP units (D30); the upstream issue and PR split (pump plan Phase 4);
    ruff: add no findings (`main.py` has 1, F541, upstream's).
 
@@ -111,6 +117,12 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **26.12-only setters** (`covering_type`, `closure_type`, `view_rotation`) are refused on older
   builds through `MIN_ALTIUM` (D19); register every new 26.12 member there (an unknown member
   pauses the script).
+- **Dynamic symbols, generic components, native connection tables, cavity library objects**
+  (records 139-144, 147-152): the readers skip them without a word, and with
+  `HarnessDesign.DynamicSymbol` off Altium removes the first two when it loads a document
+  (from its code, not seen live). Do not edit a wiring diagram that holds them (WP1).
+- **Taps**: the wire running through a tap is not in the reader's wire list, so a net through
+  one looks open (WP2). Splices are fine.
 - **Bundle routes**: never trust the reader alone; `edit_harness_layout` / `import_harness_changes`
   fail on a `bundle_check` mismatch with Altium (D18). A snapped layout label follows its bundle
   (26.10+): moves of it do not hold (D20 warns).

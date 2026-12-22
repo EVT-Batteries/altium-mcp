@@ -1407,3 +1407,17 @@ Tests 965 passed, 7 skipped. Real documents untouched; the scratch project stays
   only; skill §2 now says to re-point it). Real documents untouched; scratch projects left
   open in Altium for the user to close.
 - Tests 1068 passed, 7 skipped; a host-access assertion added for the import scripts.
+
+## 2026-12-22: 26.8 - 26.12 feature gaps listed and planned (documents only)
+
+- Release notes 26.8.1 - 26.12.2, the "new" page and the harness documentation read; the Open
+  Beta page refused the fetch (HTTP 403). Every item checked against the tools, the script API
+  diff of 26.7.1 and 26.12.2 (318 added members) and the decompiled code. Plan:
+  `docs/PLAN_ALTIUM_26_12_FEATURES.md`; decisions D46-D48 (unreviewed). No code changed, Altium
+  not used, no commit.
+- Found: what gates the undocumented objects (`HarnessDesign.DynamicSymbol`,
+  `Harness.ConnectionTable`); Altium removes dynamic symbols and generic components on load while
+  the option is off; the reader misses the wire running through a tap.
+- Next Step 1 of the previous HANDOVER (Draftsman API, done apart from a live move on a drawing in
+  mil; scratch copy `milfree/MCP_Test_Mil.HarDwf` in that session's scratchpad) moved to the
+  "Smaller" item.

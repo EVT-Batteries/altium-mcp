@@ -42,9 +42,13 @@ Several builds can be installed side by side (`HKLM\SOFTWARE\Altium\Builds`: `Ve
    `altium_exe_source`. Point the variable at the new install when moving to it.
 2. **Release notes**: `altium.com/documentation/altium-designer/public-release-notes` and
    `.../new` for every release since the baseline; harness, multi-board, Draftsman, scripting,
-   file format, defaults changed.
+   file format, defaults changed. Then the documentation pages of those areas: features older
+   than the baseline turn up there. Bug fixes count too: one can retire a workaround.
 3. **Menus and processes**: diff the `System\*.rcs` / `*.ins` files of both installs (text):
-   new process names (`Sch:PlaceHarnessCavity`, ...), document kinds (`.CavityLib`).
+   new process names (`Sch:PlaceHarnessCavity`, ...), document kinds (`.CavityLib`). A name
+   in no release note is probably behind an Advanced Settings option: look for
+   `OptionExists(` and `ISystemFeatures` in the decompiled code, and for the option names
+   (UTF-16 strings such as `HarnessDesign.`) in `AdvSch.dll` and `Advpcb.dll`.
 4. **Script API**: decompile `Altium.Edp.Interfaces` of both, then
    `scripts/altium_api_diff.py <old> <new>`: `USED-BY-MCP` rows are members the bridge calls
    that were removed or changed. Check each in the Pascal (matching is by name).
@@ -84,7 +88,13 @@ No regression found: unit tests, the live smoke test above on 26.12.2 and the so
   SetState_ShowSegmentView` / `GetState_SegmentView` (`MoveToXY`, `SetState_Zoom`;
   `edit_harness_layout` `bundles[].segment_view`; file record 145 owned by the bundle, a new
   one at the bundle's middle with zoom 2, verified live).
-- **New, not exposed**: `IHarnessProject.DM_HarnessWiringDiagramFlattened` (the compiled
+- **Not covered yet**: full list, routes and work packages in
+  `docs/PLAN_ALTIUM_26_12_FEATURES.md` (2026-12-22). Undocumented and gated: dynamic symbols
+  and generic components by `HarnessDesign.DynamicSymbol` (off: Altium removes them from a
+  document it loads), the native connection table by `Harness.ConnectionTable`; for the
+  cavity library no option was found. `TRuleSet` in the PCB API is a set of rule kinds, not a
+  Design Rule Set.
+- **New, not exposed on purpose**: `IHarnessProject.DM_HarnessWiringDiagramFlattened` (the compiled
   view of what `parse_wirdoc` reads from the files), `DM_ExistingViolations` (adds nothing
   to `DM_Compile`), `ISch_Pin` defined functions.
 - **Still no script setter**: manual bundle assignment (`AddBundleToGoThroughUniqueId`, the

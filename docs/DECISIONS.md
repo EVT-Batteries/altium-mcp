@@ -580,6 +580,29 @@ Review of the merge: [`UPSTREAM_SYNC_2026-12-21.md`](UPSTREAM_SYNC_2026-12-21.md
   Upstream's structure kept, `FileNameOf` in the loader. Alternative not taken: upstream's
   line as is (the `/` path bug again). A small upstream PR.
 
+### 2026-12-22, plan for the 26.8 - 26.12 features (user: list what neither side covers and plan it for subagents; D46-D48 taken by the agent: UNREVIEWED)
+
+Plan: [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md). Nothing implemented.
+
+- **D46 Undocumented 26.12 objects are read, reported and protected, not written**
+  (2026-12-22, agent, UNREVIEWED): dynamic symbols, generic components, the native
+  connection table, the cavity library. They are in no release note and on no documentation
+  page; the first two sit behind the option `HarnessDesign.DynamicSymbol`, the table behind
+  `Harness.ConnectionTable`. With the first option off, Altium removes those symbols from a
+  document it loads, so a tool that saves afterwards could lose them: such a file is to be
+  refused unless the caller overrides. Alternatives not taken: tools to place them now (the
+  behaviour can still change; a generic component has no script way to be replaced);
+  skipping them silently as today.
+- **D47 Subagents write code and unit tests in worktrees; one lead runs everything live**
+  (2026-12-22, agent, UNREVIEWED; the split is the user's request). Packages own their
+  files, merge one at a time, and hand the lead a live test script. Altium sees one call at a
+  time from one agent, on scratch copies. Alternative not taken: each package tests itself
+  live (one Altium, one exchange folder).
+- **D48 The PCB rows go to upstream** (2026-12-22, agent, UNREVIEWED): rule sets, more than 32
+  signal layers and advanced pours concern upstream's tools and are Open Beta, so they are
+  written on upstream's `main` as small pull requests, after the harness packages.
+  Alternative not taken: fork-only changes in upstream's files (more merge conflicts).
+
 ### Documentation check of the agent's decisions (2026-12-14 night)
 
 Against Altium's harness documentation (`altium.com/documentation/altium-designer/harness-design`
@@ -603,7 +626,9 @@ Database Library pages (Field Mappings, Updating Components) and the ActiveBOM p
 Each entry names the Altium build it was last tried on: `[26.7]` = found on 26.7 or an
 earlier build and not retried since; `[26.12: ...]` = the result of a retry on 26.12.2
 (2026-12-14): "static" = the decompiled 26.12 code settles it, "live" = a sandbox probe on a
-scratch project. `[any build]` = not an Altium limitation. An entry that now works says so
+scratch project. `[any build]` = not an Altium limitation. The release notes 26.8 - 26.12
+and the documentation were read again on 2026-12-22: none opens a way for an entry below.
+Fixes worth a retry are in `PLAN_ALTIUM_26_12_FEATURES.md` (R1-R6). An entry that now works says so
 and stays here for its history.
 
 - [26.12: same, live; the tool now adds a default `.BomDoc` first (D21)] **Draftsman import into a renamed
