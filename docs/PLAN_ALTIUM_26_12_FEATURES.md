@@ -130,7 +130,7 @@ continues from it.
 |---|---|---|---|---|---|---|
 | 1 Defects | P1 | F1, F2, F14, F10 (wiring) | `harness_wiring.pas`, wiring half of `harness_tools.py`, `csv_dblib.py` | Opus | Q1, Q3 | open |
 | 1 | P2 | F3, F4, F10 (layout), L1 | `harness_layout.pas`, `harness_layout.py`, layout half of `harness_tools.py` | Opus | Q2, Q3 | open |
-| 1 | P3 | F11 - F13 | `harness_drawing.py` | Sonnet | Q4 | open |
+| 1 | P3 | F11 - F13 | `harness_drawing.py` | Sonnet | Q4 | merged `f50104b`, live open |
 | 1 | P4 | F5 - F9 | `multiboard.py`, `multiboard_edit.py`, `multiboard_tools.py` | Sonnet | - | merged `e108821` |
 | 1 | P5 | F15 | output jobs in `main.py`, `other_utils.pas` | Sonnet | Q12 | open |
 | 2 Reading | P6 | W1 - W5 | `harness_parser.py`, `harness_check.py`, `harness_routing.py` | Opus | regression | open |

@@ -632,6 +632,14 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   name in `mated_to` (there is no connection entry to name). `harness_not_linked` stays as an
   info with a text that no longer advises what only a closed beta can do; not taken: dropping it.
   A net that leaves through a System Entry is no `single_device_net`.
+- **D56 Copying a drawing item between drawings or pages (P3)**: line, fill, font and arrow styles
+  are mapped to an equal style of the target, or their definition is added; not taken: refusing
+  when the style is missing (copies between differing drawings would fail). A callout, dimension or
+  detail view whose view has no single match on the target page (same source file, connector and side)
+  is refused; not taken: dropping the link, or matching by designator only (wrong part). Copied
+  notes get new element ids where the target has them already, a split BOM's page group a free
+  number. A copy with board region fills is refused. That Draftsman draws added style definitions
+  is not tested live yet.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
