@@ -450,8 +450,10 @@ class DrawingItem:
 
     def summary(self, notes: dict[str, dict] | None = None) -> dict:
         """notes: note_elements of the item's document, for note callouts."""
+        import harness_drawing_info as info
+
         e = self.element
-        out: dict = {"id": self.id, "type": self.type}
+        out: dict = {"id": self.id, "type": self.type, "kind": info.item_kind(self.type)}
         title = _child_text(e, "Title")
         text = _child_text(e, "Text")
         if title:
@@ -505,6 +507,11 @@ class DrawingItem:
         source = _child_text(e, "BoardSourceName")
         if source:
             out["source"] = source
+        out.update(info.table_settings(e, self.type))
+        if info.is_dimension(self.type):
+            out.update(info.dimension_summary(e))
+        elif self.type != "BillOfMaterialsView" and self.type.endswith(("View", "ViewData")):
+            out.update(info.view_summary(e, self.type))
         return out
 
 
@@ -952,9 +959,26 @@ def layout_view_content(
     return out, extent
 
 
-# the last layout drawing read, keyed by (path, mtime): every clear move of a
-# call reads the same one
-_LAYOUT_CACHE: dict[tuple[str, int], dict] = {}
+# the last layout drawing read, keyed by (path, mtime, size): every clear move of a
+# call and every check of a review reads the same one
+_LAYOUT_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def read_layout(path: Path) -> dict:
+    """parse_ldrdoc, once per saved version of the file."""
+    from harness_layout import parse_ldrdoc
+
+    try:
+        stat = Path(path).stat()
+        key = (str(Path(path).resolve()).lower(), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return parse_ldrdoc(path)  # let the parser say what is wrong
+    layout = _LAYOUT_CACHE.get(key)
+    if layout is None:
+        layout = parse_ldrdoc(path)
+        _LAYOUT_CACHE.clear()
+        _LAYOUT_CACHE[key] = layout
+    return layout
 
 
 def page_layout_content(
@@ -962,8 +986,6 @@ def page_layout_content(
 ) -> list[tuple[str, str, list[tuple[str, Rect]], Rect | None]]:
     """(view id, source path, content rectangles, extent) for each layout view
     on a page whose layout drawing can be read."""
-    from harness_layout import parse_ldrdoc
-
     out = []
     for i in doc.items():
         if i.page != page or i.type != "LayoutDrawingViewData":
@@ -974,18 +996,11 @@ def page_layout_content(
             src = doc.path.parent / src
         if not src.exists():
             continue
-        key = (str(src), src.stat().st_mtime_ns)
-        layout = _LAYOUT_CACHE.get(key)
-        if layout is None:
-            try:
-                layout = parse_ldrdoc(src)
-            except (OSError, ValueError, KeyError, IndexError):
-                # an unreadable layout: nothing to check its content against
-                layout = None
-            if layout is None:
-                continue
-            _LAYOUT_CACHE.clear()
-            _LAYOUT_CACHE[key] = layout
+        try:
+            layout = read_layout(src)
+        except (OSError, ValueError, KeyError, IndexError):
+            # an unreadable layout: nothing to check its content against
+            continue
         rects, extent = layout_view_content(i, layout)
         out.append((i.id, str(src), rects, extent))
     return out
@@ -1204,9 +1219,35 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
     )
     issues.extend(_connectors_without_table(source, items))
     issues.extend(_stale_wiring_views(path, items))
+    try:
+        issues.extend(_dimension_issues(items))
+    except Exception as e:  # noqa: BLE001 - said, not fatal to the review
+        issues.append(
+            {
+                "kind": "dimension_check_failed",
+                "severity": "info",
+                "detail": f"dimensions not checked: {type(e).__name__}: {e}",
+            }
+        )
+
+    from harness_drawing_info import document_info
+    from harness_drawing_sync import check_out_of_date
+
+    try:
+        settings = document_info(doc.xml)
+    except Exception as e:  # noqa: BLE001 - said, not fatal to the review
+        settings = {"error": f"not read: {type(e).__name__}: {e}"}
+    # Altium imports from the document's source; the items name it too
+    layout = settings.get("source_document", "")
+    if not (layout.lower().endswith(".ldrdoc") and Path(layout).exists()):
+        layout = source or layout
+    out_of_date, stale = check_out_of_date(items, doc.xml, layout)
+    issues.extend(stale)
     return {
         "document": str(path),
         "source": source,
+        "document_settings": settings,
+        "out_of_date": out_of_date,
         "pages": out_pages,
         "component_views": views,
         "projections": [
@@ -1215,6 +1256,43 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
         ],
         "issues": issues,
     }
+
+
+def _dimension_issues(items: list[DrawingItem]) -> list[dict]:
+    """dimension_overridden (a typed value that no longer follows the
+    measurement) and dimension_snap_lost (Draftsman says so, or an anchor names
+    an item that is not on the dimension's page)."""
+    from harness_drawing_info import dimension_summary, is_dimension
+
+    pages: dict[str, int] = {i.id: i.page for i in items}
+    out = []
+    for i in items:
+        if not is_dimension(i.type):
+            continue
+        d = dimension_summary(i.element)
+        where = {"page": i.page, "item": i.id, "type": i.type}
+        if d["overridden"]:
+            out.append(
+                {
+                    "kind": "dimension_overridden",
+                    "severity": "info",
+                    **where,
+                    **{k: d[k] for k in ("overridden_value_mm",) if k in d},
+                    "detail": "the value was typed over and does not follow the drawing",
+                }
+            )
+        lost = [a["item_id"] for a in d["snaps"] if pages.get(a["item_id"]) != i.page]
+        if d["broken_snaps"] or lost:
+            out.append(
+                {
+                    "kind": "dimension_snap_lost",
+                    "severity": "warning",
+                    **where,
+                    "missing_items": lost,
+                    "detail": "the dimension no longer measures what it pointed at",
+                }
+            )
+    return out
 
 
 def _connectors_without_table(source: str | None, items: list[DrawingItem]) -> list[dict]:
@@ -1226,10 +1304,8 @@ def _connectors_without_table(source: str | None, items: list[DrawingItem]) -> l
     fix is copy_item of a connection table with component."""
     if not source or Path(source).suffix.lower() != ".ldrdoc" or not Path(source).exists():
         return []
-    from harness_layout import parse_ldrdoc
-
     try:
-        layout = parse_ldrdoc(Path(source))
+        layout = read_layout(Path(source))
     except Exception:  # noqa: BLE001 - the review stands without this check
         return []
     listed = {

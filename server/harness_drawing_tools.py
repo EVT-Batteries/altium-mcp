@@ -40,8 +40,11 @@ async def get_harness_drawing_data(
     unless live is set.
 
     Reports every page (size, sheet template and whether its file exists, the
-    page's own items: id, type, title / text, position and size in mm from the
-    sheet's bottom-left corner, y up), every harness component view
+    page's own items: id, type and readable kind, title / text, position and
+    size in mm from the sheet's bottom-left corner, y up; a connection table,
+    wiring list or BOM table its display mode, units, precision, page split and
+    columns; a view its scale, rotation and source; a dimension its snaps and
+    typed-over value), every harness component view
     (designator, view side, stored projection lines) and the stored component
     projections, and lists issues: missing_template, empty_component_view (an
     empty projection is stored, which Draftsman never recomputes),
@@ -54,7 +57,19 @@ async def get_harness_drawing_data(
     view's scale from the layout's content extent at the view's location;
     lists what it covers), todo_text, connector_without_table (a connector of
     the layout that no connection table lists; a table without a component
-    lists all, a No Connect table does not count). A callout reports
+    lists all, a No Connect table does not count), dimension_overridden,
+    dimension_snap_lost.
+
+    out_of_date compares what the drawing stores for its tables with the saved
+    layout drawing (Draftsman re-reads the layout only on Import Changes): per
+    table the rows missing, extra or differing in a shown column (wiring list,
+    connection table, BOM), and differing bundle lengths; issues
+    table_out_of_date, layout_data_out_of_date, empty_layout_picture.
+    compared: false with a reason when it cannot tell. A match holds for what
+    was judged only: not_compared names BOM columns (Quantity, Line #), rows
+    and data that could not be.
+    document_settings: units, precision, variant, parameters typed over on the
+    drawing, and the source document's and project's title block parameters. A callout reports
     callout_type, sources and targets; text only for a custom one (a note
     item gives the note's index and text, a BOM item's number is not stored).
     Each page with a layout view reports
@@ -76,8 +91,9 @@ async def get_harness_drawing_data(
             is not open.
 
     Returns:
-        JSON with document, source (the layout drawing it shows), pages,
-        component_views, projections and issues (and altium_check with live).
+        JSON with document, source (the layout drawing it shows),
+        document_settings, out_of_date, pages, component_views, projections and
+        issues (and altium_check with live).
     """
     from harness_drawing import review_drawing
 
@@ -97,6 +113,12 @@ async def get_harness_drawing_data(
     if live:
         altium_check = await _drawing_altium_check(p)
     if issues_only:
+        # the verdict, not the rows (the issues name the tables)
+        verdict = {
+            k: v
+            for k, v in review.get("out_of_date", {}).items()
+            if k in ("compared", "reason", "out_of_date", "summary", "not_compared")
+        }
         review = {
             "document": review.get("document"),
             "source": review.get("source"),
@@ -110,6 +132,8 @@ async def get_harness_drawing_data(
             ],
             "issues": review.get("issues", []),
         }
+        if verdict:
+            review["out_of_date"] = verdict
     if altium_check is not None:
         review["altium_check"] = altium_check
     return json.dumps({"success": True, **review}, indent=2, ensure_ascii=False)
