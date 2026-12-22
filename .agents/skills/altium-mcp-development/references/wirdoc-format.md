@@ -364,9 +364,11 @@ Gotchas found:
   Cables do have the property.
 - Twists copied/pasted in the GUI keep the copied twist's links (`ConnectedWireUniqueId<n>` of the
   source) until the sheet is reloaded - another reason to relink after edits.
-- A cavity part replaced by a script loses parameters the database does not supply (e.g.
-  `StripLength`, `PullOffLength`, which the GUI adds empty as `*`); the sync carries non-empty
-  ones over to the new part.
+- A cavity part replaced by a script loses the parameters the database does not supply; the sync
+  carries non-empty ones over to the new part. `StripLength` and `PullOffLength` (integers in
+  internal units, 1 mil = 10000; empty as `*`) sit on the crimp, or on the pin (113) while the
+  cavity has none, where Draftsman reads them only then. `AddCavityPart` moves them between the
+  two; Altium itself drops them when a crimp is removed.
 - Altium normalises a rectangle's corners (Location = min, Corner = max) when it saves.
 - The sandbox's provided `List1` breaks scripts here; create your own `TStringList` (and use
   `.Strings[i]`; `GetFieldFromPipeString` and other production helpers are not in the sandbox).

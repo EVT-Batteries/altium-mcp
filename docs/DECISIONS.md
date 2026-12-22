@@ -647,6 +647,19 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   "Status Report.Txt" does not count as an output. Locked reports refuse the run only in a
   container's own folder; not taken: checking the whole project output folder (an unrelated open
   workbook would block it). The folder rules come from decompiled code, not from a live run.
+- **D58 Strip and pull-off lengths follow the cavity (P1)**: a new crimp takes them from the old
+  crimp, else from the pin; the caller's values win; an emptied cavity gets them on the pin. Not
+  taken: dropping them there, as Altium does. A length that is not an integer in internal units
+  is refused (converting units is W3). An integer length column of the library wins over the
+  typed value. The two are never stale parameters.
+- **D59 PartNumber decides the library row of a placed part (P1)**: `csv_dblib.py` reads the DbLib's
+  key and field mappings as `dblib.py` does, but an object's `PartNumber`, first in its own Source
+  Table, comes before the key's parameter; the latter counts only where PartNumber is ordinary data.
+  Not taken: always the key's parameter, as Altium does (it would undo a PartNumber changed by hand).
+  A parameter named like an excluded (`[None]`) column is reported as stale, not deleted.
+- **D60 A save counts only when Altium says so (P1, P2; F10)**: `DoFileSave` returned True and the
+  document is no longer modified (probed live 2026-12-22: True, file written). `view_only` names a
+  project in view-only mode; that branch cannot be provoked on a licensed seat.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
