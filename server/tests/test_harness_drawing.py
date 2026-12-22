@@ -729,7 +729,7 @@ class CalloutReadingTests(unittest.TestCase):
         )
         self.assertEqual(
             items["40"]["sources"],
-            [{"type": "note_item", "note": {"item_id": "41", "index": 2, "text": "second"}}],
+            [{"type": "note_item", "note": {"item_id": "41", "index": 2, "number": 2, "text": "second"}}],
         )
         self.assertEqual(items["42"]["sources"][0]["parameter"], "Value")
         self.assertEqual(items["43"]["sources"][0]["parameter"], "Designator")

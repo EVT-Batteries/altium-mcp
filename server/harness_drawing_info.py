@@ -42,8 +42,16 @@ COLUMN_TYPES = {
 }
 _TAG = re.compile(r"[^\s/>]+")
 BOM_SOURCES = ("board", "project", "active_bom")
-NOT_FITTED = ("fitted", "all", "not_fitted")
+NOT_FITTED = ("fitted", "all", "not_fitted", "replaced")
+_NO_VARIANT = ("[No Variations]", "[All Variants]")
+# VariantSelectionTypeData, the names SelectionTypeV2 numbers
+_SELECTIONS = ("AllVariants", "ByVariant", "ShowAsColumns", "ShowOnlyVariations", "ByDocument")
 DETAIL_MODES = ("connected", "with_leader", "no_leader")
+# BoardAssemblyProjectionSide, the side a multi-board assembly view shows
+PROJECTION_SIDES = (
+    "Top", "Bottom", "Left", "Right", "Front", "Back",
+    "ISO Top", "ISO Bottom", "ISO Front", "ISO Back",
+)
 DETAIL_SHAPES = ("circle", "rectangle", "custom")
 
 # i:type of an item -> the name Altium shows
@@ -142,7 +150,7 @@ def _column_entry(c: dict) -> dict:
         out["caption"] = c["caption"]
     if c["width"] is not None:
         out["width_mm"] = _mm(c["width"])
-    if c["sort_index"] > 0:
+    if c["sort_index"]:  # negative: descending
         out["sort"] = c["sort_index"]
     return out
 
@@ -205,11 +213,91 @@ def _bom_settings(e: ET.Element) -> dict:
         "page_group_id": _int(e, "PageGroupId"),
         **_page_split(e),
     }
+    # whole mm here (BomPageSet: MmToPx), page units in a wiring list
+    height = _number(e, "MaxPageHeight")
+    if height is not None:
+        out["max_page_height_mm"] = height
     out["columns"] = [
         {"name": _child_text(c, "Name") or "", "width_mm": _mm(_number(c, "Width") or 0.0)}
         for c in _children(e, "ShowedColumns")
     ]
     return out
+
+
+def _bom_key(e: ET.Element) -> tuple[int, str, str, int]:
+    """(source, variant, view mode, not fitted) of stored BOM options."""
+    source = _int(e, "DataSourceV2")
+    if source is None:
+        source = {"Plate": 0, "Project": 1, "ActiveBom": 2}.get(_child_text(e, "DataSource") or "", 1)
+    not_fitted = _int(e, "ShowNotFittedV2") or 0
+    if not not_fitted and _flag(e, "ShowNotFitted"):
+        not_fitted = 1
+    variant = _child_text(e, "VariantV2") or _child_text(e, "Variant") or ""
+    variant = "" if variant in _NO_VARIANT else variant
+    return source, variant, _child_text(e, "ViewMode") or "Base", not_fitted
+
+
+def _bom_sets(xml: str, e: ET.Element | None) -> tuple[list[ET.Element], tuple] | None:
+    """(the stored BOMs, the key of the one a BOM table prints; e None: the
+    project's base view). None when an older file cannot tell: without
+    BomData2 Altium makes the base view's rows of fitted parts from the older
+    lists, and no others."""
+    spans = sections(xml)
+    bom = section(xml, spans, "BillOfMaterialsInformation")
+    data = None
+    if bom is not None:
+        data = next((c for c in bom if _local(c.tag) == "BomData2"), None)
+    older = data is None or any(_local(k) == "nil" and v == "true" for k, v in data.attrib.items())
+    sets = [] if older else list(data)
+    if e is None:
+        return None if older else (sets, (1, "", "Base", 0))
+    variant = ""
+    kind = _int(e, "CurrentVariation", "SelectionTypeV2")
+    if kind is None:
+        old = _child_text(e, "CurrentVariation", "SelectionType")
+        kind = _SELECTIONS.index(old) if old in _SELECTIONS else 0
+    named = _child_text(e, "CurrentVariation", "Variant") or ""
+    if kind == 1:
+        variant = named
+    elif kind == 4 or (kind == 0 and named == "Document"):
+        options = section(xml, spans, "DocumentOptions")
+        if options is not None:
+            variant = (
+                _child_text(options, "AssemblyVariantV2")
+                or _child_text(options, "AssemblyVariant")
+                or ""
+            )
+    variant = "" if variant in _NO_VARIANT else variant
+    mode = _child_text(e, "ViewMode") or "Base"
+    not_fitted = NOT_FITTED.index(name) if (name := _bom_settings(e)["not_fitted"]) in NOT_FITTED else 0
+    if mode == "Consolidated":
+        variant, not_fitted = "", 0
+    if older and (mode, not_fitted) == ("Base", 0):
+        return None
+    return sets, (1, variant, mode, not_fitted)
+
+
+def _bom_set(found: tuple[list[ET.Element], tuple]) -> ET.Element | None:
+    sets, key = found
+    return next(
+        (s for s in sets for o in s if _local(o.tag) == "Options" and _bom_key(o) == key), None
+    )
+
+
+def bom_rows_stored(xml: str, e: ET.Element) -> bool | None:
+    """Does the drawing store the rows this BOM table prints? Altium looks
+    them up by variant, view mode and not-fitted setting, in a harness drawing
+    always for the project's BOM. None when an older file cannot tell."""
+    found = _bom_sets(xml, e)
+    return None if found is None else _bom_set(found) is not None
+
+
+def bom_table_rows(xml: str, e: ET.Element | None) -> list[ET.Element] | None:
+    """The stored rows a BOM table prints (e None: the project's base view),
+    None when they are not stored."""
+    found = _bom_sets(xml, e)
+    stored = None if found is None else _bom_set(found)
+    return None if stored is None else _children(stored, "Rows")
 
 
 def _anchors(e: ET.Element) -> list[dict]:
@@ -270,6 +358,14 @@ def view_summary(e: ET.Element, item_type: str) -> dict:
         out["show_title"] = _flag(e, "ShowTitle")
     if item_type == "WiringDiagramViewData":
         out["wiring_source"] = _child_text(e, "SourceDocumentName") or ""
+    if item_type == "MbaViewData":
+        side = _int(e, "ProjectionParams", "ViewSide")
+        out["view_side"] = _named(side, PROJECTION_SIDES)
+        # the boards and parts it shows, none stored: all of them
+        out["parts"] = [p.text or "" for p in _children(e, "PartNames")]
+    if item_type == "MbaSectionViewData":
+        out["label"] = _child_text(e, "Label")
+        out["source_view"] = _child_text(e, "SourceAssemblyViewId")
     if item_type == "BoardDetailViewData":
         mode = _int(e, "DisplayModeV2")
         shape = _int(e, "Shape")

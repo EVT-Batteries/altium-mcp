@@ -5,6 +5,8 @@
 - edit_harness_drawing edits the saved file (Draftsman has no script
   interface); Altium is asked only to close the document before the write and
   to open it again afterwards (multiboard_tools._multiboard_document).
+- A multi-board drawing (.MbDwf) is read only: no operation, render or import
+  has been tried on one in Altium.
 - render_harness_drawing publishes the drawing through its project's OutJob
   in Altium (drawing_render.py) and returns the pages as images.
 
@@ -26,6 +28,13 @@ from mcp.server.mcpserver.utilities.types import Image as MCPImage
 from multiboard_tools import _multiboard_document
 
 
+MULTIBOARD_SUFFIXES = (".mbdwf", ".mbdot")
+_MULTIBOARD_REFUSED = (
+    "is a multi-board drawing: it is read only here (get_harness_drawing_data), because editing, "
+    "rendering and importing one have never been checked in Altium"
+)
+
+
 @_tool(read_only=True)
 async def get_harness_drawing_data(
     ctx: Context,
@@ -37,7 +46,9 @@ async def get_harness_drawing_data(
     """
     Review an Altium Draftsman harness drawing (.HarDwf, the fabrication drawing
     of a harness project) from the saved file. Read-only; Altium is not used
-    unless live is set.
+    unless live is set. A multi-board drawing (.MbDwf, .MbDot) is read too:
+    pages, items, assembly views (parts, side, scale) and section views, marked
+    unverified (not checked against Altium); live is not available for it.
 
     Reports every page (size, sheet template and whether its file exists, the
     page's own items: id, type and readable kind, title / text, position and
@@ -71,12 +82,14 @@ async def get_harness_drawing_data(
     document_settings: units, precision, variant, parameters typed over on the
     drawing, and the source document's and project's title block parameters. A callout reports
     callout_type, sources and targets; text only for a custom one (a note
-    item gives the note's index and text, a BOM item's number is not stored).
+    item gives its note, index in it, text and the number printed; a BOM
+    item's number is not stored). A note's first_number is the one printed at
+    its first element: Altium counts on through all notes, by page and place.
     Each page with a layout view reports
     layout_views: the view's content_mm extent [x1, y1, x2, y2].
 
     Args:
-        document_path: Path to the .HarDwf.
+        document_path: Path to the .HarDwf (.HarDot, .MbDwf, .MbDot).
         include_template_items: Also list the items that come from the sheet
             template (frame, title block).
         issues_only: Only the issues and, per page, its size and layout_views
@@ -98,19 +111,36 @@ async def get_harness_drawing_data(
     from harness_drawing import review_drawing
 
     p = Path(document_path).resolve() if document_path else None
-    if not p or p.suffix.lower() not in (".hardwf", ".hardot") or not p.exists():
+    kinds = (".hardwf", ".hardot", *MULTIBOARD_SUFFIXES)
+    if not p or p.suffix.lower() not in kinds or not p.exists():
         return json.dumps(
             {
                 "success": False,
-                "error": f"document_path to a .HarDwf (or .HarDot template) is required: {document_path!r}",
+                "error": "document_path to a .HarDwf (or .HarDot template, .MbDwf, .MbDot) is "
+                f"required: {document_path!r}",
             }
         )
+    multiboard = {}
+    if p.suffix.lower() in MULTIBOARD_SUFFIXES:
+        multiboard = {
+            "drawing_kind": "multi-board",
+            "unverified": "read with the harness drawing's reader, not checked against Altium: "
+            "items and settings may be incomplete, and overlap / outside_page do not know the "
+            "size of an assembly view",
+        }
     try:
         review = review_drawing(p, include_template_items=include_template_items)
     except (OSError, ValueError) as e:
         return json.dumps({"success": False, "error": f"drawing not read: {e}"})
     altium_check = None
-    if live:
+    if multiboard:
+        review["out_of_date"] = {
+            "compared": False,
+            "reason": "not compared for a multi-board drawing (its source is an assembly, not a layout drawing)",
+        }
+    if live and multiboard:
+        altium_check = {"checked": False, "error": f"{p.name} {_MULTIBOARD_REFUSED}"}
+    elif live:
         altium_check = await _drawing_altium_check(p)
     if issues_only:
         # the verdict, not the rows (the issues name the tables)
@@ -136,7 +166,7 @@ async def get_harness_drawing_data(
             review["out_of_date"] = verdict
     if altium_check is not None:
         review["altium_check"] = altium_check
-    return json.dumps({"success": True, **review}, indent=2, ensure_ascii=False)
+    return json.dumps({"success": True, **multiboard, **review}, indent=2, ensure_ascii=False)
 
 
 @_tool()
@@ -203,6 +233,8 @@ async def render_harness_drawing(
     from harness_drawing import HarnessDrawing
 
     p = Path(document_path).resolve() if document_path else None
+    if p and p.suffix.lower() in MULTIBOARD_SUFFIXES:
+        return json.dumps({"success": False, "error": f"{p.name} {_MULTIBOARD_REFUSED}"})
     if not p or p.suffix.lower() != ".hardwf" or not p.exists():
         return json.dumps(
             {"success": False, "error": f"document_path to a .HarDwf is required: {document_path!r}"}
@@ -433,6 +465,35 @@ async def edit_harness_drawing(
       set_component_view {item_id, designator?, view_side?, scale?}
           view_side Top|Bottom|Left|Right|Front|Back; scale e.g. 4 (4:1)
       set_view_scale {item_id, scale}    any view: 2 (2:1), 0.5 (1:2), 0.75
+      set_table_options {item_id | item_ids, option: value, ...}
+          An option the table's kind does not have is refused.
+            all three    units "mm" | mil | in | cm | m | ft | document,
+                         precision 0-5 | "document"
+            connection   display_mode "wires" | wires_and_parts |
+            table        all_cavities | no_connect
+            wiring list  limit_page_height true, with max_page_height_mm 120,
+            and BOM      current_page 2, show_empty_lines true
+            BOM          view_mode "base" | flat | consolidated, not_fitted
+                         "fitted" | all | not_fitted | replaced,
+                         page_group_id 1 (tables that are pages of one BOM
+                         share columns and page height: all are changed)
+          needs_import in the result: that BOM view is not stored yet, the
+          table prints no row until import_harness_changes.
+      set_table_columns {item_id | item_ids, columns?, order?}
+          columns [{name, visible?, caption?, width_mm? (0 automatic), align?
+          left | center | right, sort? (1 first, -1 descending, 0 none)}], e.g.
+          [{"name": "Crimp", "caption": "Contact"}, {"name": "Twist",
+          "visible": false}]: a named column is shown, and added when missing
+          (a wire or BOM parameter by its name); order: every shown column's
+          name. A BOM header comes from the project's BOM document (no
+          caption); a BOM column no stored row has needs allow_unknown: true.
+      set_document_options {units?, precision?, decimal_separator?}
+          The drawing's own, e.g. {"units": "mm", "precision": 1}.
+      set_parameters {parameters: {name: value | null}, override?, add?}
+          Values typed on the drawing for "=Name" texts (title block), e.g.
+          {"CheckedBy": "A. B."}; null clears one. Refused for a name the
+          project or the layout has a value for (it would be hidden:
+          override: true) and for those Altium works out (SheetNumber...).
       set_view_title {item_id, title?, title_position?}
           any view; title may use =ComponentName, =ViewScale; title_position
           "auto" (Draftsman centres it above the view) or [dx_mm, dy_mm]
@@ -466,9 +527,13 @@ async def edit_harness_drawing(
           a table for a connector added to the layout; Draftsman fills
           its rows from the layout, the review reports each table's
           component).
-      add_callout {item_id, text, point_mm, leader_mm?}
-          Custom-text callout on a component view (e.g. "Pin 1"), snapped
-          to point_mm [x, y] of its projection (same frame as the lines);
+      add_callout {item_id, text | sources, point_mm, leader_mm?, border?}
+          Callout on a component view with a text (e.g. "Pin 1") or sources:
+          [{type: "bom_item"} | {type: "component_parameter", parameter} |
+          {type: "note_item", note_item_id, index} | {type: "custom", text}],
+          each with its own point_mm if wanted. border "underline" (default),
+          none, circle, box...; several sources need underline or none.
+          Snapped to point_mm [x, y] of its projection (same frame as the lines);
           leader_mm [dx, dy] places the text on the page (default [10, 10]).
           Draftsman keeps it on the point when the view moves or rescales.
           Adds Draftsman's default arrow style when the document has none
@@ -499,8 +564,14 @@ async def edit_harness_drawing(
           apply in order: free a place before moving another item into it.
       set_text {item_id, text}           Text items
       set_note_text {item_id, index, text}
-          A note's numbered element (index 1-based; the review lists a
+          A note's numbered element (index 1-based in it; the review lists a
           note's texts under notes).
+      edit_note_element {item_id, action, ...}
+          action "add" {text, at?, border?}, "remove" {index}, "move" {index,
+          to}, "set" {index, text?, border?}; 1-based in the note. One a
+          callout shows is not removed. Altium numbers through all notes:
+          renumbered_callouts lists the callouts of any note whose printed
+          number changes (also after moving, copying or deleting a note).
       set_table_component {item_id, component}
           The connector a connection table lists ("" for every connector);
           Draftsman fills the rows from the layout.
@@ -520,7 +591,8 @@ async def edit_harness_drawing(
     Args:
         document_path: Path to the .HarDwf.
         operations: List of operations.
-        dry_run: Apply in memory and report, write nothing.
+        dry_run: Apply in memory and report (the new operations list their
+            changes as was / now), write nothing.
         route: "auto" (default: Altium's API when it can, see above), "file"
             (always the file edit) or "altium" (refused when the API cannot
             do every operation).
@@ -538,12 +610,15 @@ async def edit_harness_drawing(
         DrawingEditError,
         HarnessDrawing,
         apply_operations,
+        read_drawing_xml,
         review_drawing,
     )
 
     if (route or "auto").strip().lower() not in ("auto", "file", "altium"):
         return json.dumps({"success": False, "error": f"route must be auto, file or altium: {route!r}"})
     p = Path(document_path).resolve() if document_path else None
+    if p and p.suffix.lower() in MULTIBOARD_SUFFIXES:
+        return json.dumps({"success": False, "saved": False, "error": f"{p.name} {_MULTIBOARD_REFUSED}"})
     if not p or p.suffix.lower() not in (".hardwf", ".hardot") or not p.exists():
         return json.dumps(
             {
@@ -578,7 +653,6 @@ async def edit_harness_drawing(
             }
         )
     backup_dir = EXCHANGE_DIR / "backups"
-    backup_dir.mkdir(exist_ok=True)
     backup = backup_dir / f"{p.stem}.{datetime.now():%Y%m%d_%H%M%S}{p.suffix}"
     route = (route or "auto").strip().lower()
     api_ok = (was_open and p.suffix.lower() == ".hardwf"
@@ -590,8 +664,12 @@ async def edit_harness_drawing(
             "error": (f"{', '.join(api_only)}: only Altium can do it; " if api_only else "")
                      + "the altium route needs the drawing open in Altium (no unsaved "
                      f"changes) and only {sorted(API_OPS)} operations"})
-    if route in ("auto", "altium") and api_ok:
+    try:  # before the document is closed: a failure leaves everything as it is
+        backup_dir.mkdir(exist_ok=True)
         shutil.copy2(p, backup)
+    except OSError as e:
+        return json.dumps({"success": False, "saved": False, "error": f"no backup written: {e}"})
+    if route in ("auto", "altium") and api_ok:
         return json.dumps(
             await _edit_drawing_in_altium(p, results, backup, drawing_unit(doc.xml)),
             indent=2, ensure_ascii=False)
@@ -605,27 +683,48 @@ async def edit_harness_drawing(
                     "error": f"could not close the document in Altium: {closed}",
                 }
             )
-    shutil.copy2(p, backup)
+    wrong = None
     try:
         doc.save()
-    except OSError as e:
-        return json.dumps(
-            {
-                "success": False,
-                "saved": False,
-                "error": f"write failed: {e}",
-                "backup": str(backup),
-            }
-        )
+    except (OSError, ValueError) as e:
+        wrong = f"write failed: {e}"
+    if wrong is None:
+        failed = "the written file did not read back as edited"
+        try:
+            if read_drawing_xml(p) != doc.xml.encode("utf-8"):
+                wrong = f"{failed} (another content)"
+        except (OSError, ValueError, IndexError) as e:
+            wrong = f"{failed} ({e})"
+    restored = False
+    if wrong:
+        try:
+            shutil.copy2(backup, p)
+            restored = p.read_bytes() == backup.read_bytes()
+        except OSError as e:
+            wrong += f"; the backup could not be put back: {e}"
     reopened = None
     if was_open:
         opened = await _multiboard_document("open", p)
         reopened = bool(opened and opened.get("success") and opened.get("open"))
+    if wrong:
+        return json.dumps(
+            {
+                "success": False,
+                "saved": False,
+                "restored": restored,
+                "error": f"{wrong}; "
+                + ("the original is back" if restored else f"restore it from {backup}"),
+                "backup": str(backup),
+                "was_open": was_open,
+                "reopened": reopened,
+            }
+        )
     review = review_drawing(p)
     return json.dumps(
         {
             "success": True,
             "saved": True,
+            "read_back": True,
             "route": "file",
             "results": results,
             "backup": str(backup),

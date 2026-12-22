@@ -375,6 +375,41 @@ class OwnedPartTests(_Folder):
         self.assertEqual(t["missing"], ["P2 BOOT-1"])
 
 
+class BomOptionTests(_Folder):
+    """A harness drawing lists the project's BOM; its rows are stored per
+    view mode, not-fitted setting and variant."""
+
+    def table(self, mode, source=1, sets=("Base",)):
+        _layout(self.dir, crimp="CRIMP-B")
+        table = _bom_table("Designator").replace(
+            "</Item>", "<CurrentVariation><SelectionTypeV2>0</SelectionTypeV2><Variant>Document"
+            f"</Variant></CurrentVariation><DataSourceKindV2>{source}</DataSourceKindV2>"
+            f"<ViewMode>{mode}</ViewMode></Item>")
+        stored = "".join(
+            "<BomDataSet><Options><DataSourceV2>1</DataSourceV2><ShowNotFittedV2>0</ShowNotFittedV2>"
+            f"<ViewMode>{m}</ViewMode></Options><Rows/></BomDataSet>" for m in sets)
+        path = _drawing(self.dir, [table], bom=BOM + CRIMPS)
+        xml = hd.read_drawing_xml(path).decode("utf-8").replace(
+            "<BillOfMaterialsInformation>", f"<BillOfMaterialsInformation><BomData2>{stored}</BomData2>")
+        path.write_bytes(hd.encode_stream(xml.encode("utf-8")))
+        return self.review(path)
+
+    def test_another_stored_source_is_still_the_project(self):
+        r = self.table("Base", source=2)
+        self.assertEqual(r["out_of_date"]["tables"][0]["data_source"], "project")
+        self.assertNotIn("bom_tables_without_rows", r["out_of_date"])
+
+    def test_a_view_mode_without_rows(self):
+        r = self.table("Flat")["out_of_date"]
+        self.assertEqual((r["out_of_date"], r["bom_tables_without_rows"]), (True, ["12"]))
+        self.assertIn("1 BOM tables print no rows", r["summary"])
+        # it prints nothing: neither compared nor counted
+        self.assertEqual(r["tables"], [])
+        self.assertRegex(r["summary"], "^no table with rows")
+        self.assertEqual(self.table("Base", sets=())["out_of_date"]["bom_tables_without_rows"], ["12"])
+        self.assertNotIn("bom_tables_without_rows", self.table("Flat", sets=("Base", "Flat"))["out_of_date"])
+
+
 class StripeColourTests(_Folder):
     def test_stripe_added_to_a_wire(self):
         _layout(self.dir, wire_params={"Secondary Color": "White"})

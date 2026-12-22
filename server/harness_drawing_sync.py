@@ -16,7 +16,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from harness_drawing import _child_text, _children, _float, _local
-from harness_drawing_info import section, sections, table_columns, table_settings
+from harness_drawing_info import (
+    bom_rows_stored,
+    section,
+    sections,
+    table_columns,
+    table_settings,
+)
 
 MM_PER_PAGE_UNIT = 25.4 / 96
 MM_PER_INTERNAL = 0.0254 / 10000  # a crimp's StripLength is in internal units
@@ -701,9 +707,24 @@ def _check(items: list, xml: str, source: str) -> tuple[dict, list[dict]]:
         issues.append(_issue("table_out_of_date", diff, **where))
 
     by_source: dict[str, list] = {}
+    without_rows: list[str] = []
     for item in boms:
-        name = table_settings(item.element, item.type)["data_source"] or "project"
-        by_source.setdefault(name, []).append(item)
+        if bom_rows_stored(xml, item.element) is False:
+            without_rows.append(item.id)
+            issues.append(
+                {
+                    "kind": "table_out_of_date",
+                    "severity": "warning",
+                    "item": item.id,
+                    "page": item.page,
+                    "detail": "the drawing stores no BOM rows for the table's view mode, "
+                    "not-fitted setting and variant, so it prints none; run Altium's "
+                    "Import Changes on the drawing",
+                }
+            )
+        else:
+            # a harness drawing lists the project's BOM, whatever source it stores
+            by_source.setdefault("project", []).append(item)
     for name, group in by_source.items():
         rows = stored["bom"].get(name)
         if rows is None:
@@ -752,6 +773,9 @@ def _check(items: list, xml: str, source: str) -> tuple[dict, list[dict]]:
                 )
     stale = len(report["tables"]) + ("bundles" in report)
     report["out_of_date"] = bool(issues)
+    if without_rows:
+        report["bom_tables_without_rows"] = without_rows
+    none = "no table with rows" if without_rows else "no table"
     judged = " in what could be judged (see not_compared)" if not_compared else ""
     if stale:
         summary = f"{len(report['tables'])} of {checked} tables out of date" + (
@@ -760,9 +784,11 @@ def _check(items: list, xml: str, source: str) -> tuple[dict, list[dict]]:
     elif checked:
         summary = f"{checked} tables match the saved layout{judged}"
     elif stored["bundles"] is not None:
-        summary = f"no table; bundle lengths match the saved layout{judged}"
+        summary = f"{none}; bundle lengths match the saved layout{judged}"
     else:
-        summary = "no table and no bundle data to compare (see not_compared)"
+        summary = f"{none} and no bundle data to compare" + (" (see not_compared)" if not_compared else "")
+    if without_rows:
+        summary += f"; {len(without_rows)} BOM tables print no rows"
     report["summary"] = summary
     if not_compared:
         report["not_compared"] = list(dict.fromkeys(not_compared))[:LIST_LIMIT]

@@ -45,6 +45,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers import expat
 
 CHUNK_COMPRESSED = 1
 CHUNK_HIGH_COMPRESSION = 2
@@ -233,9 +234,20 @@ def read_drawing_xml(path: Path) -> bytes:
     return decode_stream(path.read_bytes())
 
 
+def _check_document(xml: str) -> None:
+    """Raise unless the text is one well-formed drawing with pages."""
+    expat.ParserCreate().Parse(xml, True)
+    root = re.search(r"<([A-Za-z_][\w.:-]*)", xml)
+    if root is None or root.group(1) != "Document":
+        raise ValueError(f"its XML is a {root.group(1) if root else 'text'}, not a Document")
+    if "<Pages>" not in xml:
+        raise ValueError("it has no pages")
+
+
 # --- document model -------------------------------------------------------
 
 UNITS_PER_MM = 96.0 / 25.4
+INT32_MAX = 2**31 - 1  # the integer members of Altium's contracts are Int32
 XSI = "http://www.w3.org/2001/XMLSchema-instance"
 # HarnessComponentViewData.ViewSide (BoardAssemblyViewSide, stored as int);
 # projections store BoardAssemblyProjectionSide by name.
@@ -482,8 +494,11 @@ class DrawingItem:
         if self.type == "Note":
             elements = next((c for c in e if _local(c.tag) == "Elements"), None)
             if elements is not None:
-                out["notes"] = [_child_text(n, "Text") or "" for n in elements
-                                if _local(n.tag) == "NoteElement"]
+                found = [n for n in elements if _local(n.tag) == "NoteElement"]
+                out["notes"] = [_child_text(n, "Text") or "" for n in found]
+                first = (notes or {}).get(_child_text(found[0], "Id") or "") if found else None
+                if first:  # the number printed at the note's first element
+                    out["first_number"] = first["number"]
         if self.type == "Callout":
             sources = [_source_summary(s, notes or {}) for s in _callout_sources(e)]
             anchors = _children(e, "TargetAnchors", "Anchors") or [
@@ -520,7 +535,11 @@ class HarnessDrawing:
 
     def __init__(self, path: Path):
         self.path = path
-        self.xml = read_drawing_xml(path).decode("utf-8")
+        try:
+            self.xml = read_drawing_xml(path).decode("utf-8")
+            _check_document(self.xml)
+        except (ValueError, IndexError, expat.ExpatError) as e:
+            raise ValueError(f"{path.name} is not a readable Draftsman drawing: {e}") from None
         self.changed = False
 
     # pages and items are re-derived from the text after every edit
@@ -578,24 +597,52 @@ class HarnessDrawing:
                 pos = end
         return out
 
+    def _notes_in_order(self) -> list[DrawingItem]:
+        """The notes as Altium counts through them (NoteNumberingService): page
+        by page, left to right then top down; NotesOrder 1: top down first."""
+        import harness_drawing_info as info
+
+        options = info.section(self.xml, info.sections(self.xml), "DocumentOptions")
+        down_first = options is not None and _child_text(options, "NotesOrder") == "1"
+
+        def place(item: DrawingItem) -> tuple:
+            x, y, *_ = item.box() or (0.0, 0.0)
+            return item.page, *((-y, x) if down_first else (x, -y)), int(item.id)
+
+        return sorted((i for i in self.items() if i.type == "Note"), key=place)
+
     def note_elements(self) -> dict[str, dict]:
-        """{note element id: {item_id, index (1-based), text}} of every note."""
+        """{note element id: {item_id, index (1-based, in its note), number (as
+        printed: counted through all notes of the drawing), text}}."""
         out = {}
-        for item in self.items():
-            if item.type != "Note":
-                continue
+        number = 0
+        for item in self._notes_in_order():
             elements = [
                 n for n in _children(item.element, "Elements")
                 if _local(n.tag) == "NoteElement"
             ]
             for index, n in enumerate(elements, 1):
+                number += 1
                 out[_child_text(n, "Id") or ""] = {
                     "item_id": item.id,
                     "index": index,
+                    "number": number,
                     "text": _child_text(n, "Text") or "",
                 }
         out.pop("", None)
         return out
+
+    def callout_numbers(self) -> dict[tuple[str, str], int]:
+        """{(callout id, note element id): the note number it prints}."""
+        if "<SourceTypeV2>1<" not in self.xml and "<SourceType>NoteItem<" not in self.xml:
+            return {}
+        notes = self.note_elements()
+        return {
+            (item.id, ref): notes[ref]["number"]
+            for item in self.items() if item.type == "Callout"
+            for source in _callout_sources(item.element) if _callout_type(source) == "note_item"
+            if (ref := _child_text(source, "NoteElementId") or "") in notes
+        }
 
     def item(self, item_id: str | int) -> DrawingItem:
         found = [i for i in self.items() if i.id == str(item_id)]
@@ -1504,9 +1551,9 @@ def _op_set_component_view(doc: HarnessDrawing, op: dict) -> dict:
 
 def _set_scale(doc: HarnessDrawing, item: DrawingItem, value) -> str | float:
     # EffectiveScaleValue: UseCustomScale ? CustomScale : Numenator / Denominator
-    scale = float(value)
-    if scale <= 0:
-        raise DrawingEditError(f"scale must be positive: {scale}")
+    scale = _float(str(value))
+    if scale is None or not 0.0001 <= scale < 10000:
+        raise DrawingEditError(f"scale must be a number from 0.0001 to 10000: {value!r}")
     num, den = (round(scale), 1) if scale >= 1 else (1, round(1 / scale))
     exact = abs(num / den - scale) < 1e-9
     if exact:
@@ -1518,10 +1565,11 @@ def _set_scale(doc: HarnessDrawing, item: DrawingItem, value) -> str | float:
 
 
 def _op_set_view_scale(doc: HarnessDrawing, op: dict) -> dict:
-    """Scale of any view (layout, wiring diagram, component): e.g. 2 (2:1),
-    0.5 (1:2), 0.75 (custom)."""
+    """Scale of any view (layout, wiring diagram, component, detail): e.g. 2
+    (2:1), 0.5 (1:2), 0.75 (custom)."""
     item = doc.item(op.get("item_id"))
-    if item.type not in _VIEW_TYPES:
+    # every view kind keeps its scale in the same members (BoardViewBaseData)
+    if item.type not in _VIEW_TYPES and _child_text(item.element, "UseCustomScale") is None:
         raise DrawingEditError(f"item {item.id} is a {item.type}, not a view")
     if op.get("scale") is None:
         raise DrawingEditError("scale is required")
@@ -1921,8 +1969,11 @@ def _renew_page_group(doc: HarnessDrawing, text: str) -> tuple[str, dict[str, st
     copy from another drawing must not join an unrelated group here."""
     pattern = _ref_re("PageGroupId")
     taken = {int(m.group(2)) for m in pattern.finditer(doc.xml)} - {0}
+    free = max(taken, default=0) + 1
+    if free > INT32_MAX:
+        free = next(n for n in range(1, INT32_MAX) if n not in taken)
     mapping = {
-        m.group(2): str(max(taken) + 1)
+        m.group(2): str(free)
         for m in pattern.finditer(text)
         if int(m.group(2)) in taken
     }
@@ -2233,29 +2284,13 @@ def _op_add_text(doc: HarnessDrawing, op: dict) -> dict:
     }
 
 
-def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
-    """A callout with custom text on a component view, snapped to a point of its
-    projection: point_mm [x, y] in the projection frame (the frame of
-    set_component_projection, mm, y up), leader_mm [dx, dy] the text's offset
-    on the page from that point (mm, y up). Draftsman keeps the callout on the
-    point when the view moves or is rescaled (it stores the snap)."""
-    view = doc.item(op.get("item_id"))
-    if view.type != "HarnessComponentViewData":
-        raise DrawingEditError(f"item {view.id} is a {view.type}, not a component view")
-    text = str(op.get("text", "")).strip()
-    if not text:
-        raise DrawingEditError("text is required")
-    point = op.get("point_mm")
-    leader = op.get("leader_mm", [10, 10])
-    if not (isinstance(point, (list, tuple)) and len(point) == 2):
-        raise DrawingEditError("point_mm is [x, y] in the projection frame (mm)")
-    designator = _child_text(view.element, "Designator") or ""
-    page_x, page_y, sx, sy = _projection_point_on_page(doc, view, point)
-    lx, ly = _units(float(leader[0])), _units(float(leader[1]))
-    ids = [int(i.id) for i in doc.items()] + [int(p["id"]) for p in doc.pages()]
-    new_id = str(max(ids) + 1)
+def _callout_anchor(
+    view_id: str, designator: str, page_x: float, page_y: float, sx: float, sy: float
+) -> str:
+    """A snap to a point of a component view's projection (page point, and the
+    point as stored: _projection_point_on_page)."""
     snap_id = f"GI|{designator}|Point: {_snap_number(sx)}, {_snap_number(sy)}"
-    anchor = (
+    return (
         "<AnchorType>Snap</AnchorType><AnchorType2>Snap</AnchorType2>"
         "<AnchorTypeV3>2</AnchorTypeV3>"
         f"<ContentPoint><X>{_fmt(page_x)}</X><Y>{_fmt(page_y)}</Y></ContentPoint>"
@@ -2269,20 +2304,36 @@ def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
         "<SnapDesignationDataV2>0</SnapDesignationDataV2>"
         f"<SnapId>{_escape(snap_id)}</SnapId><SnapIdV2>{_escape(snap_id)}</SnapIdV2>"
         "<SnapPointOffset><X>0</X><Y>0</Y></SnapPointOffset>"
-        f"<SnapTargetItemId>{view.id}</SnapTargetItemId>"
+        f"<SnapTargetItemId>{view_id}</SnapTargetItemId>"
     )
-    source = (
-        "<CalloutSource><BorderStyle>Underline</BorderStyle>"
-        "<BorderStyleV2>4</BorderStyleV2><ComponentParameter><BomColumnType>"
-        "Designator</BomColumnType><BomColumnTypeV2>2</BomColumnTypeV2><DataType>0"
-        '</DataType><ParameterSource i:nil="true"/><ParameterSourceV2 i:nil="true"/>'
-        f"<SchematicParameter/></ComponentParameter><CustomText>{_escape(text)}"
-        f"</CustomText><NoteElementId>{uuid.uuid4().hex}</NoteElementId>"
-        "<SourceType>CustomText</SourceType><SourceTypeV2>0</SourceTypeV2>"
-        "<SymbolReference>0.5</SymbolReference><TextAboveLine/>"
-        "<TextAboveReference>0.5</TextAboveReference><TextBelowLine/>"
-        "<TextBelowReference>0.5</TextBelowReference></CalloutSource>"
-    )
+
+
+def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
+    """A callout on a component view (text, or sources: harness_drawing_notes),
+    snapped to a point of its projection: point_mm [x, y] in the frame of
+    set_component_projection (mm, y up), leader_mm [dx, dy] the text's offset
+    on the page from that point (mm, y up). Draftsman keeps the callout on the
+    point when the view moves or is rescaled (it stores the snap)."""
+    view = doc.item(op.get("item_id"))
+    if view.type != "HarnessComponentViewData":
+        raise DrawingEditError(f"item {view.id} is a {view.type}, not a component view")
+    from harness_drawing_notes import callout_sources
+
+    designator = _child_text(view.element, "Designator") or ""
+    shown, notes = callout_sources(doc, op, designator)
+    leader = op.get("leader_mm", [10, 10])
+    placed = []
+    for source in shown:
+        point = source["point_mm"]
+        if not (isinstance(point, (list, tuple)) and len(point) == 2):
+            raise DrawingEditError("point_mm is [x, y] in the projection frame (mm)")
+        placed.append(_projection_point_on_page(doc, view, point))
+    page_x, page_y = placed[0][:2]
+    lx, ly = _units(float(leader[0])), _units(float(leader[1]))
+    ids = [int(i.id) for i in doc.items()] + [int(p["id"]) for p in doc.pages()]
+    new_id = str(max(ids) + 1)
+    anchors = [_callout_anchor(view.id, designator, *p) for p in placed]
+    sources = [s["xml"] for s in shown]
     _ensure_arrow_style(doc)
     elbow = "Left" if float(leader[0]) < 0 else "Right"
     item = (
@@ -2299,24 +2350,26 @@ def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
         "<FontStyleId>1</FontStyleId><ForegroundTextColor><A>255</A><B>0</B><G>0</G>"
         f"<R>192</R></ForegroundTextColor><Leader><X>{_fmt(lx)}</X><Y>{_fmt(ly)}</Y>"
         "</Leader><LineStyleId>2</LineStyleId><Prefix/>"
-        f"<Sources>{source}</Sources><Symbol>0</Symbol>"
+        f"<Sources>{sources[0]}</Sources><Symbol>0</Symbol>"
         "<SymbolContour>false</SymbolContour><SymbolReference>0.5</SymbolReference>"
-        f"<TargetAnchor>{anchor}</TargetAnchor><TargetAnchors><Anchors>"
-        f"<DimensionAnchor>{anchor}</DimensionAnchor></Anchors>"
-        f"<Sources>{source}</Sources></TargetAnchors>"
+        f"<TargetAnchor>{anchors[0]}</TargetAnchor><TargetAnchors><Anchors>"
+        + "".join(f"<DimensionAnchor>{a}</DimensionAnchor>" for a in anchors)
+        + f"</Anchors><Sources>{''.join(sources)}</Sources></TargetAnchors>"
         "<UseDocumentFont>true</UseDocumentFont></Item>"
     )
     page = next(p for p in doc.pages() if p["index"] == view.page)
     items = _child_span(doc.xml, page["start"], page["end"], "Items")
     close = items[1] - len("</Items>")
     doc._replace(close, close, item)
-    return {
-        "item_id": view.id,
-        "new_item_id": new_id,
-        "text": text,
-        "x_mm": _mm(page_x),
-        "y_mm": _mm(page_y),
-    }
+    out: dict = {"item_id": view.id, "new_item_id": new_id}
+    if "text" in shown[0]:
+        out["text"] = shown[0]["text"]
+    out.update({"x_mm": _mm(page_x), "y_mm": _mm(page_y)})
+    if op.get("sources"):
+        out["sources"] = [s["type"] for s in shown]
+    if notes:
+        out["notes"] = list(dict.fromkeys(notes))
+    return out
 
 
 # What a table's "format" is: the column set, order, visibility and sorting.
@@ -2440,8 +2493,8 @@ def _note_element_spans(doc: HarnessDrawing, item: DrawingItem) -> list[tuple[in
 
 
 def _op_set_note_text(doc: HarnessDrawing, op: dict) -> dict:
-    """The text of a note's numbered element (index 1-based, as Draftsman
-    numbers them)."""
+    """The text of a note's numbered element (index 1-based within the note;
+    the printed number counts through all notes)."""
     item = doc.item(op.get("item_id"))
     if item.type != "Note":
         raise DrawingEditError(f"item {item.id} is a {item.type}; set_note_text edits notes")
@@ -2539,17 +2592,40 @@ OPERATIONS = {
 }
 
 
+def _all_operations() -> dict:
+    """OPERATIONS and those of the modules built on this one."""
+    from harness_drawing_document import OPERATIONS as document_operations
+    from harness_drawing_notes import OPERATIONS as note_operations
+    from harness_drawing_tables import OPERATIONS as table_operations
+
+    return {**OPERATIONS, **table_operations, **document_operations, **note_operations}
+
+
+# operations after which Altium may number the note elements anew
+_RENUMBERING = ("edit_note_element", "move_item", "copy_item", "delete_item")
+
+
 def apply_operations(doc: HarnessDrawing, operations: list) -> list[dict]:
     """Apply operations in order; raises DrawingEditError on the first failure."""
     results = []
+    known = _all_operations()
     for n, op in enumerate(operations, 1):
-        if not isinstance(op, dict) or op.get("op") not in OPERATIONS:
+        if not isinstance(op, dict) or op.get("op") not in known:
             raise DrawingEditError(
-                f"operation {n}: op must be one of {sorted(OPERATIONS)}: {op!r}"
+                f"operation {n}: op must be one of {sorted(known)}: {op!r}"
             )
+        was = doc.callout_numbers() if op["op"] in _RENUMBERING else {}
         try:
-            result = OPERATIONS[op["op"]](doc, op)
+            result = known[op["op"]](doc, op)
         except DrawingEditError as e:
             raise DrawingEditError(f"operation {n} ({op['op']}): {e}") from None
+        now = doc.callout_numbers() if was else {}
+        renumbered = [
+            {"item_id": key[0], "was": number, "now": now[key]}
+            for key, number in was.items()
+            if now.get(key, number) != number
+        ]
+        if renumbered:
+            result["renumbered_callouts"] = renumbered
         results.append({"op": op["op"], **result})
     return results
