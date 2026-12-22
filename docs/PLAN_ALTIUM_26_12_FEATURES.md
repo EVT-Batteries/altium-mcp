@@ -143,8 +143,8 @@ continues from it.
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | open |
 | 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | open |
 | 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | open |
-| 3 | P14 | M5, M6 | `multiboard_tools.py`, `multiboard_document.pas` | Sonnet | Q10 | open |
-| 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | open |
+| 3 | P14 | M5, M6 | `multiboard_tools.py`, `multiboard_document.pas` | Sonnet | Q10 | blocked: both rows wait for probe Q10 |
+| 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | merged `3536b14` (file part), live open; output from scratch blocked on Q12 |
 
 A wave's packages run in parallel, P9b after P9. A wave starts when the one before is merged and
 its live tests are done or listed as blocked. A row marked *probe* is written only after its probe

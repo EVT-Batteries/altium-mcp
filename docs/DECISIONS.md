@@ -727,6 +727,14 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   says it is a BOM part. A cable replaces its wires and is as long as its longest wire, as in Altium.
 - **D75 `get_kit_bom` is not marked read-only (P9b)**: it can write a CSV, and clients may approve
   read-only tools unasked. It writes only to the path given and replaces only its own files.
+- **D76 A report stays on its BOM document (P15)**: a BOM output whose source is a BOM document and that
+  has no General item takes columns, grouping, sorting, filter and quantity from there; any BOM edit
+  would end that, so it is refused unless `replace_bom_document_settings`. Not taken: editing with a note.
+- **D77 Output job edits name every side effect (P15)**: a folder on a release managed container turns
+  release managed off (Altium ignores the folder otherwise); a variant for one output gives the others
+  the variant the file had. Refused: a variant when the scope comes from the project configuration, a file
+  name with one PDF per output. A column Altium does not know is refused unless `allow_unknown`: an
+  OutJob cannot list the parameters of a design.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

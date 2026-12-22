@@ -143,3 +143,27 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 1. `get_kit_bom(file_path=<.PrjMbd>, include_parts=true, csv_path=<new .csv outside the project>)`:
    success, `csv.rows` = lines + parts; **user**: accents and part numbers intact in Excel.
 2. The same call again: refused, the file exists. With `overwrite=true`: replaced.
+
+## Wave 3
+
+**P15, output job options (Q12).** Scratch copy of a project with a variant "V1"; OutJob with a BOM output
+(source: the project), two schematic prints, a PDF container Docs and a folder container Files. Each step
+is `edit_outjob`, then `run_output_jobs`; **user**: compare with the OutJob opened in Altium.
+
+1. `set_bom_columns` ["Designator", "Comment", "Quantity"], `set_bom_grouping` ["Comment"],
+   `set_bom_sorting` [{"column": "Designator", "descending": true}], `set_bom_options` format "csv",
+   quantity 3: the CSV has these columns, order, grouping and sorting.
+2. A BOM output without a General item, source the project: `set_bom_columns`, the CSV has those columns.
+   The same on a .BomDoc source: refused; with `replace_bom_document_settings` true the report matches the
+   list in the reply, not the BOM document.
+3. `set_bom_options` view "flat", then `template` <an Excel template> with format "excel_automation",
+   `not_fitted` true: as set.
+4. `set_output_order` Docs [print 2, print 1]: PDF pages in that order.
+5. `set_container` Docs `one_file_per_output` true: one PDF per output; note names and folder, all in
+   `files_written`. Then `pdf_a` "2b", `one_file_per_output` false: the PDF's properties show PDF/A-2b.
+6. `set_container` Files `timestamp_folder` true: a new stamped folder, not verified. Then false,
+   `name_files_by_output` true, `subfolder` "output_name": note where the files land.
+7. `set_container` Files `release_managed` true. On a release managed PDF container `add_container` with a
+   file name only stays managed; `set_container` folder "Out": the PDF lands in Out, managed is off, and
+   the result says so.
+8. `set_variant` "V1" for the file, then "" for one print: the others stay on V1.
