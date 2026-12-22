@@ -735,6 +735,16 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   the variant the file had. Refused: a variant when the scope comes from the project configuration, a file
   name with one PDF per output. A column Altium does not know is refused unless `allow_unknown`: an
   OutJob cannot list the parameters of a design.
+- **D78 Termination lengths (P11)**: a plain number is mm (not taken: mils, like coordinates). Lengths of
+  existing cavities and no-connects have an argument of their own, `termination_lengths` (not taken: a key
+  of `component_updates`), and go by the names the call leaves (not taken: refusing every call that also
+  renames). In a cavity without a crimp the length goes on the pin, with a warning: no output reads it.
+- **D79 A layout's length unit is guarded, not display only (P11)**: Altium compares typed with drawn bundle
+  lengths to 0.001 of the document's unit and drops a typed length that is closer. Such a unit is refused
+  and the bundles named. A wire Thickness without a unit is refused only while a segment view is shown.
+  Not taken: a warning alone.
+- **D80 Weave of a covering (P11)**: it is the type `braiding` drawn in the fill colour (decompiled code);
+  no `weave` option. The fill of files saved before covering types is reported as Altium loads it.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

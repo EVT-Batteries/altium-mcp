@@ -167,3 +167,35 @@ is `edit_outjob`, then `run_output_jobs`; **user**: compare with the OutJob open
    file name only stays managed; `set_container` folder "Out": the PDF lands in Out, managed is off, and
    the result says so.
 8. `set_variant` "V1" for the file, then "" for one print: the others stay on V1.
+
+**P11, strip lengths and layout style (new Pascal, never run: do it before these options touch a real
+document).** Renamed scratch copies, one call at a time, read the file after each. Wiring sheet: P1.1 with
+crimp T-1, P1.2 empty, P1.3 seal only, P1.4 empty, no-connect NC1. All through `add_harness_wiring`:
+
+1. `termination_lengths=[{"connector":"P1","pin":"1","strip_length":5},{"connector":"P1","pin":"2",
+   "pull_off_length":"0.2 in"},{"no_connect":"NC1","strip_length":"200 mil"}]`: 1968504 on the crimp only
+   (not its pin), 2000000 on pin 2 and on NC1. **User**: the panel shows 5 mm on the crimp.
+2. The same three with null: the parameters are gone, `success`.
+3. `[{"connector":"P1","pin":"3","strip_length":4}]`: 1574803 on the pin, warning "no crimp"; null: gone.
+4. `cavity_crimps=[{"connector":"P1","pin":"1","terminal":"T-1","strip_length":4}]`: 1574803 on the crimp;
+   again with null: none on crimp or pin.
+5. `no_connects=[{"x":3000,"y":2000,"name":"NC9","strip_length":4}]`: 1574803 on NC9; remove it with
+   `termination_lengths=[{"unique_id":"<NC9>","strip_length":null}]`.
+6. `designator_updates=[{"unique_id":"<NC1>","designator":"NC5"}]` with a length on NC5: set. Before the
+   rename, with a length on "NC1": refused, file date unchanged.
+7. `cavity_parts=[{"connector":"P1","pin":"1","part_number":""}]` with a strip length of 6 on P1.1:
+   2362205 on the pin. `clear_existing` with a length on NC5: refused, file date unchanged.
+
+Layout: COV1 on B1, label L1, B1 set by hand at least 5 mm off its drawn length. All through
+`edit_harness_layout`:
+
+8. COV1 `covering_type` "braiding", `fill_color` 192, `border_color` 255, `border` "medium", `transparent`
+   false, `component_kind` "standard_no_bom"; L1 `component_kind` "standard_no_bom": no problems, the braid
+   exactly RGB 192,0,0 with a bright red border, opaque, both gone from the BOM. `fill_color` 32768: green.
+9. Back: COV1 `border` "smallest", `transparent` true, both `component_kind` "standard": in the BOM again.
+10. New covering COV2 on B1 with `fill_color` 255: AreaColor=255.
+11. `length_unit` "in", `sheet_style` "A3": HarnessLengthUnit=3, SheetStyle=1, B1's length and manual flag
+    unchanged, lengths shown in inches. Then `length_unit` "mm" alone: key absent, sheet unchanged.
+12. A custom sheet size (**user** sets it), then `sheet_style` "A3": UseCustomSheet absent, SheetStyle=1.
+13. B1 set 0.5 mm off its drawn length, `length_unit` "m": refused, B1 named, file date unchanged.
+    **User**, optional: metres in the GUI, move CP1, save: B1 takes the drawn length (proves D79).
