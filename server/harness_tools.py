@@ -46,12 +46,14 @@ from csv_dblib import (
 from harness_flat_layout import FlatLayoutError, plan_flat_layout
 from harness_wire_side import DEFAULT_COLUMN as WIRE_SIDE_COLUMN
 from harness_wire_side import check_wire_sides, wire_sides_for
+import harness_sync
 from harness_layout import (
     build_layout_spec,
     compare_bundle_content,
     compare_wire_lengths,
     check_layout,
     check_wire_lengths,
+    embedded_models_warning,
     parse_ldrdoc,
     unrouted_reasons,
 )
@@ -1799,6 +1801,7 @@ async def edit_harness_layout(
         wires (list): Fixed total wire lengths, e.g. [{"designator": "W1", "length_mm": 520}];
             None returns the wire to the length of its bundle route. Altium shows a fixed
             length as length type "MCAD CoDesigner" and no longer follows bundle changes.
+            A jumper (both ends in one connection point) always ends as a user length.
         dry_run (bool): Only validate and return the spec records.
 
     Texts: every connector, connection point, bundle, covering and layout label takes
@@ -1909,7 +1912,8 @@ async def edit_harness_layout(
 
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
-             warnings, bundles, problems, unrouted_wires and newly_unrouted_wires;
+             warnings (also when the save dropped 3D models stored in the drawing),
+             bundles, problems, unrouted_wires and newly_unrouted_wires;
              view_only when Altium saved nothing because the project is view-only;
              pins_to_give_back (connection_points entries for a next call) when a split
              connector lost pins;
@@ -1990,6 +1994,7 @@ async def edit_harness_layout(
                 {"success": True, "views_rerendered": [], "note": "no empty physical view"}
             )
         return json.dumps({"success": False, "error": "nothing to change"})
+    models = embedded_models_warning(layout)
     lines = [_spec_line("DOCUMENT", str(doc_path))]
     records, desc_records = _split_description_records(spec["records"])
     if not records:
@@ -2010,7 +2015,7 @@ async def edit_harness_layout(
                 **({"after_reload_records": [_spec_line(*r) for r in spec["after_reload_records"]]}
                    if spec.get("after_reload_records") else {}),
                 **({"pin_memory": memory} if memory else {}),
-                "warnings": spec["warnings"],
+                "warnings": [*spec["warnings"], *([models] if models else [])],
                 "expect": spec["expect"],
                 **({"flat_layout": flat_report} if flat_report else {}),
             },
@@ -2179,6 +2184,9 @@ async def edit_harness_layout(
         except Exception as e:  # noqa: BLE001 - report, never fail the write
             result.setdefault("warnings", []).append(f"not verified: {e}")
         else:
+            models = embedded_models_warning(layout, after)
+            if models:
+                result.setdefault("warnings", []).append(models)
             problems, found = check_layout(after, spec["expect"], before=layout)
             result["bundles"] = found
             # The routes reported come from the saved file: check them against
@@ -2373,13 +2381,23 @@ async def check_harness_bundles(ctx: Context, document_path: str) -> str:
              and mismatches ("bundle B3: Altium also routes W7", "wire W2: route
              length 410.5 mm, Altium 398.2 mm"); note when Altium holds unsaved
              changes (then the saved file was compared with Altium's memory).
+             out_of_date: whether the saved drawing still matches the wiring diagrams
+             (see get_harness_data; it does not change matches).
     """
     path = Path(document_path)
     if path.suffix.lower() != ".ldrdoc" or not path.is_file():
         return json.dumps({"success": False, "error": f"not a saved .LdrDoc: {document_path}"})
     layout = parse_ldrdoc(path)
     check = await _altium_bundle_check(path, layout)
-    return json.dumps({"success": bool(check.get("checked")), **check}, indent=2)
+    return json.dumps(
+        {
+            "success": bool(check.get("checked")),
+            **check,
+            "out_of_date": harness_sync.out_of_date(path, layout),
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
 
 
 DESCRIPTION_VOLATILE_WARNING = (
@@ -4068,8 +4086,20 @@ async def get_harness_data(
     those it holds, per connector ("2:1" = pin 1 of part 2, where parts share a designator;
     dead_pin_ids: held ids of pins that no longer exist). A connector split over several
     points lists them in connection_points (connection_point is then one of them);
-    unassigned_pins are held by none, pins_on_several_points by more than one. Edit it with
-    edit_harness_layout.
+    unassigned_pins are held by none, pins_on_several_points by more than one. A wire with
+    jumper true starts and ends at one connection point: Altium gives it a user length. A
+    cable's length is its longest wire's. Edit it with edit_harness_layout.
+
+    out_of_date (layout) tells whether the drawing still matches its project's saved wiring
+    diagrams, by the rules of Altium's own import: up_to_date (null with a reason when it
+    cannot be told), counts per kind (added / removed / updated by an import), the first
+    changes with their differences ("part: A -> B": layout -> wiring diagrams),
+    connection_points_to_remove with their connector, and connectors_with_renewed_pins:
+    their pins lack the id of their original or the parameter naming their crimp, as
+    after a view was rendered in the drawing; not counted in up_to_date, but an import
+    updates them. Bring it up to date with import_harness_changes.
+    embedded_3d_models counts the 3D models stored in the drawing; when there are any,
+    warnings says that a save may drop them.
 
     Both document types also list the graphics the sheet owns, each with its unique_id
     (what remove_objects / note_updates / move_objects / delete address): notes (text,
@@ -4156,6 +4186,10 @@ async def get_harness_data(
             data = parse_prjhar(p)
         elif p.suffix.lower() == ".ldrdoc":
             data = parse_ldrdoc(p)
+            data["out_of_date"] = harness_sync.out_of_date(p, data)
+            models = embedded_models_warning(data)
+            if models:
+                data["warnings"] = [models]
             if designators:
                 wanted = set(designators)
                 data["connectors"] = [
@@ -4189,6 +4223,7 @@ async def get_harness_data(
                         "routed_length": w["routed_length"],
                         "length": w.get("length"),
                         "length_type": w.get("length_type"),
+                        **({"jumper": True} if w.get("jumper") else {}),
                     }
                     for w in data["wires"]
                 ]
@@ -4276,6 +4311,11 @@ async def get_harness_data(
             keep = set(fields) | {"file_path", "summary", "units", "length_check"}
             if data.get("texts_at_origin"):
                 keep.add("texts_at_origin")  # a warning: kept whatever fields asks for
+            if data.get("warnings"):
+                keep.add("warnings")
+            sync = data.get("out_of_date") or {}
+            if sync.get("up_to_date") is False or sync.get("connectors_with_renewed_pins"):
+                keep.add("out_of_date")
             if (data.get("wire_side_check") or {}).get("problems"):
                 keep.add("wire_side_check")
             if (data.get("closed_beta_objects") or {}).get("lost_on_save"):
@@ -4444,6 +4484,12 @@ def _layout_import_report(
         "wires_without_part": sorted(
             name for name, w in new.items() if not w.get("part_number")
         ),
+        "connection_points_removed": sorted(
+            cp["designator"] or cp["unique_id"]
+            for cp in before.get("connection_points", [])
+            if cp["unique_id"]
+            not in {c["unique_id"] for c in after.get("connection_points", [])}
+        ),
         "unrouted_wires": after["unrouted_wires"],
         "newly_unrouted_wires": sorted(
             set(after["unrouted_wires"]) - set(before["unrouted_wires"])
@@ -4455,6 +4501,22 @@ def _layout_import_report(
             if c.get("unassigned_pins")
         },
     }
+
+
+def _report_layout_changes(
+    doc: Path, before: harness_sync.Snapshot | None, entry: dict[str, Any]
+) -> None:
+    """Add "changes" to an import's entry: every synchronised object it added,
+    removed or updated, and in what (before: read_layout of the drawing before it)."""
+    after = harness_sync.read_layout(doc) if before is not None else None
+    if before is None or after is None:
+        return
+    try:
+        entry["changes"] = harness_sync.summarize(
+            harness_sync.compare_snapshots(before, after)
+        )
+    except Exception as e:  # noqa: BLE001 - the drawing is saved: keep the answer
+        entry["changes"] = {"error": f"not compared: {e!r}"}
 
 
 def _drawing_import_report(
@@ -4558,7 +4620,12 @@ async def import_harness_changes(
         designator, location_mils, show_name, what it holds; Altium gives each new
         connector a point of its own, offset from it, with its name shown, so place
         both with edit_harness_layout), connectors_removed / splices_removed,
+        connection_points_removed (Altium removes a connector's own point with it),
         wires_updated (part before / after), wires_added, wires_removed,
+        changes (all the import changed, cables, twists, shields, no-connects, cavity
+        parts and parameters included: counts per kind and the first ones with their
+        differences, "part: before -> after"), out_of_date (get_harness_data's: what
+        still differs from the saved wiring diagrams, a warning),
         wires_without_part, unrouted_wires, newly_unrouted_wires, unassigned_pins,
         pin_repair and, when a shown physical view stores a picture without its part,
         empty_physical_views / newly_empty_physical_views (the import re-rendered it
@@ -4634,6 +4701,7 @@ async def import_harness_changes(
         except Exception as e:  # noqa: BLE001 - report per document
             entry.update(success=False, error=f"could not read the saved file: {e}")
             continue
+        synced_before = harness_sync.read_layout(doc) if is_layout else None
         run = await _run_harness_import(
             doc, before if is_layout else None, reload_project
         )
@@ -4646,6 +4714,13 @@ async def import_harness_changes(
             entry["sync_gaps"] = run["sync_gaps"]
         if entry.get("success") and entry.get("changed"):
             await _report_harness_import(ctx, doc, is_layout, before, entry)
+            _report_layout_changes(doc, synced_before, entry)
+        if is_layout and entry.get("saved"):
+            entry["out_of_date"] = harness_sync.out_of_date(doc)
+            if entry["out_of_date"]["up_to_date"] is False:
+                entry.setdefault("warnings", []).append(
+                    "the saved layout still differs from the wiring diagrams: see out_of_date"
+                )
         if opened.get("success") and not opened.get("was_open"):
             closed = await _multiboard_document("close", doc)
             entry["closed"] = bool(
@@ -5143,6 +5218,9 @@ async def _report_harness_import(
         after = parse_ldrdoc(doc)
     entry.update(_layout_import_report(before, after))
     entry.update(_empty_views_report(before, after))
+    models = embedded_models_warning(before, after)
+    if models:
+        entry.setdefault("warnings", []).append(models)
     entry["bundle_check"] = await _altium_bundle_check(doc, after)
     # connectors the import placed (or left) with their wire side away from their
     # bundle: reported, to be turned with edit_harness_layout

@@ -10,7 +10,8 @@ wire lengths from the bundle lengths.
 Record types (Altium 26.7 to 26.12, FileHeader stream; API ObjectId in brackets):
   106 connector (81), 113 pin (88), 109 layout label (84),
   110 connection point (85), 111 bundle (86), 115 wire, 116 splice,
-  120 no-connect, 122 twist, 128 covering (104). Altium 26.12 adds records
+  120 no-connect, 121 shield, 122 twist, 124 cable, 128 covering (104).
+  Altium 26.12 adds records
   that are not read here: 139-144 cavity library objects, 145 / 146 bundle
   segment view and its items, 147 connection table, 149-152 dynamic symbols
   and generic components.
@@ -96,7 +97,7 @@ SYNCED_OBJECTS = {
     "120": "no_connects",
     "121": "shields",
     "122": "twists",
-    "127": "cables",
+    "124": "cables",
 }
 # Text names stored differently on disk: file name -> script name
 TEXT_NAMES_ON_DISK = {"LengthParameter": "Length"}
@@ -330,6 +331,84 @@ def _wire_length(wire: dict[str, Any], routed: int | None) -> dict[str, float] |
     return {"mils": value / COORD_PER_MIL, "mm": coord_to_mm(value)}
 
 
+def _set_jumper_length(wire: dict[str, Any]) -> None:
+    """A routed wire whose route starts and ends at one connection point: Altium
+    turns it into a user length when it builds the bundle content, copying the
+    length it had (HarnessBundleSubLineContent.BundlesRoute,
+    SchHarnessWireData.SetLengthType): the route's without the offset, or the
+    fixed one."""
+    kind = wire["length_type"]
+    wire["length_type_in_file"] = kind
+    wire["length_type"] = "user"
+    if kind == "calculated":
+        wire["length"] = dict(wire["routed_length"])
+
+
+NO_MODEL = "00000000-0000-0000-0000-000000000000"
+
+
+def _embedded_models(records: list[dict[str, str]]) -> dict[str, Any]:
+    """The 3D models the drawing stores (stream 'Files', named by the ModelFileId
+    of each picture parameter) and the connectors / connection points they show."""
+    models: set[str] = set()
+    owners: set[int] = set()
+    for props in records:
+        if props.get("IsImageParameter") != "T" or "OwnerIndex" not in props:
+            continue
+        for part in _text(props, "Text").split("|"):
+            key, _, value = part.partition("=")
+            if key == "ModelFileId" and value and value != NO_MODEL:
+                models.add(value.lower())
+                owner = int(props["OwnerIndex"])
+                while "OwnerIndex" in records[owner]:
+                    owner = int(records[owner]["OwnerIndex"])
+                owners.add(owner)
+    names = {
+        _text(props, "Text") or "?"
+        for props in records
+        if props.get("RECORD") == "34"
+        and props.get("Name") == "Designator"
+        and int(props.get("OwnerIndex", -1)) in owners
+    } if owners else set()
+    return {"count": len(models), "of": sorted(names)}
+
+
+def embedded_models_warning(
+    before: dict[str, Any], after: dict[str, Any] | None = None
+) -> str | None:
+    """A warning about the 3D models stored in a layout drawing (parse_ldrdoc
+    output): before a save, that Altium may drop them; with the drawing read back
+    after the save, how many it dropped. None when there is nothing to say."""
+    had = (before.get("embedded_3d_models") or {}).get("count", 0)
+    if not had:
+        return None
+    option = "the option HarnessDesign.Embed3DModel"
+    if after is None:
+        return (
+            f"the drawing stores {had} embedded 3D model{'s' if had > 1 else ''}: Altium "
+            f"drops them at any save while {option} is off on this computer"
+        )
+    left = (after.get("embedded_3d_models") or {}).get("count", 0)
+    if left >= had:
+        return None
+    return (
+        f"the save dropped {had - left} of {had} embedded 3D models: {option} is off "
+        "on this computer. Turn it on and save the drawing in Altium to store them again"
+    )
+
+
+def _cable_length(wires: list[dict[str, Any]]) -> tuple[dict[str, float] | None, str]:
+    """(length, length type) of a cable: its longest wire, offset included, and
+    its wires' common type, else user (HarnessBundleSubCableContent). No length
+    when one of its wires has none."""
+    kinds = {w["length_type"] for w in wires}
+    kind = kinds.pop() if len(kinds) == 1 else "user"
+    lengths = [w["length"] for w in wires]
+    if not lengths or None in lengths:
+        return None, kind
+    return dict(max(lengths, key=lambda length: length["mils"])), kind
+
+
 def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     """Layout drawing objects of a saved .LdrDoc.
 
@@ -339,6 +418,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     Bundle), splice neighbours, twist / shield partners and cables included.
     An unrouted wire carries an "unrouted_reason". Bundles list their
     "wires" and "cables" (Altium lists a routed cable instead of its wires).
+    A "jumper" (route within one connection point) has length_type "user", as
+    Altium makes it; length_type_in_file is what the file stores. A cable's
+    "length" is its longest wire's.
     A connection point's "pins" are those it holds of each connector. Keys
     starting with "_" are for build_layout_spec, not for a tool's answer.
     """
@@ -815,6 +897,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         w["via_bundles"] = bundle_names(via)
         route = routing["routes"].get(uid)
         routes[idx] = [bundle_by_uid[b] for b in route.bundles] if route else None
+        held = [set(routing["holders"].get(w[k], ())) for k in ("end1_uid", "end2_uid")]
+        if route.src == route.dst if route else len(held[0]) == 1 and held[0] == held[1]:
+            w["jumper"] = True
         if route is not None:
             continue
         loose = [e for e, u in ((end1, w["end1_uid"]), (end2, w["end2_uid"]))
@@ -823,6 +908,10 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         if loose and uid not in routing["possible"]:
             w["unrouted_reason"] = (
                 f"held by no connection point: {', '.join(loose)}"
+            )
+        elif uid not in routing["possible"] and w.get("jumper"):
+            w["unrouted_reason"] = (
+                "a jumper within one connection point, which has no bundle to run through"
             )
         elif uid not in routing["possible"]:
             w["unrouted_reason"] = "no bundle path joins the connection points of its ends"
@@ -867,6 +956,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         total = sum(round(b["length"]["mils"] * COORD_PER_MIL) for b in route)
         w["routed_length"] = {"mils": total / COORD_PER_MIL, "mm": coord_to_mm(total)}
         w["length"] = _wire_length(w, total)
+        if w.get("jumper"):
+            _set_jumper_length(w)
         for b in route:
             b["wires"].append(w["designator"])
     # Cables: Altium lists a routed cable in its bundles instead of its wires
@@ -874,6 +965,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         b["cables"] = []
     # All objects of one designator are one cable (case ignored), whose line
     # carries the id of one of them
+    wire_by_uid = {w["unique_id"]: w for w in wires.values()}
     cable_lines = {
         s["designator"].lower(): routing["lines"][s["unique_id"]]
         for s in synced_kind["cables"]
@@ -884,6 +976,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         route = routing["routes"].get(line.id) if line is not None else None
         s["route"] = (
             [bundle_by_uid[b]["designator"] or b for b in route.bundles] if route else None
+        )
+        s["length"], s["length_type"] = _cable_length(
+            [wire_by_uid[u] for u in line.wire_uids] if line is not None else []
         )
         if route:
             for b in route.bundles:
@@ -959,6 +1054,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         "wires": by_des(wires.values()),
         "unrouted_wires": sorted(unrouted),
         "empty_physical_views": empty_physical_views(connectors.values()),
+        "embedded_3d_models": _embedded_models(records),
         "texts_at_origin": texts_at_origin(
             connectors.values(),
             cps.values(),
@@ -2333,6 +2429,12 @@ def build_layout_spec(
                     f"{coord_to_mm(2**31 - 1):.0f}"
                 )
                 continue
+        if coord == 0 and wire.get("jumper"):
+            warnings.append(
+                f"wire '{des}' is a jumper (both ends in one connection point): Altium "
+                "turns its calculated length into a user length, which no longer "
+                "follows the bundle"
+            )
         wire_records.append(["WIRELEN", wire["unique_id"], coord])
         expect_lengths[des] = None if coord == 0 else coord_to_mm(coord)
 
@@ -2555,6 +2657,19 @@ def check_layout(
         w = wires.get(des)
         if w is None:
             problems.append(f"wire {des}: not in the saved drawing")
+        elif w.get("jumper"):
+            # Altium may already have turned the length set into a user length
+            kind = w.get("length_type_in_file", w["length_type"])
+            length, routed = w.get("length"), w.get("routed_length")
+            if mm is None and kind == "mcad":
+                problems.append(f"wire {des}: length is still {kind}")
+            elif mm is None and length and routed and abs(length["mm"] - routed["mm"]) > 0.01:
+                problems.append(
+                    f"wire {des}: length is still {length['mm']} mm, its bundle route is "
+                    f"{routed['mm']} mm"
+                )
+            elif mm is not None and abs(((w["length"] or {}).get("mm") or 0) - mm) > 0.01:
+                problems.append(f"wire {des}: length not set to {mm} mm")
         elif mm is None and w["length_type"] != "calculated":
             problems.append(f"wire {des}: length is still {w['length_type']}")
         elif mm is not None and (

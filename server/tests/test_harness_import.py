@@ -15,8 +15,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import harness_tools
+from harness_fixture import write_wirdoc
+from layout_fixture import harness
 
 
 def _layout(part="", unassigned=(), unrouted=()):
@@ -292,6 +295,58 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             str(self.layout.resolve()),
         )
         self.assertIn(str(self.layout.resolve()), self.mock_script.await_args.args[1])
+
+    async def import_over_files(self, saved):
+        """Import with real files: the wiring diagram has another cable part, no J2 and no W1;
+        Altium's save writes the layout drawing saved."""
+        wiring = harness()
+        wiring.find("C1")["DesignItemId"] = "CABLE-B"
+        wiring.remove("J2", "W1")
+        write_wirdoc(self.layout.parent / "Test.WirDoc", wiring.records)
+        write_wirdoc(self.layout, harness(layout=True).records)
+        self.mock_bridge.side_effect = [_opened()]
+
+        async def script(ctx, text, timeout_seconds):
+            if "RunProcess" in text:
+                return IMPORTED
+            write_wirdoc(self.layout, saved.records)
+            return SAVED
+
+        self.mock_script.side_effect = script
+        with patch("harness_tools.edit_harness_layout",
+                   AsyncMock(return_value=json.dumps({"success": True, "saved": True}))):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+        return data["documents"][0]
+
+    async def test_import_names_every_change_and_ends_up_to_date(self):
+        saved = harness(layout=True)
+        saved.find("C1")["DesignItemId"] = "CABLE-B"
+        saved.remove("J2", "W1")
+        doc = await self.import_over_files(saved)
+        self.assertEqual(
+            doc["changes"]["counts"], {"connectors": {"removed": 1}, "wires": {"removed": 1}, "cables": {"updated": 1}},
+        )
+        self.assertEqual(
+            doc["out_of_date"], {"up_to_date": True, "project": "Test.PrjHar"}
+        )
+        self.assertNotIn("out_of_date", " ".join(doc.get("warnings", [])))
+
+    async def test_what_an_import_left_out_is_a_warning(self):
+        saved = harness(layout=True)
+        saved.remove("J2", "W1")
+        doc = await self.import_over_files(saved)
+        self.assertEqual(doc["out_of_date"]["counts"], {"cables": {"updated": 1}})
+        self.assertIn("out_of_date", " ".join(doc["warnings"]))
+
+    def test_connection_points_an_import_removed_are_named(self):
+        def layout(*points):
+            return {**_layout(), "connection_points": [
+                {"designator": name, "unique_id": uid} for name, uid in points
+            ]}
+        report = harness_tools._layout_import_report(
+            layout(("CP1", "A"), ("CP2", "B"), ("", "C")), layout(("CP9", "A"))
+        )
+        self.assertEqual(report["connection_points_removed"], ["C", "CP2"])
 
     async def test_layout_import_repairs_unassigned_pins(self):
         self.mock_bridge.side_effect = [_opened()]

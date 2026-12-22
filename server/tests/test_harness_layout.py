@@ -1176,13 +1176,199 @@ class TestAssignedBundleRouting(unittest.TestCase):
 
     def test_wire_without_assignment_follows_its_cable(self):
         cable = {
-            "RECORD": "127", "UniqueID": "UCB1", "Designator": "CB1",
+            "RECORD": "124", "UniqueID": "UCB1", "Designator": "CB1",
             "ConnectedWiresUniqueIdsCount": "1", "ConnectedWireUniqueId1": "UW1",
             "BundlesToGoThroughUniqueIdsCount": "1", "BundleToGoThroughUniqueId1": "UB7",
         }
         layout, wires = self.parse(extra=[cable])
         self.assertEqual(wires["W1"]["route"], ["UB6", "UB7"])
         self.assertEqual(layout["cables"][0]["via_bundles"], ["UB7"])
+
+
+class TestJumperAndCableLengths(unittest.TestCase):
+    """A jumper (route starting and ending at one connection point) has user
+    length in Altium; a cable is as long as its longest wire."""
+
+    # J1.1 and J1.2 sit in UCPJ, J2.1 / J2.2 in UCP2; UB1 joins them (100 mils)
+    def parse(self, wires, extra=(), bundles=("UB1",)):
+        records = [
+            {"RECORD": "106", "UniqueID": "UJ1"},
+            {"RECORD": "113", "OwnerIndex": "0", "UniqueID": "UJ1P1", "Designator": "1"},
+            {"RECORD": "113", "OwnerIndex": "0", "UniqueID": "UJ1P2", "Designator": "2"},
+            {"RECORD": "106", "UniqueID": "UJ2"},
+            {"RECORD": "113", "OwnerIndex": "3", "UniqueID": "UJ2P1", "Designator": "1"},
+            {"RECORD": "113", "OwnerIndex": "3", "UniqueID": "UJ2P2", "Designator": "2"},
+            *_cp_records(("UCPJ", "UCP2"), {b: ("UCPJ", "UCP2") for b in bundles}),
+            *[
+                {"RECORD": "111", "UniqueID": b, "LengthLong": "1000000",
+                 "EndVertex1ConnectedObjectUniqueID": "UCPJ",
+                 "EndVertex2ConnectedObjectUniqueID": "UCP2"}
+                for b in bundles
+            ],
+            *[
+                {"RECORD": "115", "Name": name, "UniqueID": f"U{name}",
+                 "EndVertex1ConnectedObjectUniqueID": end1,
+                 "EndVertex2ConnectedObjectUniqueID": end2, **more}
+                for name, end1, end2, more in wires
+            ],
+            *extra,
+        ]
+        streams = {
+            "UCPJ": [{"uid": "UJ1", "pin_count": 2, "pins": ["UJ1P1", "UJ1P2"]}],
+            "UCP2": [{"uid": "UJ2", "pin_count": 2, "pins": ["UJ2P1", "UJ2P2"]}],
+        }
+        with (
+            patch("harness_layout.extract_ole_records", return_value=[{}, *records]),
+            patch("harness_layout.read_connection_point_streams", return_value=streams),
+        ):
+            layout = parse_ldrdoc("x.LdrDoc")
+        return layout, {w["designator"]: w for w in layout["wires"]}
+
+    def jumper(self, bundles=("UB1",), **more):
+        layout, wires = self.parse([("W1", "UJ1P1", "UJ1P2", more)], bundles=bundles)
+        return layout, wires["W1"]
+
+    @staticmethod
+    def cable(*wires, uid="UCB1"):
+        return {
+            "RECORD": "124", "UniqueID": uid, "Designator": "CB1",
+            "ConnectedWiresUniqueIdsCount": str(len(wires)),
+            **{f"ConnectedWireUniqueId{i}": w for i, w in enumerate(wires, 1)},
+        }
+
+    def test_calculated_jumper_takes_its_route_length_without_the_offset(self):
+        # Altium copies the routed length into the user length
+        layout, w = self.jumper(LengthOffset="500000")
+        self.assertTrue(w["jumper"])
+        self.assertEqual((w["length_type"], w["length_type_in_file"]), ("user", "calculated"))
+        self.assertEqual(w["length"]["mils"], 100.0)
+        self.assertEqual(layout["unrouted_wires"], [])
+
+    def test_jumper_with_a_fixed_length_keeps_it(self):
+        _, w = self.jumper(LengthType="2", LengthLong="700000")
+        self.assertEqual((w["length_type"], w["length_type_in_file"]), ("user", "mcad"))
+        self.assertEqual(w["length"]["mils"], 70.0)
+
+    def test_jumper_with_a_user_length_keeps_it(self):
+        _, w = self.jumper(LengthType="1", UserLength="300000")
+        self.assertEqual((w["length_type"], w["length"]["mils"]), ("user", 30.0))
+
+    def test_jumper_of_a_point_without_bundle_is_named(self):
+        # Altium has no route for it either
+        layout, w = self.jumper(bundles=(), LengthType="1", UserLength="300000")
+        self.assertTrue(w["jumper"])
+        self.assertEqual(w["length"]["mils"], 30.0)
+        self.assertEqual(layout["unrouted_wires"], ["W1"])
+        self.assertIn("jumper", w["unrouted_reason"])
+
+    def test_wire_between_two_points_is_no_jumper(self):
+        _, wires = self.parse([("W1", "UJ1P1", "UJ2P1", {"LengthOffset": "500000"})])
+        self.assertNotIn("jumper", wires["W1"])
+        self.assertEqual(wires["W1"]["length_type"], "calculated")
+        self.assertEqual(wires["W1"]["length"]["mils"], 150.0)
+
+    def test_cable_is_as_long_as_its_longest_wire(self):
+        ends = [("W1", "UJ1P1", "UJ2P1", {"LengthOffset": "500000"}),
+                ("W2", "UJ1P2", "UJ2P2", {"LengthType": "2", "LengthLong": "1400000"})]
+        layout, _ = self.parse(ends, extra=[self.cable("UW1", "UW2")])
+        (cable,) = layout["cables"]
+        self.assertEqual(cable["wires"], ["W1", "W2"])
+        self.assertEqual(cable["length"]["mils"], 150.0)
+        self.assertEqual(cable["length_type"], "user")  # its wires' types differ
+        self.assertEqual(layout["bundles"][0]["cables"], ["CB1"])
+
+    def test_objects_of_one_cable_share_its_length(self):
+        ends = [("W1", "UJ1P1", "UJ2P1", {"LengthOffset": "500000"}),
+                ("W2", "UJ1P2", "UJ2P2", {})]
+        layout, _ = self.parse(
+            ends, extra=[self.cable("UW1"), self.cable("UW2", uid="UCB2")]
+        )
+        self.assertEqual([c["length"]["mils"] for c in layout["cables"]], [150.0, 150.0])
+        self.assertEqual({c["length_type"] for c in layout["cables"]}, {"calculated"})
+
+    def test_cable_with_an_unrouted_wire_has_no_length(self):
+        ends = [("W1", "UJ1P1", "UJ2P1", {}), ("W2", "UJ1P2", "UGONE", {})]
+        layout, _ = self.parse(ends, extra=[self.cable("UW1", "UW2")])
+        self.assertIsNone(layout["cables"][0]["length"])
+
+    def test_length_set_on_a_jumper_is_checked_by_its_value(self):
+        # Altium may have turned the fixed length into a user length at the save
+        layout, _ = self.jumper(LengthType="1", UserLength="700000", LengthLong="700000")
+        self.assertEqual(check_layout(layout, {"wire_lengths": {"W1": 1.778}})[0], [])
+        problems, _ = check_layout(layout, {"wire_lengths": {"W1": 2.0}})
+        self.assertEqual(problems, ["wire W1: length not set to 2.0 mm"])
+
+    def test_calculated_length_of_a_jumper(self):
+        layout, _ = self.jumper()
+        self.assertEqual(check_layout(layout, {"wire_lengths": {"W1": None}})[0], [])
+        layout, _ = self.jumper(LengthType="2", LengthLong="700000")
+        problems, _ = check_layout(layout, {"wire_lengths": {"W1": None}})
+        self.assertEqual(problems, ["wire W1: length is still mcad"])
+        spec = build_layout_spec(layout, wires=[{"designator": "W1", "length_mm": None}])
+        self.assertIn("jumper", " ".join(spec["warnings"]))
+
+    def test_calculated_length_not_written_on_a_user_length_jumper(self):
+        # the route is 100 mils = 2.54 mm long
+        for user, problems in (
+            ("300000", ["wire W1: length is still 0.762 mm, its bundle route is 2.54 mm"]),
+            ("1000000", []),
+        ):
+            layout, _ = self.jumper(LengthType="1", UserLength=user)
+            self.assertEqual(check_layout(layout, {"wire_lengths": {"W1": None}})[0], problems)
+        # no route: nothing to compare with
+        layout, _ = self.jumper(bundles=(), LengthType="1", UserLength="300000")
+        self.assertEqual(check_layout(layout, {"wire_lengths": {"W1": None}})[0], [])
+
+
+class TestEmbeddedModels(unittest.TestCase):
+    """3D models a layout drawing stores (option HarnessDesign.Embed3DModel): any
+    save drops them while the option is off."""
+
+    MODEL = "11111111-2222-3333-4444-555555555555"
+    OTHER = "11111111-2222-3333-4444-666666666666"
+
+    def parse(self, *model_ids):
+        def view(owner, model):
+            return {
+                "RECORD": "41", "OwnerIndex": str(owner), "IsImageParameter": "T",
+                "Name": "LayoutDrawingSymbolModel1",
+                "Text": f"ViewName=V|MainModel=True|ModelFileId={model}|McadModelHash=H",
+            }
+        records = [
+            {"RECORD": "106", "UniqueID": "UJ1"},
+            {"RECORD": "34", "OwnerIndex": "0", "Name": "Designator", "Text": "J1"},
+            {"RECORD": "110", "UniqueID": "UCP1"},
+            {"RECORD": "34", "OwnerIndex": "2", "Name": "Designator", "Text": "CP1"},
+            # a part of the connection point: its picture's owner is owned itself
+            {"RECORD": "125", "OwnerIndex": "2"},
+            {"RECORD": "106", "OwnerIndex": "4", "UniqueID": "UPART"},
+            *[view(owner, model) for owner, model in zip((0, 5, 0), model_ids, strict=False)],
+        ]
+        with (
+            patch("harness_layout.extract_ole_records", return_value=[{}, *records]),
+            patch("harness_layout.read_connection_point_streams", return_value={}),
+        ):
+            return parse_ldrdoc("x.LdrDoc")
+
+    def test_models_are_counted_once_and_their_owners_named(self):
+        layout = self.parse(self.MODEL, self.OTHER, self.MODEL)
+        self.assertEqual(layout["embedded_3d_models"], {"count": 2, "of": ["CP1", "J1"]})
+
+    def test_a_picture_without_model_counts_nothing(self):
+        layout = self.parse("00000000-0000-0000-0000-000000000000", "")
+        self.assertEqual(layout["embedded_3d_models"], {"count": 0, "of": []})
+        self.assertIsNone(harness_layout.embedded_models_warning(layout))
+
+    def test_warning_before_a_save(self):
+        warning = harness_layout.embedded_models_warning(self.parse(self.MODEL))
+        self.assertIn("1 embedded 3D model", warning)
+        self.assertIn("HarnessDesign.Embed3DModel", warning)
+
+    def test_warning_after_a_save_only_when_models_went(self):
+        full, one = self.parse(self.MODEL, self.OTHER), self.parse(self.MODEL)
+        self.assertIsNone(harness_layout.embedded_models_warning(full, full))
+        self.assertIn("dropped 1 of 2", harness_layout.embedded_models_warning(full, one))
+        self.assertIn("dropped 2 of 2", harness_layout.embedded_models_warning(full, self.parse()))
 
 
 class TestCoveringTypeAndViewRotationSpec(unittest.TestCase):
@@ -1458,6 +1644,26 @@ class TestEditHarnessLayoutTool(unittest.IsolatedAsyncioTestCase):
         self.bridge.stop()
         self.parse.stop()
         self.tmp.cleanup()
+
+    async def test_embedded_models_are_a_warning_before_and_after_the_save(self):
+        import harness_tools
+
+        self.before["embedded_3d_models"] = {"count": 2, "of": ["J1"]}
+        call = {"document_path": str(self.doc),
+                "bundles": [{"designator": "B2", "from": "CP1", "to": "P1"}]}
+        # a reply of its own for each call: the tool adds to it
+        self.mock_bridge.side_effect = lambda *_: copy.deepcopy(self.mock_bridge.return_value)
+        for left, dropped in ((0, True), (2, False)):
+            self.after["embedded_3d_models"] = {"count": left, "of": []}
+            with patch("harness_tools.parse_ldrdoc", return_value=self.before):
+                planned = json.loads(
+                    await harness_tools.edit_harness_layout(None, dry_run=True, **call)
+                )
+            self.assertIn("2 embedded 3D models", " ".join(planned["warnings"]))
+            with patch("harness_tools.parse_ldrdoc", side_effect=[self.before, self.after]):
+                data = json.loads(await harness_tools.edit_harness_layout(None, **call))
+            self.assertTrue(data["success"], data)  # a warning: normal work goes on
+            self.assertEqual("dropped 2 of 2" in " ".join(data.get("warnings", [])), dropped)
 
     async def test_covering_type_refused_on_an_older_altium(self):
         import harness_tools
