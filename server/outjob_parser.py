@@ -7,6 +7,8 @@ import configparser
 import re
 from pathlib import Path
 
+import outjob_edit
+
 # Altium V7 layer IDs as they appear in Gerber "Plot.Set" / "AddToAllPlots.Set"
 # serialisations ("<id>~1"). Copper and mechanical IDs follow fixed ranges;
 # the 0x0103xxxx group was mapped against generated Gerbers (Pad Masters and
@@ -111,6 +113,57 @@ def _named_sections(items: list) -> dict:
             if name and not name.startswith("OutputConfigurationParameter")}
 
 
+def _container_summary(job, m: int, kind: str) -> dict:
+    def get(key: str, section: str = outjob_edit.PUBLISH) -> str:
+        return job.get(section, f"{key}{m}", "")
+
+    out = {"output_order": [o["name"] for o in job.container_order(m)]}
+    if kind not in ("Publish", "GeneratedFiles"):
+        return out
+    selector = get("OutputPathOutputer")
+    by_name = {v: k for k, v in outjob_edit.SUBFOLDERS.items()}
+    out["subfolder"] = (by_name.get(selector)
+                        or (get("OutputPathOutputerValue") or "none" if selector == "[Output Custom]"
+                            else selector))
+    if kind == "Publish":
+        out["one_file_per_output"] = get("PublishMethod") == "1"
+        compliance = get("PDFACompliance") or "Disabled"
+        out["pdf_a"] = next((k for k, v in outjob_edit.PDF_A.items() if v == compliance), compliance)
+    else:
+        out["timestamp_folder"] = get("TimestampFolder", outjob_edit.GENERATED) == "1"
+        out["name_files_by_output"] = get("UseOutputName", outjob_edit.GENERATED) == "1"
+    return out
+
+
+def _bom_summary(job, n: int) -> dict:
+    """What a BOM report shows and how it is exported; a setting the file does
+    not have is None (Altium's default, or the BOM document's)."""
+    general = job.bom_general(n)
+
+    def named(value, names):
+        return names[int(value)] if value is not None and value.isdigit() and int(value) < len(names) else value
+
+    group, sort = job.item(n, "GroupOrder"), job.item(n, "SortOrder")
+    document = job.from_bom_document(n)
+    if document:
+        group = sort = None    # what the file has of them is not used
+    quantity = general.get("SupplierProdQty")
+    out = {
+        "columns": None if document else [name for name, _ in job.bom_columns(n)],
+        "grouping": None if group is None else [a for a, v in outjob_edit._pairs(group) if v == "True"],
+        "sorting": None if sort is None else [{"column": a, "descending": v != "Up"}
+                                              for a, v in outjob_edit._pairs(sort)],
+        "format": named(general.get("BatchMode"), outjob_edit.BOM_FORMATS),
+        "template": general.get("TemplateFilename"),
+        "not_fitted": general["NotFitted"] == "True" if "NotFitted" in general else None,
+        "quantity": int(quantity) if quantity and quantity.isdigit() else quantity,
+        "view": named(general.get("ViewType"), outjob_edit.BOM_VIEWS),
+    }
+    if document:
+        out["source"] = "from the BOM document"
+    return out
+
+
 def parse_outjob(path, include_raw: bool = True) -> dict:
     """Return outputs, containers and decoded settings of an .OutJob file.
 
@@ -125,6 +178,7 @@ def parse_outjob(path, include_raw: bool = True) -> dict:
     publish = ini["PublishSettings"] if "PublishSettings" in ini else {}
     generated = ini["GeneratedFilesSettings"] if "GeneratedFilesSettings" in ini else {}
 
+    job = outjob_edit.read(path)
     containers = []
     for m, name in _numbered(group, "OutputMedium"):
         containers.append({
@@ -143,6 +197,7 @@ def parse_outjob(path, include_raw: bool = True) -> dict:
             "add_to_project": generated.get(f"AddToProject{m}") == "1",
             "open_outputs": generated.get(f"OpenOutputs{m}") == "1",
         })
+        containers[-1].update(_container_summary(job, m, containers[-1]["type"]))
 
     outputs = []
     for n, out_type in _numbered(group, "OutputType"):
@@ -193,12 +248,15 @@ def parse_outjob(path, include_raw: bool = True) -> dict:
         decoded = any(output.get(k) for k in _SUMMARIES) or (sections and len(sections) == len(items))
         if include_raw or not decoded:
             output["raw_settings"] = records
+        if out_type in outjob_edit.BOM_OUTPUTS:
+            output["bom"] = _bom_summary(job, n)
         outputs.append(output)
 
     return {
         "path": str(path),
         "group_name": group.get("Name"),
         "variant": group.get("VariantName"),
+        "variant_scope": outjob_edit.VARIANT_SCOPES.get(group.get("VariantScope", "0")),
         "containers": containers,
         "outputs": outputs,
     }

@@ -71,6 +71,13 @@ class EditOutJobToolTest(unittest.TestCase):
         self.assertEqual(self.commands, ["release_outjob", "reopen_outjob"])
 
 
+    def test_a_write_that_did_not_land_is_not_reported_as_written(self):
+        with mock.patch.object(outjob_edit, "write"):
+            out = self.run_tool(running=False)
+        self.assertFalse(out["written"])
+        self.assertFalse(out["success"])
+        self.assertIn("read back", out["error"])
+
     def test_nothing_is_written_when_an_operation_fails(self):
         with open(self.path, "rb") as f:
             before = f.read()

@@ -9325,11 +9325,15 @@ async def get_outjob_settings(ctx: Context, outjob_path: str, include_raw_settin
             have raw_settings.
 
     Returns:
-        str: JSON with path, group_name, variant, containers (name, type,
-             output paths, file name expression, add_to_project) and outputs
-             (type, name, document_path, variant, connected_containers and a
-             decoded summary for Gerber, NC Drill, test points, pick and
-             place and print outputs, or sections by name for a BOM)
+        str: JSON with path, group_name, variant, variant_scope, containers
+             (name, type, output paths, file name expression,
+             add_to_project, output_order (the page order), subfolder, and
+             one_file_per_output / pdf_a or timestamp_folder /
+             name_files_by_output) and outputs (type, name, document_path,
+             variant, connected_containers and a decoded summary for Gerber,
+             NC Drill, test points, pick and place and print outputs, or
+             sections by name and "bom" (columns, grouping, sorting, format,
+             template, not_fitted, quantity, view) for a BOM)
     """
     try:
         data = parse_outjob(outjob_path, include_raw=include_raw_settings)
@@ -9428,7 +9432,15 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
                           PDF without Altium's modal question, for unattended
                           runs). A new folder also clears the paths Altium
                           cached from the last run (an OutJob copied from
-                          another project keeps that project's).
+                          another project keeps that project's), and turns
+                          release managed off for a PDF container.
+                          Both ops also take, for PDF containers,
+                          [one_file_per_output] and [pdf_a] ("off", "1b",
+                          "1a", "2b", "2u", "2a", "3b", "3u", "3a"); for
+                          folder containers, [timestamp_folder] and
+                          [name_files_by_output]; for both, [release_managed]
+                          and [subfolder] ("none", "output_name",
+                          "output_type"; a PDF needs one_file_per_output).
       remove_container    name
       copy_output         output (name or number), [from_outjob] (another
                           .OutJob; this one if left out), [new_name],
@@ -9441,6 +9453,28 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
                           configuration, e.g. key "GerberUnit" value "Metric".
                           The key must already be there; get_outjob_settings
                           with include_raw_settings shows them.
+      set_output_order    container, outputs (names, first page first; the
+                          others in it follow as they were)
+      set_variant         variant (a project variant; "" for none), [output]:
+                          without output for the whole file, with it for that
+                          output (the others keep the variant they had)
+    For BOM report outputs:
+      set_bom_columns     output, columns (all shown, in order), or [add] /
+                          [remove]
+      set_bom_grouping    output, columns ([] for no grouping)
+      set_bom_sorting     output, columns: names, or {"column": name,
+                          "descending": true} ([] for Altium's own order)
+      set_bom_options     output, [format] ("csv", "tab_text", "excel",
+                          "html", "xml", "excel_automation", "pdf"),
+                          [template] (file; "" for none), [not_fitted],
+                          [quantity] (production quantity), [view] ("base",
+                          "flat", "consolidated"). The report title is the
+                          output's name.
+    A BOM output of an ActiveBOM source without its own settings takes them
+    from the BOM document: the set_bom ops refuse it unless given
+    replace_bom_document_settings true (columns then, not add / remove).
+    A column no list in the file has is refused; give allow_unknown true for
+    a parameter of the design.
 
     Run with run_output_jobs; check with get_outjob_settings.
 
@@ -9463,7 +9497,8 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
     except (OSError, outjob_edit.OutJobError) as e:
         return json.dumps({"success": False, "error": f"Could not read the OutJob: {e}"})
     before = job.text()
-    done, errors = outjob_edit.apply(job, operations, load=lambda p: outjob_edit.read(long_path(p)))
+    done, errors = outjob_edit.apply(job, operations, load=lambda p: outjob_edit.read(long_path(p)),
+                                     variants=outjob_edit.project_variants(path))
     out = {"success": not errors, "done": done, "errors": errors, "dry_run": dry_run, **_outjob_summary(job)}
     if errors and not dry_run:
         # all or nothing: a retry after fixing the failed operation must not
@@ -9487,8 +9522,10 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
         open_name = result.get("name") or path
     try:
         outjob_edit.write(path, job)
-        out["written"] = True
-    except OSError as e:
+        out["written"] = outjob_edit.read(path).text() == job.text()
+        if not out["written"]:
+            out.update({"success": False, "error": "The OutJob read back differs from what was written"})
+    except (OSError, outjob_edit.OutJobError) as e:
         out.update({"success": False, "written": False, "error": f"Could not write the OutJob: {e}"})
     finally:
         # open again what was closed, whether the write worked or not

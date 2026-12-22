@@ -145,9 +145,11 @@ def _target(job: outjob_edit.OutJob, outjob: Path, name: str, kind: str, m: int)
             return target
     folder = _absolute(path.parent if project else outjob.parent, base)
     media = get("OutputPathMedia")
-    # Generated files go to base path + custom folder; a PDF to the base path
+    # Generated files go to base path + custom folder; one PDF to the base
+    # path, but one PDF per output as generated files do
+    multi = kind == "Publish" and get("PublishMethod") == "1"
     custom = get("OutputPathOutputerValue")
-    if (kind == "GeneratedFiles" and not media
+    if ((kind == "GeneratedFiles" or multi) and not media
             and get("OutputPathOutputer") == "[Output Custom]"
             and generated("SeparateFolderForEachOutput", "1") != "0"
             # Altium makes one file name of the value, and '=' is an expression
@@ -155,6 +157,9 @@ def _target(job: outjob_edit.OutJob, outjob: Path, name: str, kind: str, m: int)
             and not any(c in custom for c in '\\/:*?"<>|[')):
         folder = folder / custom
         target.own = True
+    # PDFs named by their outputs, in a folder of the container's own
+    # (the OutJob's own base path: an empty one is the project's shared folder)
+    target.own |= multi and not managed and not media and get("OutputBasePath").strip(".\\/") != ""
     target.folder = folder
     if kind == "Publish" and not media and (file_name := _pdf_name(job, m)):
         target.pdf = folder / file_name
@@ -281,8 +286,9 @@ def blocked_targets(found: list[Target]) -> list[str]:
     ones too), and the reports in a folder that is one container's alone."""
     paths: set[Path] = {t.pdf for t in found if t.pdf}
     for t in found:
-        if t.kind == "GeneratedFiles" and t.own:
-            paths.update(_own_reports(t.folder))
+        if t.own:
+            paths.update(p for p in _own_reports(t.folder)
+                         if t.kind == "GeneratedFiles" or p.suffix.lower() == ".pdf")
     return locked_files(sorted(paths))
 
 
