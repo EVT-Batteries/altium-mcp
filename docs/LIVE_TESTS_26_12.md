@@ -1,0 +1,74 @@
+# Live tests waiting for Altium (feature plan 26.12)
+
+Exact steps for the live queue of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md)
+section 5. Everything here is merged with unit tests but **has not run in Altium** unless it says
+so. Delete a test when it has passed, and set the package's State in the plan.
+
+**Live work stopped on 2026-12-22**: two commands got "Altium did not start the command (not
+executed)". Altium did run both scripts, about 100 s after their launch (`script_errors.log`: "No
+request file found"), at a time when the machine had 2 GB of free memory; no dialog, no wedge, the
+scratch file unchanged. Before going on: Altium idle, `get_server_status`, then
+`run_altium_script` with `ResultText := 'ok';`.
+
+Rules: one call at a time through `call_tool.py`, renamed scratch copies (`MCP_Test_...`) in a
+scratch project (`scripts/regression.py setup`), read the saved file after each step, never a real
+document. Stop on "not executed", `executor_wedged` or an unknown dialog.
+
+## Done
+
+| Test | Result (26.12.2, 2026-12-22) |
+|---|---|
+| Q3 save result | `DoFileSave('')` True, file written, modified flag gone; `IProject.DM_IsViewOnly` False. A failing save cannot be provoked on a licensed seat |
+| Q5, reading half | `IProject.DM_ErrorLevels(k)` equals `Type<k+1>` of `[Electrical Rules Check]` for k = 118 - 135. Two keys have names of their own: 120 = `MultiChannelAlternate`, 121 = `AlternateItemFail` |
+
+## Wave 1
+
+Do these first: they are the first run of the new Pascal code. Until they have passed, keep
+`add_harness_wiring` crimps, `sync_harness_library` and `edit_harness_layout` off real documents.
+
+**P1, lengths of a crimp (Q1).** Wiring diagram with connector P1, crimp T-1 in pins 1 and 2, pin 3
+empty; T-1 and T-2 are two crimps of the DbLib whose table has no length column. The lengths are
+RECORD 41 under the crimp, or under the pin (113).
+
+1. `add_harness_wiring(cavity_crimps=[{connector: "P1", pin: "1", terminal: "T-1", parameters: {StripLength: 1968504, PullOffLength: 787402}}])`: both on the crimp, `crimp_lengths_kept` 0.
+2. The same without parameters, then with T-2: both unchanged, kept 2 each time.
+3. `cavity_parts=[{connector: "P1", pin: "1", type: "crimp", part_number: ""}]`: both on the pin, kept 2.
+4. T-1 into pin 1: on the crimp, gone from the pin, kept 2.
+5. T-1 with `StripLength: 1000000`: 1000000 and 787402, kept 1.
+6. `sync_harness_library(delete_stale_parameters=True, cavity_map={"P1": {"1": "T-2"}})`: both kept, neither listed as stale.
+7. `StripLength: "4mm"`: refused, file date unchanged.
+8. **User**: type a strip and a pull-off length in Altium on pin 2's crimp, on the empty pin 3 and on a
+   no-connect; save. Expected in the file: integers (5 mm = 1968504). Then put T-2 into both pins:
+   the same integers on the crimps.
+9. Every call above: `saved: true` and a new file date. `convert_netlabels_to_text`: `saved` true.
+
+**P2, a split connector (Q2).** Layout with J1 (three wired pins or more, a physical view) on CP1, a
+second point CP2, bundles from both.
+
+1. `edit_harness_layout(connection_points=[{"designator": "CP2", "pins": {"J1": ["3"]}}])`: success;
+   `get_harness_data`: CP1 without 3, CP2 `["3"]`. First use of `Pin.Name` and
+   `OwnerPartDisplayMode` on a harness pin: a script stop would show here.
+2. `rerender_views=["J1"]`: success, same split, `connection_point_pins_synced` 2, no new unrouted wire.
+3. `connectors=[{"designator": "J1", "view": "physical"}]` on a split connector without a view: same
+   split after the project reload.
+4. `connection_points=[{"designator": "CP1", "objects": ["J1"]}]`: refused, file date unchanged.
+5. `"pins": {"J1": "all"}` on CP1: CP2 no longer lists J1.
+6. 1 and 2 on a two-part connector with equal designators ("1:1", "2:1").
+7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
+
+**P3, drawing items copied between drawings (Q4).** Two scratch copies of one drawing on the same
+scratch layout: A (source), B (target).
+
+1. In B delete a callout, keep its view; `copy_item` it from A: `new_item_id`, `remapped_items` when
+   the view ids differ. `get_harness_drawing_data(B)`: right `target_item`, no new issue.
+2. Change a line and a font style in B, copy a connection table and a text from A:
+   `remapped_styles`; open B in Altium and render: same look as in A, no load error.
+3. The callout to a page without its view: refused, B unchanged.
+
+**P5, output jobs (Q12).** OutJob with container Reports (generated files, folder Rep, one BOM) and
+Docs (PDF, folder Rep2, file d.PDF).
+
+1. Run both: Reports has `output_folder`, `files_written` with the BOM, `output_verified` true.
+2. **User**: open the BOM in Excel, run Reports: refused, `locked_files` names it, Altium not called.
+3. All outputs of Reports off, run: "No file was written or changed".
+4. Reports release managed: `files_written` under the project's output path.

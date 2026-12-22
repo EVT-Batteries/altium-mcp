@@ -1,6 +1,7 @@
 # Plan: harness and multi-board features the tools do not cover
 
-**Status 2026-12-22: approved by the user, nothing implemented; progress in section 4.** Scope set
+**Status: approved by the user on 2026-12-22, in work; progress in section 4, live tests with exact
+steps in [`LIVE_TESTS_26_12.md`](LIVE_TESTS_26_12.md).** Scope set
 by the user (D49, D52): every missing harness and multi-board feature, whatever its age; no PCB
 features. The multi-board project is used as the **system block diagram and the source of a kit
 BOM** (harnesses, sensors, controllers), not for a 3D assembly of boards. Based on Altium
@@ -29,7 +30,7 @@ in the check files.
 
 ## 2. Defects in today's tools: first
 
-Confirmed in our source. *Run* = reproduced on synthetic or example files; none was run in Altium.
+Confirmed in our source; all fixed in wave 1 (section 4). *Run* = reproduced on synthetic or example files; none was run in Altium.
 
 | # | Defect | When | Smallest fix |
 |---|---|---|---|
