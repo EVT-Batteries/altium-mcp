@@ -687,9 +687,12 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   segments have is no difference, an empty text ("*") equals a missing one. A net through a tap takes
   the name of the wire running through; not taken: calling different names an issue. The issues use
   Altium's default levels, not the project's.
-- **D66 No save of a document with closed-beta objects (P6)**: every tool that saves a wiring diagram
-  refuses it unless `allow_closed_beta_loss=True`, because Altium drops the objects on load. Not
-  taken: only reporting them.
+- **D66 No save of a document with closed-beta objects (P6, P7b)**: every tool that saves a wiring
+  diagram or a layout drawing refuses it unless `allow_closed_beta_loss=True`, because Altium drops
+  the objects on load and an import cannot bring them back. An import of several drawings starts none
+  while one holds any; the description refresh skips such a drawing with an error. Not taken: only
+  reporting them; importing the other drawings. The guard reads the file only, so a user with
+  Altium's beta feature on must pass the argument too.
 - **D67 A layout drawing says whether it is out of date (P7, `harness_sync.py`)**: the saved files are
   compared by the rules of Altium's own import; `null` with a reason when it cannot be told. Connectors
   whose pins a rendered view replaced are listed (`connectors_with_renewed_pins`), not counted, though

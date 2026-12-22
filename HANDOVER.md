@@ -125,9 +125,9 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **Clean check results**: Altium reports nothing for a check set to No Report. `get_erc_violations`
   lists those in `checks_off` and `connections_off`; read them before calling a project clean.
 - **Closed-beta objects** (records 150, 152): Altium removes them when it loads a harness document.
-  The wiring tools refuse to save one that holds them (D66); the layout tools do not check yet.
+  The tools refuse to save one that holds them (D66).
 - **Embedded 3D models of a layout**: any save removes them while `HarnessDesign.Embed3DModel` is
-  off (the default). `edit_harness_layout` and the import warn; `sync_harness_library` does not.
+  off (the default). The tools warn when a save dropped them (D68).
 - **Unnamed wires** (comment `*`): their pins share the net name `*` in the readers; group pins by
   the wires and splices, not by that name.
 - **Bundle routes**: never trust the reader alone; `edit_harness_layout` / `import_harness_changes`
