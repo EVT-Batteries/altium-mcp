@@ -817,6 +817,71 @@ begin
     Pin.AddItem(CavType, Part);
 end;
 
+// Give Owner (a crimp, a pin or a no-connect) the length PVal in parameter
+// PName; '' removes the parameter.
+procedure P11SetLength(Owner: ISch_BasicContainer; PName, PVal: String);
+begin
+    if (PVal = '') then
+        RemoveSchParameter(Owner, PName)
+    else
+        UpsertSchParameter(Owner, PName, PVal);
+end;
+
+// The same for the cavity PinDes of connector Conn: on every crimp in it, else
+// on its pin, which keeps none beside a crimp. False if the pin does not exist.
+function P11SetCavityLength(Conn: ISch_GraphicalObject; PinDes, PName, PVal: String): Boolean;
+var
+    ChildIter : ISch_Iterator;
+    Pin       : ISch_GraphicalObject;
+    Crimp     : ISch_GraphicalObject;
+    PinVal    : String;
+    k         : Integer;
+begin
+    Result := False;
+    ChildIter := Conn.SchIterator_Create;
+    ChildIter.AddFilter_ObjectSet(MkSet(88, ePin));
+    Pin := ChildIter.FirstSchObject;
+    while (Pin <> nil) do
+    begin
+        if (Pin.Designator = PinDes) and PinOnPart(Conn, Pin) then Break;
+        Pin := ChildIter.NextSchObject;
+    end;
+    Conn.SchIterator_Destroy(ChildIter);
+    if (Pin = nil) then Exit;
+    Result := True;
+    PinVal := PVal;
+    for k := 0 to Pin.GetCount(0) - 1 do
+    begin
+        Crimp := Pin.GetItem(0, k);
+        if (Crimp <> nil) then
+        begin
+            P11SetLength(Crimp, PName, PVal);
+            PinVal := '';
+        end;
+    end;
+    P11SetLength(Pin, PName, PinVal);
+end;
+
+// The no-connect (94) named NcName at X, Y mils, the last one found, or nil.
+function P11FindNoConnectAt(Doc: ISch_Document; X, Y: Integer; NcName: String): ISch_GraphicalObject;
+var
+    Iter : ISch_Iterator;
+    Obj  : ISch_GraphicalObject;
+begin
+    Result := nil;
+    Iter := Doc.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(94));
+    Obj := Iter.FirstSchObject;
+    while (Obj <> nil) do
+    begin
+        if (CoordToMils(Obj.Location.X) = X) and (CoordToMils(Obj.Location.Y) = Y) then
+            if (Obj.Text = NcName) then
+                Result := Obj;
+        Obj := Iter.NextSchObject;
+    end;
+    Doc.SchIterator_Destroy(Iter);
+end;
+
 // A fresh UniqueId in the 8-letter form Altium gives new objects.
 function NewSchUniqueId: String;
 var
@@ -2777,6 +2842,45 @@ begin
                         BreakCount := BreakCount + 1;
                         GeoChanged := True;
                     end;
+                end;
+            end
+            else if (Kind = 'P11LENGTH') then
+            begin
+                // P11LENGTH|CAVITY|<ConnDes>|<PinDes>|<Name>|<value>
+                // P11LENGTH|NCUID|<unique id>|<Name>|<value>
+                // P11LENGTH|NCAT|<x>|<y>|<no-connect name>|<Name>|<value>
+                // Name StripLength or PullOffLength; value in internal units, '' removes it
+                if (SpecField(Rec, 1) = 'CAVITY') then
+                begin
+                    ConnDes := SpecField(Rec, 2);
+                    PName := SpecField(Rec, 3);
+                    Obj := FindComponentWithPin(TargetDoc, ConnDes, PName);
+                    if (Obj = nil) then
+                        Misses.Add('pin:' + ConnDes + '.' + PName)
+                    else if not P11SetCavityLength(Obj, PName, SpecField(Rec, 4), SpecField(Rec, 5)) then
+                        Misses.Add('pin:' + ConnDes + '.' + PName);
+                end
+                else if (SpecField(Rec, 1) = 'NCUID') then
+                begin
+                    Obj := FindHarnessObjectByUid(TargetDoc, SpecField(Rec, 2));
+                    if (Obj <> nil) then
+                        if (Obj.ObjectId <> 94) then
+                            Obj := nil;
+                    if (Obj = nil) then
+                        Misses.Add('no_connect:' + SpecField(Rec, 2))
+                    else
+                        P11SetLength(Obj, SpecField(Rec, 3), SpecField(Rec, 4));
+                end
+                else
+                begin
+                    RX1 := StrToInt(SpecField(Rec, 2));
+                    RY1 := StrToInt(SpecField(Rec, 3));
+                    PName := SpecField(Rec, 4);
+                    Obj := P11FindNoConnectAt(TargetDoc, RX1, RY1, PName);
+                    if (Obj = nil) then
+                        Misses.Add('no_connect:' + PName)
+                    else
+                        P11SetLength(Obj, SpecField(Rec, 5), SpecField(Rec, 6));
                 end;
             end;
         end;

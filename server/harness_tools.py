@@ -48,6 +48,8 @@ from harness_wire_side import DEFAULT_COLUMN as WIRE_SIDE_COLUMN
 from harness_wire_side import check_wire_sides, wire_sides_for
 import harness_sync
 from harness_layout import (
+    SHEET_STYLE_NAMES,
+    SHEET_STYLES,
     build_layout_spec,
     compare_bundle_content,
     compare_wire_lengths,
@@ -55,6 +57,7 @@ from harness_layout import (
     check_wire_lengths,
     embedded_models_warning,
     parse_ldrdoc,
+    standard_sheet,
     unrouted_reasons,
 )
 from harness_layout_pins import (
@@ -74,6 +77,8 @@ from harness_parser import (
     parse_wirdoc,
     sheet_template_file,
 )
+from harness_termination import PARAMETERS as LENGTH_KEYS
+from harness_termination import LengthPlan, SheetInCall
 from harness_units import harness_data_to_mils
 from main import (
     EXCHANGE_DIR,
@@ -124,30 +129,6 @@ def altium_too_old(features: set[str] | list[str]) -> list[str]:
     return errors
 
 
-# TSheetStyle ordinals accepted by ISch_Document.SheetStyle
-SHEET_STYLES = {
-    "A4": 0,
-    "A3": 1,
-    "A2": 2,
-    "A1": 3,
-    "A0": 4,
-    "A": 5,
-    "B": 6,
-    "C": 7,
-    "D": 8,
-    "E": 9,
-    "LETTER": 10,
-    "LEGAL": 11,
-    "TABLOID": 12,
-}
-# ...and the names get_sheet_style reports for them (OrCAD sizes are read-only)
-SHEET_STYLE_NAMES = {v: k for k, v in SHEET_STYLES.items()} | {
-    13: "ORCAD_A",
-    14: "ORCAD_B",
-    15: "ORCAD_C",
-    16: "ORCAD_D",
-    17: "ORCAD_E",
-}
 # TSheetOrientation ordinals (ISch_Document.WorkspaceOrientation)
 SHEET_ORIENTATIONS = {0: "landscape", 1: "portrait"}
 
@@ -163,6 +144,14 @@ def _spec_line(*fields: Any) -> str:
         .replace("\n", "%0A")
         for f in fields
     )
+
+
+def _spec_fields(line: str) -> list[str]:
+    """The fields of a _spec_line record."""
+    return [
+        f.replace("%0A", "\n").replace("%0D", "\r").replace("%7C", "|").replace("%25", "%")
+        for f in line.split("|")
+    ]
 
 
 def _param_pairs(params: dict | None) -> list[tuple[str, str]]:
@@ -822,6 +811,7 @@ async def add_harness_wiring(
     note_updates: list | None = None,
     move_objects: list | None = None,
     allow_closed_beta_loss: bool = False,
+    termination_lengths: list | None = None,
 ) -> str:
     """
     Add, update or remove connectors, wires, splices, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
@@ -919,6 +909,7 @@ async def add_harness_wiring(
             Same as cavity_parts with type "crimp". A crimp put in a cavity keeps the
             cavity's strip and pull-off length (from the crimp before it, or the empty
             cavity), and an emptied cavity keeps them too ("crimp_lengths_kept"), unless
+            the entry gives strip_length / pull_off_length (as termination_lengths) or
             parameters gives StripLength / PullOffLength: integers in internal units
             (1 mil = 10000, 1 mm = 393701); other text is refused.
         cavity_parts (list): Parts in connector cavities: crimp terminal, seal, cavity plug or
@@ -1092,6 +1083,15 @@ async def add_harness_wiring(
             false when it was not applied).
         allow_closed_beta_loss (bool): Save a document holding a dynamic symbol or generic
             component (closed-beta objects) although Altium drops them. Default False: refused.
+        termination_lengths (list): Strip and pull-off length of cavities (on the crimp, or
+            the pin while there is none) and no-connects (by name or unique_id), e.g.
+            [{"connector": "P1", "pin": "1", "strip_length": 5, "pull_off_length": "0.2 in"},
+             {"no_connect": "NC1", "strip_length": None}]
+            "mm", "mil" or "in"; a plain number is mm; None removes the length. Crimps in
+            cavity_crimps / cavity_parts and new no_connects take the same two keys. The
+            values are read back from the saved file ("termination_lengths"). With
+            designator_updates, connectors and no-connects go by their new names; one the
+            call removes is refused.
 
     Returns:
         str: JSON string reporting counts, saved state ("view_only" when that is why) and not_found items.
@@ -1265,16 +1265,22 @@ async def add_harness_wiring(
             )
         )
 
+    lengths = LengthPlan()
     for i, nc in enumerate(no_connects or []):
+        nc_name = nc.get("name") or nc.get("designator") or f"NC{i + 1}"
         lines.append(
             _spec_line(
                 "NOCONNECT",
                 int(nc.get("x", 0)),
                 int(nc.get("y", 0)),
-                nc.get("name") or nc.get("designator") or f"NC{i + 1}",
+                nc_name,
                 "1" if nc.get("show_name", False) else "0",
             )
         )
+        try:
+            lengths.add_placed(int(nc.get("x", 0)), int(nc.get("y", 0)), str(nc_name), nc)
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
 
     try:
         for nl in labels or net_labels or []:
@@ -1345,6 +1351,30 @@ async def add_harness_wiring(
         ).strip()
         if terminal:
             crimp_parts.append({**cc, "type": 0, "part_number": terminal})
+        elif cc.keys() & LENGTH_KEYS:
+            crimp_parts.append({**cc, "type": 0, "part_number": ""})  # refused below
+    try:
+        for part in crimp_parts + list(cavity_parts or []):
+            lengths.add_part(
+                str(part.get("connector", "")).strip(),
+                str(part.get("pin") or part.get("cavity", "")).strip(),
+                part,
+                _cavity_type(part.get("type")) == 0,
+                str(part.get("part_number") or part.get("terminal") or "").strip(),
+            )
+        if termination_lengths or lengths.asked():
+            sheet = SheetInCall(
+                parse_wirdoc(str(Path(document_path).resolve())),
+                designator_updates or [],
+                [_spec_fields(line)[1:] for line in lines if line.startswith("REMOVE|")],
+                clear_existing,
+            )
+            lengths.add_existing(termination_lengths or [], sheet)
+            names = {str(c.get("designator", "")).strip().upper() for c in new_connectors or []}
+            lengths.check_targets(sheet, names, copies=bool(copy_objects))
+    except (ValueError, OSError, KeyError) as e:
+        return json.dumps({"success": False, "error": str(e)})
+    lines.extend(_spec_line(*r) for r in lengths.records_before())
     for cp in crimp_parts + list(cavity_parts or []):
         conn_des = str(cp.get("connector", "")).strip()
         pin_des = str(cp.get("pin") or cp.get("cavity", "")).strip()
@@ -1363,6 +1393,9 @@ async def add_harness_wiring(
                     cp = _checked_crimp_lengths(cp, f"{conn_des}.{pin_des}")
                 except ValueError as e:
                     return json.dumps({"success": False, "error": str(e)})
+                named = lengths.crimp_parameters(conn_des, pin_des)
+                if named and _part_fields(cp)[0]:
+                    cp = {**cp, "parameters": {**cp["parameters"], **named}}
             lines.append(
                 _spec_line("CAVITYPART", conn_des, pin_des, cav_type, *_part_fields(cp))
             )
@@ -1479,6 +1512,7 @@ async def add_harness_wiring(
             if cu.get(key) is not None:
                 hide = "0" if cu[key] else "1"
                 lines.append(_spec_line("COMP_TEXTVIS", c_des, text, hide))
+    lines.extend(_spec_line(*r) for r in lengths.records_after())
 
     too_old = altium_too_old({line.split("|", 1)[0] for line in lines})
     if too_old:
@@ -1519,6 +1553,8 @@ async def add_harness_wiring(
         _check_text_visibility(result, document_path, vis)
     if isinstance(result, dict) and (sheet_template or sheet_style):
         _check_sheet_template(result, document_path, template_path, sheet_style)
+    if isinstance(result, dict) and result.get("saved") and lengths.asked():
+        _check_termination_lengths(result, document_path, lengths)
     if isinstance(result, dict) and dragged_ncs:
         result["no_connects_dragged"] = len(dragged_ncs)
     if isinstance(result, dict) and (dragged or not_dragged):
@@ -1530,6 +1566,21 @@ async def add_harness_wiring(
                 "sheet could not be read); their ends stay where they were: reroute them"
             )
     return json.dumps(result, indent=2)
+
+
+def _check_termination_lengths(result: dict, document_path: str, lengths: LengthPlan) -> None:
+    """Report the lengths the saved sheet has; fail when one is not as asked."""
+    try:
+        read, wrong, warnings = lengths.check(parse_wirdoc(str(Path(document_path).resolve())))
+    except (OSError, ValueError, KeyError) as e:
+        read, wrong = {}, ["termination_lengths"]
+        warnings = [f"could not read the lengths back from the saved sheet: {e}"]
+    result["termination_lengths"] = read
+    if wrong:
+        result["success"] = False
+        result.setdefault("not_found", []).extend(wrong)
+    if warnings:
+        result.setdefault("warnings", []).extend(warnings)
 
 
 def _check_sheet_template(
@@ -1684,6 +1735,8 @@ async def edit_harness_layout(
     wire_sides: dict | None = None,
     wire_side_column: str = WIRE_SIDE_COLUMN,
     allow_closed_beta_loss: bool = False,
+    length_unit: str | None = None,
+    sheet_style: str | None = None,
 ) -> str:
     """
     Create, move, edit and delete objects on a Harness Layout Drawing (.LdrDoc): connectors
@@ -1793,10 +1846,16 @@ async def edit_harness_layout(
             "closure_type" (standard, slit, shrinkable) set what Altium 26.12+ draws and
             lists for it (refused on an older Altium); a new covering is tubing, standard.
             get_harness_data reports both for every covering.
+            Drawing: "fill_color", "border_color" (TColor), "border" (smallest, small,
+            medium, large), "transparent" (bool), e.g. {"designator": "COV1",
+            "covering_type": "braiding", "fill_color": 192} for a red weave: the type gives
+            the pattern, drawn in exactly the fill colour.
+            "component_kind": "standard_no_bom" leaves it out of the BOM, "standard" lists it.
         layout_labels (list): New or existing layout labels, e.g.
             [{"designator": "L1", "text": "LABEL", "x": 10000, "y": 17300,
               "orientation": 0, "alignment": 1, "show_only_first_line": False,
               "part_number": "...", "source_library": "..."}].
+            "component_kind" as for coverings.
         delete (list): Designators / unique ids of bundles, coverings, layout labels or
             connection points (which must hold nothing) to remove.
         wires (list): Fixed total wire lengths, e.g. [{"designator": "W1", "length_mm": 520}];
@@ -1915,6 +1974,13 @@ async def edit_harness_layout(
     component (closed-beta objects) although Altium drops them. Default False: refused,
     a dry run too.
 
+    length_unit (str): The document's length unit: "mm", "cm", "m", "in" or "ft". Altium
+    shows lengths in it, takes a bundle length within 0.001 of it from the drawn one as not
+    set by hand (the drawn length replaces it: refused, naming the bundles) and reads a wire
+    Thickness without a unit in it (refused while a segment view is shown).
+    sheet_style (str): Sheet size, e.g. "A3" or "D", as in add_harness_wiring: the
+    template's graphics stay where they are.
+
     Returns:
         str: JSON with success, saved, reloaded, counts (texts_placed, ...), not_found,
              warnings (also when the save dropped 3D models stored in the drawing),
@@ -1945,7 +2011,14 @@ async def edit_harness_layout(
                 **{d: v["wire_side"] for d, v in sides.items() if "wire_side" in v},
                 **(flat_layout.get("wire_sides") or {}),
             }
-            plan = plan_flat_layout(layout, flat_options)
+            new_style = str(sheet_style or "").strip().upper()
+            # "center" means the sheet this call leaves
+            plan = plan_flat_layout(
+                layout if new_style not in SHEET_STYLES else {
+                    **layout, "sheet": standard_sheet(new_style, layout.get("sheet_orientation"))
+                },
+                flat_options,
+            )
             flat_report = plan["report"]
             connectors = _merge_items(plan["connectors"], connectors)
             connection_points = _merge_items(plan["connection_points"], connection_points)
@@ -1965,6 +2038,8 @@ async def edit_harness_layout(
             move_objects=move_objects,
             copy_region=copy_region,
             merge_bundles=merge_bundles,
+            length_unit=length_unit,
+            sheet_style=sheet_style,
         )
     except FlatLayoutError as e:
         return json.dumps({"success": False, "error": f"flat_layout: {e}"})
@@ -2201,6 +2276,8 @@ async def edit_harness_layout(
                 result.setdefault("warnings", []).append(models)
             problems, found = check_layout(after, spec["expect"], before=layout)
             result["bundles"] = found
+            if sheet_style:
+                _check_sheet_template(result, str(doc_path), None, sheet_style)
             # The routes reported come from the saved file: check them against
             # Altium's own bundle content (user requirement, D14)
             result["bundle_check"] = await _altium_bundle_check(doc_path, after)
@@ -4114,7 +4191,8 @@ async def get_harness_data(
     A layout drawing (.LdrDoc) gives connectors (location, orientation, views, connection
     point), connection_points (objects held, bundles), bundles (points, length and drawn
     length in mils and mm, end connection points, wires), coverings (with covering_type and
-    closure_type), layout_labels (snapped_to: the bundle a label follows, Altium 26.10+),
+    closure_type, fill_color, border_color, border, transparent, component_kind), layout_labels
+    (component_kind; snapped_to: the bundle a label follows, Altium 26.10+),
     wires (ends as "P3.12" / "SP1", route = the bundles Altium routes the wire through,
     computed from the saved file with a port of Altium's own bundle content collector:
     bundles assigned by hand (via_bundles, or the cable's), wires met at a splice, twist /
@@ -4152,7 +4230,8 @@ async def get_harness_data(
     {name, size, bold, italic}, orientation and justification; font_from in
     add_harness_wiring copies them) and lines (lines and polylines, e.g. arrows: points,
     width, colour, start_shape / end_shape). A layout drawing also gives its sheet (style,
-    width / height and border margin, mils) and, per connector view picture,
+    width / height and border margin, mils), sheet_style, sheet_orientation, length_unit and, per view
+    picture,
     image.content_half: the half size of the part the picture shows (its plain background
     left out), and image.empty: True when the stored picture shows no part (Altium drew
     only an outline box or nothing; it keeps that picture until the view is rendered

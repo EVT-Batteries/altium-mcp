@@ -32,6 +32,7 @@ from typing import Any
 import olefile
 import sheet_spec
 from harness_parser import (
+    COMPONENT_KIND_NAMES,
     _coord,
     _text,
     _uid_list,
@@ -39,6 +40,7 @@ from harness_parser import (
     extract_ole_records,
     sheet_graphics,
 )
+from harness_length_unit import bundles_after, changed_lengths, unit_risks
 from harness_layout_pins import PinPlan, check_pins, label_pins, pin_ids
 from harness_routing import ALNUM, route_wires
 
@@ -59,6 +61,40 @@ COVERING_TYPES = {
 COVERING_CLOSURES = {0: "standard", 1: "slit", 2: "shrinkable"}
 # THarnessBrush (HarnessLayoutBraidBrush): 1-3 are the black / yellow / red weaves
 
+
+# TColor Altium fills a covering with when it loads one stored without a type and
+# with that brush: black, yellow, red weave, any other brush white
+WEAVE_COLORS = {1: 0x222222, 2: 0x48B6D9, 3: 0x0000C0}
+# TSize of a covering's border, as the Properties panel names them
+BORDER_SIZES = {0: "smallest", 1: "small", 2: "medium", 3: "large"}
+# Component kinds the Properties panel offers for a covering or layout label
+LAYOUT_KINDS = {"standard": 0, "standard_no_bom": 5}
+# THarnessLengthUnit of the document
+LENGTH_UNITS = {0: "mm", 1: "cm", 2: "m", 3: "in", 4: "ft"}
+# TSheetStyle ordinals accepted by ISch_Document.SheetStyle
+SHEET_STYLES = {
+    "A4": 0,
+    "A3": 1,
+    "A2": 2,
+    "A1": 3,
+    "A0": 4,
+    "A": 5,
+    "B": 6,
+    "C": 7,
+    "D": 8,
+    "E": 9,
+    "LETTER": 10,
+    "LEGAL": 11,
+    "TABLOID": 12,
+}
+# ...and the names get_sheet_style reports for them (OrCAD sizes are read-only)
+SHEET_STYLE_NAMES = {v: k for k, v in SHEET_STYLES.items()} | {
+    13: "ORCAD_A",
+    14: "ORCAD_B",
+    15: "ORCAD_C",
+    16: "ORCAD_D",
+    17: "ORCAD_E",
+}
 
 # Names a caller may set -> stored value ("brush" is not settable: type 0 is
 # not stored, and Altium loads a covering without a type as tubing or braiding)
@@ -92,6 +128,54 @@ def covering_type(props: dict[str, str]) -> tuple[str, str]:
         return ("braiding" if weave else "tubing"), "standard"
     value = int(props["HarnessLayoutCoveringType"] or 0)
     return COVERING_TYPES.get(value, str(value)), closure
+
+
+def covering_style(props: dict[str, str]) -> dict[str, Any]:
+    """How a covering is drawn and listed, as Altium loads its record (zero and
+    false are not stored)."""
+    fill = int(props.get("AreaColor", 0) or 0)
+    brush = int(props.get("HarnessLayoutBraidBrush", 0) or 0)
+    if brush and "HarnessLayoutCoveringType" not in props:
+        fill = WEAVE_COLORS.get(brush, 0xFFFFFF)
+    size = int(props.get("BorderWidth", 0) or 0)
+    return {
+        "fill_color": fill,
+        "border_color": int(props.get("Color", 0) or 0),
+        "border": BORDER_SIZES.get(size, str(size)),
+        "transparent": props.get("Transparent") == "T",
+        "component_kind": component_kind(props),
+    }
+
+
+def component_kind(props: dict[str, str]) -> str:
+    kind = int(props.get("ComponentKind", 0) or 0)
+    return COMPONENT_KIND_NAMES.get(kind, str(kind))
+
+
+def document_settings(records: list[dict[str, str]]) -> dict[str, str | None]:
+    """The document's length unit, its sheet size's name ("custom" for a size of
+    its own) and orientation, from the header record."""
+    head = next((r for r in records if r.get("RECORD") in ("105", "31")), None)
+    if head is None:
+        return {"length_unit": None, "sheet_style": None, "sheet_orientation": None}
+    unit, style = (int(head.get(k, 0) or 0) for k in ("HarnessLengthUnit", "SheetStyle"))
+    return {
+        "length_unit": LENGTH_UNITS.get(unit, str(unit)),
+        "sheet_style": "custom" if head.get("UseCustomSheet") == "T"
+        else SHEET_STYLE_NAMES.get(style, str(style)),
+        "sheet_orientation": "portrait" if head.get("WorkspaceOrientation") == "1" else "landscape",
+    }
+
+
+def standard_sheet(style: str, orientation: str | None) -> dict[str, Any]:
+    """The "sheet" of a drawing with a standard size (a SHEET_STYLES name)."""
+    index = SHEET_STYLES[style]
+    w, h = SHEET_SIZES[index]
+    if orientation == "portrait":
+        w, h = h, w
+    return {"style": index, "width": w, "height": h, "margin": 20}
+
+
 # Copies of wiring-diagram objects: RECORD -> output key
 SYNCED_OBJECTS = {
     "116": "splices",
@@ -548,6 +632,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 # Altium 26.10+: a label snapped to a bundle follows it
                 # (UniqueID here, bundle designator after the read)
                 "snapped_to": props.get("CoveredItemId", "") or None,
+                "component_kind": component_kind(props),
                 "parameters": {},
                 "texts": {},
             }
@@ -558,6 +643,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 "designator": "",
                 "covering_type": kind,
                 "closure_type": closure,
+                **covering_style(props),
                 "part_number": _text(props, "DesignItemId"),
                 "source_library": _text(props, "SourceLibraryName"),
                 "component_kind": component_kind(props),
@@ -663,6 +749,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         elif rtype in ("34", "41") and owned:
             owner = int(props["OwnerIndex"])
             name, val = props.get("Name", ""), _text(props, "Text")
+            if owner in wires and name.lower() == "thickness" and val.strip():
+                wires[owner]["thickness"] = val
             is_view = (
                 name.startswith("LayoutDrawingSymbolModel")
                 and props.get("IsImageParameter") == "T"
@@ -1070,6 +1158,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         # Sheet graphics: notes, frames, pictures, texts and lines the sheet owns
         **graphics,
         "sheet": sheet_size(records),
+        **document_settings(records),
     }
 
 
@@ -1591,6 +1680,8 @@ def build_layout_spec(
     move_objects: list[dict[str, Any]] | None = None,
     copy_region: list[dict[str, Any]] | None = None,
     merge_bundles: list[dict[str, Any]] | None = None,
+    length_unit: str | None = None,
+    sheet_style: str | None = None,
 ) -> dict[str, Any]:
     """Spec records for edit_harness_layout from the parse_ldrdoc() output of
     the saved drawing and the requested changes.
@@ -2231,6 +2322,9 @@ def build_layout_spec(
     expect_cov_offsets: dict[str, dict[str, float]] = {}
     # covering -> {"covering_type" / "closure_type": name}
     expect_cov_types: dict[str, dict[str, str]] = {}
+    style_records: list[list[Any]] = []
+    # ("covering" / "layout label", UniqueID or new designator, field, value)
+    expect_styles: list[tuple[str, str, str, Any]] = []
     for item in coverings or []:
         key = item_key(item)
         if ambiguous(key):
@@ -2325,6 +2419,14 @@ def build_layout_spec(
                 ]
             )
             expect_cov_types[key if cov is None else cov["unique_id"]] = kinds
+        style = _style_values(item, COVERING_STYLE, f"covering '{key}'", errors)
+        if style:
+            style_records.append(
+                ["P11COVSTYLE", cov_ref, *(style.get(f, "") for f in COVERING_STYLE)]
+            )
+            expect_styles += [
+                ("covering", key if cov is None else cov["unique_id"], f, item[f]) for f in style
+            ]
         if item.get("comment") is not None:
             param_records.append(["OBJPARAM", cov_ref, "Comment", str(item["comment"])])
         for pk, pv in (item.get("parameters") or {}).items():
@@ -2392,6 +2494,13 @@ def build_layout_spec(
                 str(item.get("source_library") or ""),
             ]
         )
+        kind = _style_values(item, LABEL_STYLE, f"layout label '{key}'", errors)
+        if kind:
+            style_records.append(["P11LABELKIND", lbl_ref, kind["component_kind"]])
+            expect_styles.append((
+                "layout label", key if lbl is None else lbl["unique_id"],
+                "component_kind", item["component_kind"],
+            ))
         if item.get("comment") is not None:
             param_records.append(["OBJPARAM", lbl_ref, "Comment", str(item["comment"])])
         for pk, pv in (item.get("parameters") or {}).items():
@@ -2455,6 +2564,10 @@ def build_layout_spec(
         if rec[0] == "NOTE" and rec[5] and rec[5] not in graphics:
             errors.append(f"notes: style_from '{rec[5]}' is no note of the drawing")
 
+    settings = _document_settings(length_unit, sheet_style, errors)
+    if settings:
+        style_records.append(_document_record(settings, layout))
+
     # Labels snapped to a bundle (Altium 26.10+) follow it when it changes
     edited = {rec[1] for rec in bundle_records if rec[1]}
     edited_names = {b["designator"] for b in layout["bundles"] if b["unique_id"] in edited}
@@ -2465,6 +2578,16 @@ def build_layout_spec(
                 f"bundle {lbl['snapped_to']}, which this call changes: Altium moves the "
                 "label along with it"
             )
+
+    unit = settings.get("length_unit")
+    lengths = {}
+    if unit:
+        lengths = bundles_after(
+            layout, [*delete_records, *bundle_records, *expect_segment_views.values()]
+        )
+        unit_errors, unit_warnings = unit_risks(layout, lengths, unit)
+        errors += unit_errors
+        warnings += unit_warnings
 
     return {
         "records": [
@@ -2482,6 +2605,7 @@ def build_layout_spec(
             *graphics_records,
             # Last: texts of objects created above, and after connector moves
             *text_records,
+            *style_records,
         ],
         "after_reload_records": after_reload_records,
         "pin_memory": pin_plan.memory(),
@@ -2499,8 +2623,85 @@ def build_layout_spec(
             "view_angles": expect_view_angles,
             "segment_views": expect_segment_views,
             "pins": pin_plan.expected(),
+            **({"styles": expect_styles} if expect_styles else {}),
+            **({"document": settings} if settings else {}),
+            **({"bundle_lengths": lengths} if lengths else {}),
         },
     }
+
+
+def _color(value: Any) -> int | None:
+    ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 0xFFFFFF
+    return value if ok else None
+
+
+def _name_in(names: dict[str, int]) -> Any:
+    return lambda value: names.get(value) if isinstance(value, str) else None
+
+
+# Field of a covering -> (its spec value or None, what is allowed), in the order
+# of the P11COVSTYLE record
+LABEL_STYLE: dict[str, tuple[Any, str]] = {
+    "component_kind": (_name_in(LAYOUT_KINDS), f"one of {list(LAYOUT_KINDS)}"),
+}
+COVERING_STYLE: dict[str, tuple[Any, str]] = {
+    "fill_color": (_color, "a TColor (0 to 16777215)"),
+    "border_color": (_color, "a TColor (0 to 16777215)"),
+    "border": (
+        _name_in({v: k for k, v in BORDER_SIZES.items()}), f"one of {list(BORDER_SIZES.values())}"
+    ),
+    "transparent": (
+        lambda v: ("1" if v else "0") if isinstance(v, bool) else None, "true or false"
+    ),
+    **LABEL_STYLE,
+}
+
+
+def _style_values(
+    item: dict[str, Any], fields: dict[str, tuple[Any, str]], what: str, errors: list[str]
+) -> dict[str, Any]:
+    """Spec values of the given fields; an error for one Altium does not offer."""
+    values = {}
+    for field, (convert, allowed) in fields.items():
+        if item.get(field) is None:
+            continue
+        value = convert(item[field])
+        if value is None:
+            errors.append(f"{what}: {field} must be {allowed}, not {item[field]!r}")
+        else:
+            values[field] = value
+    return values
+
+
+def _document_settings(
+    length_unit: Any, sheet_style: Any, errors: list[str]
+) -> dict[str, str]:
+    """The document settings asked for, named as parse_ldrdoc reports them."""
+    settings = {}
+    for field, value, names in (
+        ("length_unit", length_unit, {n: n for n in LENGTH_UNITS.values()}),
+        ("sheet_style", sheet_style, {n.lower(): n for n in SHEET_STYLES}),
+    ):
+        if value is None:
+            continue
+        name = names.get(str(value).strip().lower())
+        if name is None:
+            errors.append(f"{field} must be one of {list(names.values())}, not {value!r}")
+        else:
+            settings[field] = name
+    return settings
+
+
+def _document_record(settings: dict[str, str], layout: dict[str, Any]) -> list[Any]:
+    """P11DOC|<length unit>|<sheet style>|<1: leave the custom sheet size>; a sheet
+    with a custom size ignores the style."""
+    unit, style = settings.get("length_unit"), settings.get("sheet_style")
+    return [
+        "P11DOC",
+        "" if unit is None else {v: k for k, v in LENGTH_UNITS.items()}[unit],
+        "" if style is None else SHEET_STYLES[style],
+        "1" if style is not None and layout.get("sheet_style") == "custom" else "",
+    ]
 
 
 def _segment_view_record(
@@ -2706,6 +2907,20 @@ def check_layout(
                     f"covering {c['designator'] or key}: {field} is {c.get(field)} "
                     f"in the saved drawing, not {name}"
                 )
+    labels = {o[k]: o for k in ("unique_id", "designator") for o in layout.get("layout_labels", [])}
+    for what, key, field, value in expect.get("styles", []):
+        obj = (coverings if what == "covering" else labels).get(key)
+        if obj is None:
+            problems.append(f"{what} {key}: not in the saved drawing")
+        elif obj.get(field) != value:
+            problems.append(
+                f"{what} {obj['designator'] or key}: {field} is {obj.get(field)} in the saved "
+                f"drawing, not {value}"
+            )
+    problems += changed_lengths(layout, expect.get("bundle_lengths", {}))
+    for field, value in expect.get("document", {}).items():
+        if layout.get(field) != value:
+            problems.append(f"{field} is {layout.get(field)} in the saved drawing, not {value}")
     for key, rec in expect.get("segment_views", {}).items():
         b = bundles.get(key)
         if b is None:

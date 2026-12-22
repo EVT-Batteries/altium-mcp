@@ -1371,6 +1371,58 @@ begin
                     Misses.Add('text:' + SpecField(Rec, 1) + '.' + SpecField(Rec, 2))
                 else
                     TextsPlaced := TextsPlaced + 1;
+            end
+            else if (Kind = 'P11COVSTYLE') then
+            begin
+                // P11COVSTYLE|<ref>|<fill colour>|<border colour>|<border TSize>|
+                // <transparent 0/1>|<component kind>; empty = unchanged
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj <> nil) then
+                    if (Obj.ObjectId <> 104) then
+                        Obj := nil;
+                if (Obj = nil) then
+                    Misses.Add('covering_style:' + SpecField(Rec, 1))
+                else
+                begin
+                    if (SpecField(Rec, 2) <> '') then
+                        Obj.SetState_AreaColor(StrToInt(SpecField(Rec, 2)));
+                    if (SpecField(Rec, 3) <> '') then
+                        Obj.SetState_Color(StrToInt(SpecField(Rec, 3)));
+                    if (SpecField(Rec, 4) <> '') then
+                        Obj.SetState_BorderSize(StrToInt(SpecField(Rec, 4)));
+                    if (SpecField(Rec, 5) = '1') then
+                        Obj.SetState_Transparent(True);
+                    if (SpecField(Rec, 5) = '0') then
+                        Obj.SetState_Transparent(False);
+                    if (SpecField(Rec, 6) <> '') then
+                        Obj.SetState_ComponentKind(StrToInt(SpecField(Rec, 6)));
+                    Obj.GraphicallyInvalidate;
+                end;
+            end
+            else if (Kind = 'P11LABELKIND') then
+            begin
+                // P11LABELKIND|<ref>|<component kind>
+                Obj := FindLayoutObject(Doc, SpecField(Rec, 1));
+                if (Obj <> nil) then
+                    if (Obj.ObjectId <> 84) then
+                        Obj := nil;
+                if (Obj = nil) then
+                    Misses.Add('layout_label_kind:' + SpecField(Rec, 1))
+                else
+                    Obj.SetState_ComponentKind(StrToInt(SpecField(Rec, 2)));
+            end
+            else if (Kind = 'P11DOC') then
+            begin
+                // P11DOC|<THarnessLengthUnit>|<TSheetStyle>|<1: leave the custom
+                // sheet size>; empty = unchanged
+                SchServer.RobotManager.SendMessage(Doc.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                if (SpecField(Rec, 1) <> '') then
+                    Doc.SetState_LengthUnit(StrToInt(SpecField(Rec, 1)));
+                if (SpecField(Rec, 3) = '1') then
+                    Doc.SetState_UseCustomSheet(False);
+                if (SpecField(Rec, 2) <> '') then
+                    Doc.SheetStyle := StrToInt(SpecField(Rec, 2));
+                SchServer.RobotManager.SendMessage(Doc.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
             end;
         end;
         // Connectors getting a new view lose their pins until it is
