@@ -667,6 +667,10 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   not taken: all pins on the first point. A connector held in part keeps only its held pins
   after a render, as in Altium's import. `pins` of a point is exact: it takes pins from other
   points; not taken: only adding. Moving a split connector moves all points that hold only it.
+- **D62 Tests cannot reach Altium**: an audit hook in `tests/conftest.py` stops any start of X2.EXE and
+  any write to the exchange folder unless `ALTIUM_INTEGRATION=1`. Reason: a test that mocked
+  `execute_command` instead of `_execute_command_locked` drew into a running Altium (2026-12-22;
+  only its own synthetic sheets). Not taken: relying on the rule in the skill.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

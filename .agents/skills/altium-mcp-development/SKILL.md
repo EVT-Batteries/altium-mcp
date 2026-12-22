@@ -347,7 +347,9 @@ guessing:
 uv run --with pytest python -m pytest server/tests -q      # from the altium-mcp root
 ```
 
-Tests must never reach the live bridge. Follow the existing fixtures in
+Tests must never reach the live bridge. Under pytest `conftest.py` blocks it (`ReachedAltium` when
+a test would start X2.EXE or write the exchange folder; not under plain `unittest`): a test that
+raises it has not mocked the call. Follow the existing fixtures in
 `server/tests/test_harness_parser.py`:
 
 - mock `main.altium_bridge._execute_command_locked` (what both `execute_command` and

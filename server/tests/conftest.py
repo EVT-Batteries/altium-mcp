@@ -1,12 +1,40 @@
 """pytest: keep the server's post-mortem file (main.LAST_FAULT_FILE) out of the
 user's data folder while tests make commands fail, and run as if the user's
-desktop were shown (not locked)."""
+desktop were shown (not locked). A test that would reach a running Altium fails
+before anything is sent (_no_live_altium)."""
 
+import os
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+EXCHANGE_DIR = Path("C:/Users/Public/altium_mcp")  # main.EXCHANGE_DIR, before any patch
+
+
+class ReachedAltium(AssertionError):
+    """A test was about to start a script in Altium or write its exchange folder."""
+
+
+def _no_live_altium(event, args):
+    """Audit hook: whatever a test forgot to mock, X2.EXE is not started and no
+    file of the exchange folder is written (a pump command starts with one)."""
+    if event == "subprocess.Popen":
+        command = args[1] if isinstance(args[1], str) else " ".join(map(str, args[1] or []))
+        if "x2.exe" in f"{args[0] or ''} {command}".lower():
+            raise ReachedAltium(f"a test would run Altium: {command[:200]}")
+    elif event == "open" and isinstance(args[0], (str, os.PathLike)):
+        path, mode, flags = args
+        writes = any(c in (mode or "") for c in "wax+") or (flags or 0) & (os.O_WRONLY | os.O_RDWR)
+        if writes and str(EXCHANGE_DIR).lower() in os.path.abspath(path).lower():
+            raise ReachedAltium(f"a test would write {path}: patch the exchange files "
+                                "(altium-mcp-development skill, section 7)")
+
+
+if not os.environ.get("ALTIUM_INTEGRATION"):
+    sys.addaudithook(_no_live_altium)
 
 
 @pytest.fixture(autouse=True, scope="session")
