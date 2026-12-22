@@ -36,7 +36,7 @@ anything.
 | Upstream | v0.8.1 (`e4b2263`) merged: its 26.12 PcbLib fix, script host-access refusal, ERC suppression, `replace_component` and DbLib work taken as is; three conflicts merged by hand (D44, D45) |
 | Running MCP server | restarted 2026-12-21 with D40 / D41; D42-D45 and upstream v0.8.1's Python need another restart (the Pascal side is already the merged code: it is read on every run) |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 1292 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
+| Unit tests | 1330 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | 2026-12-21 (upstream merge): a 27-step regression on renamed scratch copies, pre-merge against merged code, equal step for step (launch), 13 bridge steps through the pump; `get_footprint_primitives` dumps a footprint on 26.12 (`docs/UPSTREAM_SYNC_2026-12-21.md`). 2026-12-15: wire lengths against Altium on 8 real layouts (138 wires, D40) and wire end pins on 12 real wiring diagrams (166 wires, D41), all equal; Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), the SVG render fallback (D39: layout and component views drawn), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -124,12 +124,12 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
   stored pin pairs. Altium's own multi-board checks run only in Altium.
 - **Clean check results**: a check set to No Report in the project options is not run, and the
   tools do not say so yet.
-- **Closed-beta objects** (records 150, 152): Altium removes them when it loads a harness document;
-  the readers skip them without a word. Do not edit a wiring diagram that holds them.
+- **Closed-beta objects** (records 150, 152): Altium removes them when it loads a harness document.
+  The wiring tools refuse to save one that holds them (D66); the layout tools do not check yet.
 - **Embedded 3D models of a layout**: any save removes them while `HarnessDesign.Embed3DModel` is
   off (the default).
-- **Taps**: the wire running through a tap is not in the reader's wire list, so a net through
-  one looks open. Splices are fine.
+- **Unnamed wires** (comment `*`): their pins share the net name `*` in the readers; group pins by
+  the wires and splices, not by that name.
 - **Bundle routes**: never trust the reader alone; `edit_harness_layout` / `import_harness_changes`
   fail on a `bundle_check` mismatch with Altium (D18). A snapped layout label follows its bundle
   (26.10+): moves of it do not hold (D20 warns).

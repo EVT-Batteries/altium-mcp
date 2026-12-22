@@ -681,6 +681,15 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D64 HarnessDesignator beats part numbers (P9)**: it is the link Altium itself keeps. Two projects
   with one designator, or part numbers that fit another project better, are issues; not taken: letting
   the part numbers win silently.
+- **D65 Intended connections and broken wires (P6, `harness_connections.py`)**: a logical signal counts
+  as wired through stored attachments only, as in Altium; `joined_otherwise` marks a wire that merely
+  lies there; not taken: accepting the position. Segments of a broken wire: a parameter only some
+  segments have is no difference, an empty text ("*") equals a missing one. A net through a tap takes
+  the name of the wire running through; not taken: calling different names an issue. The issues use
+  Altium's default levels, not the project's.
+- **D66 No save of a document with closed-beta objects (P6)**: every tool that saves a wiring diagram
+  refuses it unless `allow_closed_beta_loss=True`, because Altium drops the objects on load. Not
+  taken: only reporting them.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

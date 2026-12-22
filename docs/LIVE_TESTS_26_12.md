@@ -83,3 +83,18 @@ Docs (PDF, folder Rep2, file d.PDF).
 3. **User**: rename a net on one PCB of the project, Design > Import Changes on the multi-board
    schematic, leave the conflict unresolved, save. `conflicts` lists the pin with both names and
    there is a `net_conflict` issue.
+
+**P6, wiring reading.** Steps 1 - 3 need objects placed by hand.
+
+1. **User**: on a scratch sheet a wire P1.1 - J1.1 (net A), a tap on it with a branch to J1.2 (net B);
+   save. `get_harness_data`: `style` "tap", `through_wire` and `branch_wires` right, both J1 pins on
+   net A. `check_harness_wiring(altium_check=True)`: no mismatch.
+2. **User**: delete the branch, save. `check_harness_wiring`: `unnecessary_tap`; the same in Altium's
+   Messages after Validate.
+3. **User**: on a copy of a sheet with logical signals swap two wire ends at one connector, save.
+   `check_harness_wiring`: 2 `unwired_connection`, 2 `wrong_pin`; the same in Messages.
+4. Two sheets sharing a broken wire: `add_harness_wiring(wire_updates=...)` changes the gauge on one;
+   `get_erc_violations` on the .PrjHar: "Mismatched parameters in connected wire segments", both sheets.
+5. A crimp with `StripLength` 1574803, saved: `get_harness_data` gives 4.0 mm.
+
+Closed-beta objects (150, 152) cannot be tested without a document that holds them.
