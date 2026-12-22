@@ -660,6 +660,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D60 A save counts only when Altium says so (P1, P2; F10)**: `DoFileSave` returned True and the
   document is no longer modified (probed live 2026-12-22: True, file written). `view_only` names a
   project in view-only mode; that branch cannot be provoked on a licensed seat.
+- **D61 A split connector keeps its split (P2, `harness_layout_pins.py`)**: which pins each
+  connection point holds is remembered from the saved file by part, display mode and designator
+  and given back after renders and imports. Not taken: a script variable (lost on the project
+  reload). A split whose pin ids are already dead in the file stays unassigned and is reported;
+  not taken: all pins on the first point. A connector held in part keeps only its held pins
+  after a render, as in Altium's import. `pins` of a point is exact: it takes pins from other
+  points; not taken: only adding. Moving a split connector moves all points that hold only it.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
