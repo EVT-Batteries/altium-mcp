@@ -71,6 +71,7 @@ from harness_parser import (
     get_harness_wiring_docs,
     parse_prjhar,
 )
+import output_check
 from outjob_parser import parse_outjob
 
 # Set MCP_DIR to the directory of the current Python file
@@ -10120,14 +10121,17 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     """
     Run specified output job containers
 
-    The OutJob's project must be open in Altium. A PDF (Publish) container
-    reports output_file and output_verified: true once Altium has written
-    that file, waiting up to 300 s for it (a large schematic PDF takes
-    longer than a minute). output_verified is false for generated-file containers and
-    for PDFs that Altium names itself (after each output, or from an
-    expression). When a PDF already exists and the container prompts before
-    overwriting (the default), Altium asks in a dialog and the run waits for
-    the answer.
+    The OutJob's project must be open in Altium. Nothing is run when a PDF the
+    OutJob names is locked or read-only, or a report in a container's own folder
+    is locked: "locked_files" names them. A generated-files container reports
+    output_folder and files_written (new or changed there), and fails when there
+    are none. A PDF (Publish) container reports output_file and output_verified:
+    true once Altium has written that file, waiting up to 300 s for it (a large
+    schematic PDF takes longer than a minute). output_verified is false, with a
+    "note", where the files cannot be checked: a time-stamped folder, archive and
+    copy outputs, a folder shared with another container. When a PDF already
+    exists and the container prompts before overwriting (the default), Altium asks
+    in a dialog and the run waits for the answer.
 
     Harness projects: Altium drops the Description parameter of layout
     coverings and layout labels whenever it loads a layout drawing, yet BOMs
@@ -10150,6 +10154,28 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     logger.info(f"Running output jobs from {outjob_path or 'the first open OutJob'}")
     logger.info(f"Containers to run: {container_names}")
 
+    run_path = outjob_path
+    if not run_path:
+        # the OutJob Altium would pick, so it can be checked and then run
+        found = await altium_bridge.execute_command("get_output_job_containers", {"outjob_path": ""})
+        if not found.get("success"):
+            error = found.get("error", "Unknown error")
+            return json.dumps({"success": False, "error": f"Failed to find the OutJob: {error}"})
+        listed = found.get("result")
+        if isinstance(listed, str):
+            listed = json.loads(listed)
+        run_path = (listed or {}).get("outjob_path", "")
+    targets = output_check.targets(run_path, container_names)
+    locked = output_check.blocked_targets(targets)
+    if locked:
+        return json.dumps({
+            "success": False,
+            "outjob_path": run_path,
+            "locked_files": locked,
+            "error": "Locked or read-only output files, close or unlock them first: "
+                     f"{', '.join(locked)}. Nothing was sent to Altium.",
+        })
+
     prepared = {}
     for hook in PRE_OUTPUT_JOB_HOOKS:
         try:
@@ -10160,10 +10186,12 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
         if done:
             prepared[done[0]] = done[1]
 
+    before = output_check.before_run(targets)
+
     # Execute the command in Altium to run output jobs
     response = await altium_bridge.execute_command(
         "run_output_jobs",
-        {"outjob_path": outjob_path, "container_names": container_names},
+        {"outjob_path": run_path, "container_names": container_names},
     )
 
     # Check for success
@@ -10176,6 +10204,15 @@ async def run_output_jobs(ctx: Context, container_names: list, outjob_path: str 
     result_data = response.get("result", {})
 
     logger.info("Output jobs execution completed")
+
+    if targets:
+        if isinstance(result_data, str):
+            try:
+                result_data = json.loads(result_data)
+            except ValueError:
+                result_data = {"result": result_data}
+        if isinstance(result_data, dict):
+            await asyncio.to_thread(output_check.check_results, result_data, targets, before)
 
     if prepared:
         if isinstance(result_data, str):

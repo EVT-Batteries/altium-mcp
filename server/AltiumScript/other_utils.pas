@@ -1699,6 +1699,8 @@ var
     FileName, BaseDir, ProjectDir, Method: String;
 begin
     Result := '';
+    // A media folder ([Media Name], ...) adds a subfolder: not known here
+    if IniFile.ReadString('PublishSettings', 'OutputPathMedia' + IntToStr(J), '') <> '' then Exit;
     Method := IniFile.ReadString('PublishSettings', 'PublishMethod' + IntToStr(J), '0');
     if Method = '0' then
     begin
