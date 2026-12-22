@@ -74,6 +74,8 @@ async def get_multiboard_data(
       no_harness_connector (no connector of the matched project mates the device: wrong
         port, key or part; info on a crimp / wire termination end),
       ambiguous_harness_connector (several identical connectors fit: pass entry_map),
+      duplicate_harness_connector (different connectors of a harness share a
+        designator: none is traced, and an entry one may belong to is in_doubt),
       pin_missing_on_device / pin_missing_on_harness, merged_entry_not_traced,
       wired_to_unused_pin (harness wire on a device pin named NC / RSVD),
       single_device_net (a wired net that reaches no other device pin, with every
@@ -353,6 +355,9 @@ async def edit_multiboard_schematic(
                             "entry": e["entry"],
                             "reason": f"connector candidates {e['candidates']}; pass entry_map"
                             if e.get("candidates")
+                            else f"several harness connectors are called {e['in_doubt']}; "
+                            "annotate them first"
+                            if e.get("in_doubt")
                             else "no harness connector matched",
                         }
                     )

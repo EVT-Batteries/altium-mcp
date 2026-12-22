@@ -648,6 +648,7 @@ class EditToolTest(unittest.IsolatedAsyncioTestCase):
                             "connector_part": "PART_B",
                         },
                         {"entry": "H_1.Entry_2", "candidates": ["P2", "P3"]},
+                        {"entry": "H_1.Entry_3", "in_doubt": "P4"},
                     ],
                 },
                 {"connection": "H_2", "matched_project": None, "candidates": []},
@@ -670,7 +671,11 @@ class EditToolTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "entry": "H_1.Entry_2",
                     "reason": "connector candidates ['P2', 'P3']; pass entry_map",
-                }
+                },
+                {
+                    "entry": "H_1.Entry_3",
+                    "reason": "several harness connectors are called P4; annotate them first",
+                },
             ],
         )
 

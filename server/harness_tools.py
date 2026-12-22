@@ -4098,6 +4098,8 @@ async def get_harness_data(
     rectangles x1/y1/x2/y2 with the wires they link; a shield with connection
     (style 1) also gives its pin and drain_wires. Wire breaks give the wire they sit on;
     wires with the same designator on other sheets of the project are one connection.
+    Each pin's connection is the same text on all pins the wiring joins; its net is a
+    label: on a wire without a name the wire's designator (net_unnamed).
     A splice with style "tap" sits on through_wire and joins branch_wires to it: one net,
     named after the through wire. logical_signals are the connections the multi-board
     design intends (name, end1 / end2 as "P1.3" or a no-connect, wired as Altium judges it;

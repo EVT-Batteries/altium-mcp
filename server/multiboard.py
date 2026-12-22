@@ -36,12 +36,13 @@ import configparser
 import json
 import re
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
 from csv_dblib import DbLib, find_dblib, load_dblib
-from harness_parser import get_harness_wiring_docs, parse_wirdoc
+from harness_connections import connector_parts, distinct_names
+from harness_parser import parse_harness_sheets
 
 CONNECTION_KINDS = {
     "__logicalHarnessConnection": "harness",
@@ -689,27 +690,42 @@ def _mating(db: DbLib | None, part_number: str | None) -> tuple[set[str], str | 
 
 
 def _harness_connectors(project: Path) -> list[dict[str, Any]]:
+    """The connectors of a harness project; the parts of a multi-part one, each an
+    object of its own in Altium, together."""
     out = []
-    for doc in get_harness_wiring_docs(project):
-        data = parse_wirdoc(doc)
-        for c in data["connectors"]:
-            params = c.get("parameters", {})
-            out.append(
-                {
-                    "designator": c["designator"],
-                    "part_number": params.get("PartNumber") or c.get("comment", ""),
-                    "sheet": doc.name,
-                    # A pin is in a net only when a wire lands on it: no-connect
-                    # pins keep their callout text as net name
-                    "pins": {
-                        p["designator"]: p.get("net")
-                        if p.get("connected_wire")
-                        else None
-                        for p in c["pins"]
-                    },
-                }
-            )
+    sheets = [(doc.name, data) for doc, data in parse_harness_sheets(project)]
+    for sheet, parts in connector_parts(sheets):
+        first = parts[0]
+        # A pin is in a net only when a wire lands on it: no-connect pins keep
+        # their callout text as net name
+        pins: dict[str, str | None] = {}
+        # What the wiring really joins, whatever the net is called
+        connections: dict[str, list[str]] = {}
+        for p in (p for c in parts for p in c["pins"]):
+            net = p.get("net") if p.get("connected_wire") else None
+            pins[p["designator"]] = pins.get(p["designator"]) or net
+            if p.get("connection"):
+                connections.setdefault(p["designator"], []).append(p["connection"])
+        part_number = next(
+            (n for c in parts if (n := c.get("parameters", {}).get("PartNumber"))), None
+        )
+        out.append(
+            {
+                "designator": first["designator"],
+                "part_number": part_number or first.get("comment", ""),
+                "sheet": sheet,
+                "unique_id": first["unique_id"],
+                "pins": pins,
+                "connections": connections,
+            }
+        )
     return out
+
+
+def _repeated_designators(harness: list[dict[str, Any]]) -> list[str]:
+    """Designators that several connectors of a harness have (an annotation error)."""
+    counts = Counter(k["designator"] for k in harness)
+    return sorted(d for d, n in counts.items() if n > 1)
 
 
 def _fits(db: DbLib | None, device_pn: str, harness_pn: str) -> bool:
@@ -877,8 +893,26 @@ def review_multiboard(
             harness_review.append(review)
             continue
         harness = connectors_of(match)
+        repeats = _repeated_designators(harness)
+        for repeated in repeats:
+            found = sum(k["designator"] == repeated for k in harness)
+            issues.append(
+                _issue(
+                    "error",
+                    "duplicate_harness_connector",
+                    f"{c['designator']}.{repeated}",
+                    f"{found} different connectors of {match} are called {repeated}: "
+                    "annotate them; none is traced to a device",
+                )
+            )
+        # No entry is matched to one of these. One that they fit, or that names
+        # them, may be theirs: nothing else is guessed for it either
+        doubtful = [k for k in harness if k["designator"] in repeats]
+        harness = [k for k in harness if k["designator"] not in repeats]
         part_of = {k["designator"]: k["part_number"] for k in harness}
         forced = dict((entry_map or {}).get(c["designator"], {}))
+        in_doubt = {e: [d] for e, d in forced.items() if d in repeats}
+        forced = {e: d for e, d in forced.items() if e not in in_doubt}
         # An entry carrying a component designated after a harness connector
         # (assign_entry_parts) is assigned to that connector
         for e in c["entries"]:
@@ -887,8 +921,15 @@ def review_multiboard(
                 for d in e["component_designators"]
                 if d in part_of and not d.endswith("?")
             ]
-            if e["designator"] not in forced and named:
+            if e["designator"] in forced or e["designator"] in in_doubt:
+                continue
+            need = needs.get(e["designator"])
+            if named:
                 forced[e["designator"]] = named[0]
+            elif found := [d for d in e["component_designators"] if d in repeats] or [
+                k["designator"] for k in doubtful if need and fits(*need, k)
+            ]:
+                in_doubt[e["designator"]] = found
         taken = set(forced.values())
         pending = []
         for e in c["entries"]:
@@ -900,6 +941,18 @@ def review_multiboard(
             }
             if e["designator"] in forced:
                 row["connector"] = forced[e["designator"]]
+            elif e["designator"] in in_doubt:
+                names = ", ".join(sorted(set(in_doubt[e["designator"]])))
+                issues.append(
+                    _issue(
+                        "warning",
+                        "ambiguous_harness_connector",
+                        e["label"],
+                        f"not matched: {names} may belong here, but several connectors "
+                        f"of {match} are called so; annotate them first",
+                    )
+                )
+                row["in_doubt"] = names
             elif need:
                 row["candidates"] = [
                     k["designator"] for k in harness if fits(need[0], need[1], k)
@@ -957,7 +1010,7 @@ def review_multiboard(
                         f"({', '.join(row['candidates'])}); pass entry_map",
                     }
                 )
-            elif row["needs"]:
+            elif row["needs"] and "in_doubt" not in row:
                 detail = f"no connector of {match} mates {row['needs']}"
                 severity = "error"
                 # A lug or ferrule end has no connector to find
@@ -1011,10 +1064,11 @@ def _trace(
     """Per-pin table of each device entry, and nets traced device to device.
 
     Nodes: ("d", device entry, pin), ("h", connection, harness connector, pin),
-    ("net", connection, harness net) and ("c", pin id) for a cable's own pins. Each
-    harness connection is one instance of its project, so two harnesses built from
-    the same project stay apart. Net names join pins only inside one harness or
-    one PCB module.
+    ("net", connection, harness net), ("wiring", connection, wires that are joined)
+    and ("c", pin id) for a cable's own pins. Each harness connection is one instance
+    of its project, so two harnesses built from the same project stay apart. Net names
+    join pins only inside one harness or one PCB module; wires without a name are
+    labelled each its own.
     """
     parent: dict[Any, Any] = {}
 
@@ -1042,13 +1096,26 @@ def _trace(
         project = matched.get(c["designator"])
         if not project:
             continue
-        harness = {k["designator"]: k for k in connectors_of(project)}
-        for k in harness.values():
+        connectors = connectors_of(project)
+        repeated = _repeated_designators(connectors)
+        harness = {k["designator"]: k for k in connectors if k["designator"] not in repeated}
+        own_names = distinct_names(
+            (k["designator"], k.get("unique_id") or k["part_number"], k["sheet"])
+            for k in connectors
+        )
+        for k, own_name in zip(connectors, own_names):
+            name = own_name if k["designator"] in repeated else k["designator"]
             for pin, net in k["pins"].items():
                 if net:
                     union(
-                        ("h", c["designator"], k["designator"], pin),
+                        ("h", c["designator"], name, pin),
                         ("net", c["designator"], net),
+                    )
+            for pin, connections in k.get("connections", {}).items():
+                for joined in connections:
+                    union(
+                        ("h", c["designator"], name, pin),
+                        ("wiring", c["designator"], joined),
                     )
         for e in c["entries"]:
             k = harness.get(assigned.get(e["label"], ("", ""))[1])

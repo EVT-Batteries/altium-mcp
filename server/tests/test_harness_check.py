@@ -56,6 +56,16 @@ class TestHarnessCheck(unittest.TestCase):
              patch.object(Path, "exists", return_value=True):
             return check_harness_wiring("sheet.WirDoc")
 
+    def test_wire_between_the_parts_of_a_connector(self):
+        part_a = {"designator": "J1", "pins": [_pin("1", 120, 500, True)]}
+        part_b = {"designator": "J1", "pins": [_pin("2", 120, 300, True)]}
+        for y, expected in ((400, []), (300, ["through_connector"])):
+            res = self.check(_sheet(
+                [_wire("W1", [50, y, 200, y])], (part_a, part_b),
+                breaks=[{"x": 50, "y": y}, {"x": 200, "y": y}],
+            ))
+            self.assertEqual(self.types(res), expected, y)
+
     def types(self, res):
         return [p["type"] for p in res["problems"]]
 

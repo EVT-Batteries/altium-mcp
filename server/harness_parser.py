@@ -16,7 +16,14 @@ from typing import Any
 
 import olefile
 
-from harness_connections import Groups, mark_wired_signals, wiring_issues
+from harness_connections import (
+    UNNAMED,
+    Groups,
+    connector_parts,
+    mark_connections,
+    mark_wired_signals,
+    wiring_issues,
+)
 
 
 def parse_pipe_record(text: str) -> dict[str, str]:
@@ -602,6 +609,7 @@ def parse_wirdoc_records(
                 "index": idx,
                 "designator": "?",
                 "lib_reference": props.get("LibReference", ""),
+                "source_library": _text(props, "SourceLibraryName"),
                 "description": props.get("ComponentDescription", ""),
                 "comment": props.get("ComponentDescription", ""),
                 "location": {
@@ -989,7 +997,7 @@ def parse_wirdoc_records(
         if len(pts) >= 4:
             e1 = (pts[0], pts[1])
             e2 = (pts[-2], pts[-1])
-            w_net = w["net"] if w["net"] != "?" else None
+            w_net = w["net"] if w["net"] not in UNNAMED else None
 
             # Endpoint 1
             matched_pin1 = pin_by_uid.get(
@@ -1061,7 +1069,7 @@ def parse_wirdoc_records(
         splice_pins = []
         splice_net_names = []
         for w in splice_wires:
-            if w["net"] != "?":
+            if w["net"] not in UNNAMED:
                 splice_net_names.append(w["net"])
             for pt in [
                 (w["points"][0], w["points"][1]),
@@ -1087,7 +1095,6 @@ def parse_wirdoc_records(
     # it. It takes the name of the wire through the first tap, else of the first
     # wire that has one.
     named: set[Any] = set()
-    unnamed = (None, "", "?", "*")  # Altium saves an empty comment as "*"
     for first in taps:
         if first is None or wire_groups.find(id(first)) in named:
             continue
@@ -1095,8 +1102,8 @@ def parse_wirdoc_records(
         named.add(group)
         members = [w for w in wires_dict.values() if wire_groups.find(id(w)) == group]
         pins = [p for w in members for p in end_pins[id(w)]]
-        names = [w["net"] for w in [first, *members] if w["net"] not in unnamed]
-        names += [p["net"] for p in pins if p["net"] not in unnamed]
+        names = [w["net"] for w in [first, *members] if w["net"] not in UNNAMED]
+        names += [p["net"] for p in pins if p["net"]]
         for p in pins if names else ():
             p["net"] = names[0]
 
@@ -1126,25 +1133,6 @@ def parse_wirdoc_records(
         for c in connector_list
     )
 
-    # Build net-to-pin connectivity mapping
-    nets_to_pins: dict[str, list[dict[str, Any]]] = {}
-    for c in connector_list:
-        for pin in c["pins"]:
-            if pin["net"]:
-                net_name = pin["net"]
-                if net_name not in nets_to_pins:
-                    nets_to_pins[net_name] = []
-                nets_to_pins[net_name].append(
-                    {
-                        "connector": c["designator"],
-                        "pin": pin["designator"],
-                        "pin_name": pin["name"],
-                        "electrical": pin["electrical"],
-                    }
-                )
-
-    unique_nets = sorted({nl["text"] for nl in net_labels}.union(nets_to_pins.keys()))
-
     wires_list = sorted(wires_dict.values(), key=lambda w: w["designator"])
     splices_list = sorted(splices_dict.values(), key=lambda s: s["designator"])
     graphics = sheet_graphics(records)
@@ -1167,7 +1155,7 @@ def parse_wirdoc_records(
             "connected_pins": connected_pins,
             "text_count": len(texts_list),
             "net_label_count": len(net_labels),
-            "unique_net_count": len(unique_nets),
+            "unique_net_count": 0,  # _index_nets
             "twist_count": len(rect_lists["twists"]),
             "shield_count": len(rect_lists["shields"]),
             "cable_count": len(rect_lists["cables"]),
@@ -1191,9 +1179,11 @@ def parse_wirdoc_records(
         "pictures": graphics["pictures"],
         "lines": graphics["lines"],
         "net_labels": net_labels,
-        "nets": unique_nets,
-        "net_connections": nets_to_pins,
+        "nets": [],
+        "net_connections": {},
     }
+    mark_connections([("", result)])
+    _index_nets(result)
     mark_wired_signals(result)
     # Counts of what most sheets do not have: absent when 0
     for key, count in (
@@ -1213,6 +1203,26 @@ def parse_wirdoc_records(
             "pin_ends_mils": [[round(v * 10, 4) for v in end] for end in beta_pin_ends],
         }
     return result
+
+
+def _index_nets(parsed: dict[str, Any]) -> None:
+    """Set a sheet's net lists (nets, net_connections: net -> its pins) from the
+    nets of its pins."""
+    nets_to_pins: dict[str, list[dict[str, Any]]] = {}
+    for c in parsed["connectors"]:
+        for pin in c["pins"]:
+            if pin["net"]:
+                nets_to_pins.setdefault(pin["net"], []).append(
+                    {
+                        "connector": c["designator"],
+                        "pin": pin["designator"],
+                        "pin_name": pin["name"],
+                        "electrical": pin["electrical"],
+                    }
+                )
+    parsed["net_connections"] = nets_to_pins
+    parsed["nets"] = sorted({nl["text"] for nl in parsed["net_labels"]}.union(nets_to_pins))
+    parsed["summary"]["unique_net_count"] = len(parsed["nets"])
 
 
 def _logical_signals(
@@ -1334,6 +1344,18 @@ def get_harness_wiring_docs(file_path: Path | str) -> list[Path]:
     return []
 
 
+def parse_harness_sheets(file_path: Path | str) -> list[tuple[Path, dict[str, Any]]]:
+    """Every wiring diagram of a .PrjHar (or the one .WirDoc) with its
+    parse_wirdoc output, the connections and unnamed nets of its pins taken over
+    all sheets: a wire broken over two of them is one connection."""
+    sheets = [(doc, parse_wirdoc(doc)) for doc in get_harness_wiring_docs(file_path)]
+    if len(sheets) > 1:
+        mark_connections([(doc.name, parsed) for doc, parsed in sheets])
+        for _, parsed in sheets:
+            _index_nets(parsed)
+    return sheets
+
+
 def get_harness_components(
     file_path: Path | str, include_parameters: bool = False
 ) -> list[dict[str, Any]]:
@@ -1341,12 +1363,9 @@ def get_harness_components(
 
     Compatible with the output format of `get_project_components`.
     """
-    path = Path(file_path)
-    wiring_docs = get_harness_wiring_docs(path)
     all_components: list[dict[str, Any]] = []
 
-    for w_path in wiring_docs:
-        data = parse_wirdoc(w_path)
+    for w_path, data in parse_harness_sheets(file_path):
         for c in data.get("connectors", []):
             comp: dict[str, Any] = {
                 "designator": c["designator"],
@@ -1444,10 +1463,8 @@ def get_harness_component_pins(
 
 def get_harness_nets(file_path: Path | str) -> list[str]:
     """Get all unique net names across a harness project or document."""
-    wiring_docs = get_harness_wiring_docs(file_path)
     nets: set[str] = set()
-    for w_path in wiring_docs:
-        data = parse_wirdoc(w_path)
+    for _, data in parse_harness_sheets(file_path):
         nets.update(data.get("nets", []))
     return sorted(nets)
 
@@ -1459,11 +1476,9 @@ def get_harness_net_connections(
 
     Compatible with `get_net_connections`.
     """
-    wiring_docs = get_harness_wiring_docs(file_path)
     all_connections: dict[str, list[dict[str, Any]]] = {}
 
-    for w_path in wiring_docs:
-        data = parse_wirdoc(w_path)
+    for w_path, data in parse_harness_sheets(file_path):
         for net, pins in data.get("net_connections", {}).items():
             if net not in all_connections:
                 all_connections[net] = []
@@ -1542,23 +1557,29 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
     - Unconnected pins
     - Single-pin nets
     - Missing component references (no LibReference or PartNumber)
+      (the parts of a multi-part connector count as one connector)
     - Altium's checks of the intended connections of a multi-board design
       (unwired, wrong pin, shorted nets), of taps and of the segments of a broken
       wire (harness_connections), under Altium's names and default levels
     """
-    wiring_docs = get_harness_wiring_docs(file_path)
     violations: list[dict[str, str]] = []
 
     seen_designators: dict[str, str] = {}
-    all_net_connections: dict[str, list[str]] = {}
+    # net -> its pins; a pin that several parts of a connector show counts once
+    all_net_connections: dict[str, dict[Any, str]] = {}
 
-    sheets: list[tuple[str, dict[str, Any]]] = []
+    parsed_sheets = parse_harness_sheets(file_path)
+    sheets: list[tuple[str, dict[str, Any]]] = [(doc.name, data) for doc, data in parsed_sheets]
+    parts_of = {id(c): parts for _, parts in connector_parts(sheets) for c in parts}
 
-    for doc in wiring_docs:
-        data = parse_wirdoc(doc)
-        sheets.append((doc.name, data))
+    def is_open(pin: dict[str, Any]) -> bool:
+        return not (pin.get("net") or pin.get("is_no_connect") or pin.get("connected_wire"))
+
+    for doc, data in parsed_sheets:
         for c in data.get("connectors", []):
             des = c["designator"]
+            parts = parts_of[id(c)]
+            is_first = c is parts[0]
             # 1. Unannotated designator check
             if "?" in des:
                 violations.append(
@@ -1571,7 +1592,7 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                     }
                 )
             # 2. Duplicate designator check
-            elif des in seen_designators:
+            elif is_first and des in seen_designators:
                 violations.append(
                     {
                         "level": "Error",
@@ -1582,12 +1603,14 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                         ),
                     }
                 )
-            else:
+            elif is_first:
                 seen_designators[des] = doc.name
 
             # 3. Missing part number / lib reference check
-            if not c.get("lib_reference") and not c.get("parameters", {}).get(
-                "PartNumber"
+            if (
+                is_first
+                and not c.get("lib_reference")
+                and not any(o.get("parameters", {}).get("PartNumber") for o in parts)
             ):
                 violations.append(
                     {
@@ -1600,13 +1623,20 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                     }
                 )
 
-            # Check pins
+            # Check pins. A pin that several parts show is open when it is open on
+            # all of them, and reported on the first
+            elsewhere = {
+                p["designator"]
+                for n, o in enumerate(parts)
+                for p in o.get("pins", [])
+                if o is not c and (not is_open(p) or any(c is later for later in parts[n + 1 :]))
+            }
             for pin in c.get("pins", []):
                 p_des = pin["designator"]
                 p_net = pin.get("net")
-                is_nc = pin.get("is_no_connect", False)
-                has_wire = bool(pin.get("connected_wire"))
-                if not p_net and not is_nc and not has_wire:
+                if is_open(pin):
+                    if p_des in elsewhere:
+                        continue
                     violations.append(
                         {
                             "level": "Warning",
@@ -1618,9 +1648,8 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                         }
                     )
                 elif p_net:
-                    if p_net not in all_net_connections:
-                        all_net_connections[p_net] = []
-                    all_net_connections[p_net].append(f"{des}.{p_des}")
+                    key = (id(parts[0]), p_des) if len(parts) > 1 and p_des else id(pin)
+                    all_net_connections.setdefault(p_net, {})[key] = f"{des}.{p_des}"
 
     # 4. Single pin nets check
     for net, pins in all_net_connections.items():
@@ -1629,7 +1658,7 @@ def get_harness_erc_violations(file_path: Path | str) -> dict[str, Any]:
                 {
                     "level": "Warning",
                     "type": "Single Pin Net",
-                    "detail": f"Net '{net}' has only 1 connection ({pins[0]})",
+                    "detail": f"Net '{net}' has only 1 connection ({next(iter(pins.values()))})",
                 }
             )
 

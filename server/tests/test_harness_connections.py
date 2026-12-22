@@ -13,11 +13,15 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import harness_tools
 from harness_check import check_harness_wiring, compare_wire_pins
-from harness_connections import wiring_issues
+from harness_connections import connector_parts, wiring_issues
 from harness_fixture import ConnectedSheet, main_sheet, write_prjhar, write_wirdoc
 from harness_parser import (
     closed_beta_lost_on_save,
+    get_harness_components,
     get_harness_erc_violations,
+    get_harness_net_connections,
+    get_harness_nets,
+    parse_harness_sheets,
     parse_wirdoc,
     parse_wirdoc_records,
 )
@@ -307,6 +311,127 @@ class TestBrokenWires(unittest.TestCase):
         self.assertEqual(len(compare_wire_pins(parsed, altium)[1]), 1)
 
 
+def _pins(parsed, key):
+    """{"P3.1": value} of the pins that have one."""
+    return {
+        f"{c['designator']}.{p['designator']}": p[key]
+        for c in parsed["connectors"] for p in c["pins"] if p.get(key)
+    }
+
+
+class TestConnections(unittest.TestCase):
+    """The pins real wiring joins ("connection"), whatever their nets are called."""
+
+    def groups(self, sheet):
+        found = {}
+        for pin, connection in _pins(_parse(sheet.finish()), "connection").items():
+            found.setdefault(connection, []).append(pin)
+        return found
+
+    def test_unnamed_wires_are_separate_nets_named_after_the_wire(self):
+        for empty in ("*", ""):
+            with self.subTest(empty):
+                s = ConnectedSheet()
+                s.join("W1", empty, 120, 400, 580, 400)
+                s.join("W2", empty, 120, 350, 580, 350)
+                parsed = _parse(s.finish())
+                self.assertEqual(
+                    {n: [f"{p['connector']}.{p['pin']}" for p in pins]
+                     for n, pins in parsed["net_connections"].items()},
+                    {"W1": ["J3.1", "P3.1"], "W2": ["J3.2", "P3.2"]},
+                )
+                self.assertEqual(parsed["nets"], ["W1", "W2"])
+                self.assertEqual(_pins(parsed, "connection"), _pins(parsed, "net"))
+
+    def test_named_wires_keep_their_net_and_have_their_own_connection(self):
+        s = ConnectedSheet()
+        s.join("W1", "GND", 120, 400, 580, 400)
+        s.join("W2", "GND", 120, 350, 580, 350)
+        parsed = _parse(s.finish())
+        self.assertEqual(len(parsed["net_connections"]["GND"]), 4)
+        self.assertEqual(self.groups(s), {"W1": ["J3.1", "P3.1"], "W2": ["J3.2", "P3.2"]})
+
+    def test_wires_met_at_splices_taps_and_pins_are_one_connection(self):
+        s = tapped_sheet()  # W1 with branch W2: P3.1, J3.1, J3.2
+        s.join("W3", "*", 120, 300, 300, 300)
+        s.splice("SP1", 300, 300)
+        s.join("W4", "*", 300, 300, 580, 300, attached=False)  # only lies on both
+        s.join("W5", "*", 580, 300, 560, 300, 560, 250, 580, 250)
+        self.assertEqual(
+            self.groups(s),
+            {"W1": ["J3.1", "J3.2", "P3.1"], "W3": ["J3.3", "J3.4", "P3.3"]},
+        )
+
+    def test_unnamed_wire_takes_the_name_its_connection_has(self):
+        s = ConnectedSheet()
+        s.join("W1", "*", 120, 400, 580, 400)
+        s.join("W2", "SIG", 580, 400, 560, 400, 560, 350, 580, 350)
+        self.assertEqual(set(_pins(_parse(s.finish()), "net").values()), {"SIG"})
+
+    def test_splice_takes_the_first_real_name(self):
+        s = ConnectedSheet()
+        s.join("W1", "*", 120, 400, 300, 400)
+        s.splice("SP1", 300, 400)
+        s.join("W2", "PWR", 300, 400, 580, 400)
+        self.assertEqual(
+            _pins(_parse(s.finish()), "net"), {"P3.1": "PWR", "J3.1": "PWR"}
+        )
+
+    def test_wires_sharing_a_designator_or_a_net_name_stay_apart(self):
+        s = ConnectedSheet()
+        for uid, y in (("A1", 400), ("A2", 350)):
+            s.records[s.join("W?", "*", 120, y, 580, y)]["UniqueID"] = uid
+        s.join("W3", "*", 120, 300, 580, 300)
+        s.join("W4", "W3", 120, 250, 580, 250)  # a net called like the unnamed wire
+        parsed = _parse(s.finish())
+        self.assertEqual(
+            {n: len(p) for n, p in parsed["net_connections"].items()},
+            {"W? (A1)": 2, "W? (A2)": 2, "W3 (W3UID)": 2, "W3": 2},
+        )
+
+    def test_unwired_pin_has_no_connection(self):
+        pins = _parse(ConnectedSheet().finish())["connectors"][0]["pins"]
+        self.assertEqual([(p["net"], p["connection"]) for p in pins], [(None, None)] * 4)
+
+
+class TestConnectorParts(unittest.TestCase):
+    """Which connector objects are the parts of one connector."""
+
+    def groups(self, *objects):
+        """Groups of (designator, library reference, part, part count) objects,
+        one per sheet."""
+        sheets = [
+            (f"S{n}", {"connectors": [{
+                "designator": des, "lib_reference": ref, "source_library": "x.DbLib",
+                "current_part_id": part, "part_count": count, "unique_id": str(n),
+            }]})
+            for n, (des, ref, part, count) in enumerate(objects)
+        ]
+        return [[c["unique_id"] for c in parts] for _, parts in connector_parts(sheets)]
+
+    def test_parts_join_over_sheets_in_part_order(self):
+        self.assertEqual(self.groups(("P1", "A", 2, 2), ("P2", "A", 1, 2), ("P1", "A", 1, 2)),
+                         [["2", "0"], ["1"]])
+
+    def test_connectors_that_only_share_a_designator_stay_apart(self):
+        for a, b in (
+            (("P1", "A", 1, 1), ("P1", "A", 1, 1)),  # single-part
+            (("P1", "A", 1, 2), ("P1", "B", 2, 2)),  # another symbol
+            (("P1", "A", 1, 2), ("P1", "A", 1, 2)),  # the same part twice
+            (("P?", "A", 1, 2), ("P?", "A", 2, 2)),  # not annotated
+        ):
+            self.assertEqual(self.groups(a, b), [["0"], ["1"]], (a, b))
+
+    def test_split_connector_of_a_sheet(self):
+        s = ConnectedSheet()
+        s.split("P3")
+        parsed = _parse(s.finish())
+        self.assertEqual(
+            [[len(c["pins"]) for c in parts] for _, parts in connector_parts([("S", parsed)])],
+            [[4], [1, 3]],
+        )
+
+
 class TestWireFields(unittest.TestCase):
     def test_drawing_colours(self):
         s = ConnectedSheet()
@@ -453,6 +578,138 @@ class TestFiles(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual([v["level"] for v in found], ["Error"])
         self.assertIn("One.WirDoc, Two.WirDoc", found[0]["detail"])
+
+    def test_copied_sheets_keep_their_wires_apart(self):
+        """Two sheets with the same wire designators and UniqueIDs, other connectors."""
+        first, second = ConnectedSheet(), ConnectedSheet()
+        for s in (first, second):
+            s.join("W1", "*", 120, 400, 580, 400)
+        for r in second.records:
+            if r.get("Name") == "Designator" and r.get("Text") in ("P3", "J3"):
+                r["Text"] = {"P3": "P4", "J3": "J4"}[r["Text"]]
+        self.write("One.WirDoc", first.finish())
+        self.write("Two.WirDoc", second.finish())
+        project = write_prjhar(self.folder / "P.PrjHar", ["One.WirDoc", "Two.WirDoc"], {})
+        self.assertEqual(
+            {c["net"]: sorted(p["component"] for p in c["pins"])
+             for c in get_harness_net_connections(project)},
+            {"W1 (W1UID, One.WirDoc)": ["J3", "P3"], "W1 (W1UID, Two.WirDoc)": ["J4", "P4"]},
+        )
+        found = [p["connection"] for _, data in parse_harness_sheets(project)
+                 for c in data["connectors"] for p in c["pins"] if p["connection"]]
+        self.assertEqual(len(set(found)), 2, found)
+
+    def test_component_pins_have_the_nets_of_the_project(self):
+        halves = broken_wire("A", False), broken_wire("B", True)
+        _by_name(halves[1].records, "Comment", "Name")["Text"] = "*"
+        self.write("One.WirDoc", halves[0].finish())
+        self.write("Two.WirDoc", halves[1].finish())
+        project = write_prjhar(self.folder / "P.PrjHar", ["One.WirDoc", "Two.WirDoc"], {})
+        by_net = {(p["component"], p["pin"]): c["net"]
+                  for c in get_harness_net_connections(project) for p in c["pins"]}
+        by_pin = {(c["designator"], p["designator"]): p["net"]
+                  for c in get_harness_components(project) for p in c["pins"] if p["net"]}
+        self.assertEqual(by_pin, by_net)
+
+    def share_pin_1(self, s):
+        """Make pin 1 of the split P3 one of part zero, which both parts show:
+        part B at y 100."""
+        for idx, r in enumerate(s.records):
+            if r.get("UniqueID") in ("P3PIN1", "P3BPIN1"):
+                r["OwnerPartId"] = "0"
+            if r.get("UniqueID") == "P3BPIN1":
+                r["Location.Y"] = "100"
+                s.spots[(120, 100)] = idx
+
+    def test_wires_on_both_copies_of_a_shared_pin_are_one_connection(self):
+        s = self.split_connector()
+        self.share_pin_1(s)
+        s.join("W1", "*", 120, 400, 580, 400)
+        s.join("W2", "*", 120, 100, 400, 100, 400, 350, 580, 350)
+        pins = [(c["designator"], p["designator"], p["connection"], p["net"])
+                for c in _parse(s.finish())["connectors"] for p in c["pins"] if p["connection"]]
+        self.assertEqual(sorted(pins), [
+            ("J3", "1", "W1", "W1"), ("J3", "2", "W1", "W1"),
+            ("P3", "1", "W1", "W1"), ("P3", "1", "W1", "W1"),
+        ])
+
+    def test_net_that_only_reaches_a_shared_pin_has_a_single_pin(self):
+        s = self.split_connector()
+        self.share_pin_1(s)
+        s.join("W1", "*", 120, 400, 300, 400)
+        s.join("W2", "*", 120, 100, 300, 100)
+        path = self.write("S.WirDoc", s.finish())
+        found = [v["detail"] for v in get_harness_erc_violations(path)["violations"]
+                 if v["type"] == "Single Pin Net"]
+        self.assertEqual(found, ["Net 'W1' has only 1 connection (P3.1)"])
+
+    def test_open_copy_of_a_shared_pin_has_no_connection(self):
+        s = self.split_connector(1)
+        self.share_pin_1(s)
+        pins = [(p["net"], p["connection"]) for c in _parse(s.finish())["connectors"]
+                for p in c["pins"] if (c["designator"], p["designator"]) == ("P3", "1")]
+        self.assertEqual(sorted(pins, key=str), [("N1", "W1"), (None, None)])
+
+    def split_connector(self, *wired):
+        """A sheet with a two-part P3 (pin 1; pins 2-4) and the given pins wired to J3."""
+        s = ConnectedSheet()
+        s.split("P3")
+        for n in wired:
+            y = 450 - 50 * n
+            s.join(f"W{n}", f"N{n}", 120, y, 580, y)
+        return s
+
+    def test_erc_takes_the_parts_of_a_connector_as_one(self):
+        path = self.write("S.WirDoc", self.split_connector(1, 2, 3, 4).finish())
+        self.assertEqual(get_harness_erc_violations(path)["violations"], [])
+
+    def test_erc_reports_a_second_connector_of_a_designator_once(self):
+        for name in ("One.WirDoc", "Two.WirDoc"):
+            self.write(name, self.split_connector(1, 2, 3, 4).finish())
+        project = write_prjhar(self.folder / "P.PrjHar", ["One.WirDoc", "Two.WirDoc"], {})
+        found = [v["detail"] for v in get_harness_erc_violations(project)["violations"]
+                 if v["type"] == "Duplicate Designator" and "P3" in v["detail"]]
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("One.WirDoc", found[0])
+        self.assertIn("Two.WirDoc", found[0])
+
+    def test_erc_pin_shown_by_both_parts(self):
+        """A pin of part zero is drawn on every part: wired on one is wired."""
+        for wired, expected in (((1, 2, 3, 4), 0), ((2, 3, 4), 1)):
+            s = self.split_connector(*wired)
+            self.share_pin_1(s)
+            parsed = _parse(s.finish())
+            shown = [p for c in parsed["connectors"] for p in c["pins"]
+                     if c["designator"] == "P3" and p["designator"] == "1"]
+            self.assertEqual(len(shown), 2)
+            path = self.write("S.WirDoc", s.finish())
+            found = [v["detail"] for v in get_harness_erc_violations(path)["violations"]
+                     if v["type"] == "Unconnected Pin" and "P3.1 " in v["detail"]]
+            self.assertEqual(len(found), expected, found)
+
+    def test_unnamed_wire_broken_over_two_sheets_is_one_net(self):
+        halves = broken_wire("A", False), broken_wire("B", True)
+        for s in halves:
+            _by_name(s.records, "Comment", "Name")["Text"] = "*"
+        halves[1].join("W1", "*", 120, 350, 580, 350)
+        halves[0].join("W1", "*", 120, 350, 580, 350)  # not broken: another wire
+        self.write("One.WirDoc", halves[0].finish())
+        self.write("Two.WirDoc", halves[1].finish())
+        project = write_prjhar(self.folder / "P.PrjHar", ["One.WirDoc", "Two.WirDoc"], {})
+        nets = {
+            c["net"]: sorted(f"{p['sheet']} {p['component']}.{p['pin']}" for p in c["pins"])
+            for c in get_harness_net_connections(project)
+        }
+        self.assertEqual(nets, {
+            "W9": ["One.WirDoc AP3.1", "Two.WirDoc BJ3.1"],
+            "W1 (AW1UID)": ["One.WirDoc AJ3.2", "One.WirDoc AP3.2"],
+            "W1 (BW1UID)": ["Two.WirDoc BJ3.2", "Two.WirDoc BP3.2"],
+        })
+        self.assertEqual(get_harness_nets(project), sorted(nets))
+        self.assertEqual(
+            [v for v in get_harness_erc_violations(project)["violations"]
+             if v["type"] == "Single Pin Net"], [],
+        )
 
     async def test_get_harness_data_filters_and_keeps_the_warning(self):
         s = ConnectedSheet()

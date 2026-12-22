@@ -341,6 +341,26 @@ class ConnectedSheet(_Sheet):
             self.loose.add(self.records[idx]["UniqueID"])
         return idx
 
+    def split(self, des: str) -> int:
+        """Make P3 or J3 a two-part connector as Altium stores one: an object per
+        part, each with all pins, of which it draws its own (part A pin 1, part B
+        pins 2-4). Call it before join(). Returns the index of part B."""
+        uid = f"{self.prefix}{des}UID"
+        part_a = next(r for r in self.records if r.get("UniqueID") == uid)
+        idx = self.connector(self.prefix + des, "CONN-4P", "CONN_4", int(part_a["Location.X"]),
+                             200, f"{self.prefix}{des}BUID")
+        part_a.update(PartCount="3", CurrentPartId="1")
+        self.records[idx].update(PartCount="3", CurrentPartId="2")
+        for n in range(1, 5):
+            hidden = self.pins[f"{des}.{n}"]
+            pin = self.records[hidden]
+            pin["OwnerPartId"] = "1" if n == 1 else "2"
+            self.add(**{**pin, "OwnerIndex": idx, "UniqueID": f"{self.prefix}{des}BPIN{n}"})
+            if n > 1:
+                spot = next(s for s, i in self.spots.items() if i == hidden)
+                self.pins[f"{des}.{n}"] = self.spots[spot] = len(self.records) - 1
+        return idx
+
     def splice(self, des: str, x: int, y: int, **fields: object) -> int:
         idx = self.add(
             RECORD=108, Location__X=x, Location__Y=y, UniqueID=f"{self.prefix}{des}UID", **fields

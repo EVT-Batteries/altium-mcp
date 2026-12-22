@@ -159,7 +159,7 @@ def _pins(parsed: dict[str, Any]) -> list[dict[str, Any]]:
         for t in [*parsed.get("texts", []), *parsed.get("net_labels", [])]
     ]
     out = []
-    for c in parsed.get("connectors", []):
+    for n, c in enumerate(parsed.get("connectors", [])):
         for pin in c.get("pins", []):
             hx, hy = _mils(pin["hot_end"]["x"]), _mils(pin["hot_end"]["y"])
             bx, by = _mils(pin["location"]["x"]), _mils(pin["location"]["y"])
@@ -177,6 +177,7 @@ def _pins(parsed: dict[str, Any]) -> list[dict[str, Any]]:
             out.append(
                 {
                     "connector": c.get("designator", "?"),
+                    "object": n,  # each part of a multi-part connector is one
                     "pin": pin.get("designator", ""),
                     "hot": (hx, hy),
                     "base": (bx, by),
@@ -188,15 +189,17 @@ def _pins(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _connector_zones(pins: list[dict[str, Any]]) -> dict[str, Box]:
-    """Connector -> box over its pins (hot ends to bases, +-50 mils across)."""
-    zones: dict[str, Box] = {}
+def _connector_zones(pins: list[dict[str, Any]]) -> dict[tuple[str, int], Box]:
+    """(Connector, object) -> box over its pins (hot ends to bases, +-50 mils
+    across). One per object: the space between two parts of a connector is free."""
+    zones: dict[tuple[str, int], Box] = {}
     for p in pins:
         xs = (p["hot"][0], p["base"][0])
         ys = (p["hot"][1], p["base"][1])
         box = (min(xs), min(ys) - 50, max(xs), max(ys) + 50)
-        old = zones.get(p["connector"])
-        zones[p["connector"]] = (
+        key = (p["connector"], p["object"])
+        old = zones.get(key)
+        zones[key] = (
             box
             if old is None
             else (min(old[0], box[0]), min(old[1], box[1]), max(old[2], box[2]), max(old[3], box[3]))
@@ -287,9 +290,9 @@ def check_harness_wiring(document_path: Path | str) -> dict[str, Any]:
         segs = _segments(w["points"])
         for i, s in enumerate(segs):
             ends = {(s[0], s[1]), (s[2], s[3])}
-            for conn, box in zones.items():
+            for (conn, part), box in zones.items():
                 own_end = any(
-                    e in hot_ends and hot_ends[e]["connector"] == conn for e in ends
+                    e in hot_ends and hot_ends[e]["object"] == part for e in ends
                 ) and i in (0, len(segs) - 1)
                 if not own_end and _segment_in_box(s, box):
                     report(

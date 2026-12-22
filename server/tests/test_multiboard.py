@@ -5,6 +5,7 @@ Altium 26.7); harness projects and the database library are patched in.
 Run from server/:  python -m unittest tests.test_multiboard -v
 """
 
+import copy
 import json
 import os
 import sys
@@ -18,6 +19,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 import multiboard as mb
 from csv_dblib import DbLib, DbTable
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from harness_fixture import ConnectedSheet, write_prjhar, write_wirdoc
 
 
 def _pin(pid, number, name):
@@ -286,6 +291,128 @@ class _Fixture(unittest.TestCase):
 
     def issue_types(self, result):
         return {(i["type"], i["where"]) for i in result["issues"]}
+
+class HarnessConnectionTest(_Fixture):
+    """Harness pins are joined by the wiring, not only by a net name."""
+
+    def devices(self):
+        return [
+            [d.split(" ")[0] for d in n["devices"]] for n in self.review()["system_nets"]
+        ]
+
+    def write_unnamed_harness(self, name, *parts, split=False):
+        """Connectors P3 and J3 with two separate wires that have no net name."""
+        s = ConnectedSheet()
+        if split:
+            s.split("P3")
+        for uid, part in zip(("P3UID", "J3UID", "P3BUID"), (*parts, parts[0])):
+            for idx, r in enumerate(s.records):
+                if r.get("UniqueID") == uid:
+                    s.add(RECORD=41, OwnerIndex=idx, Name="PartNumber", Text=part)
+                    break
+        s.join("W1", "*", 120, 400, 580, 400)
+        s.join("W2", "*", 120, 350, 580, 350)
+        folder = Path(self.tmp.name) / name
+        write_wirdoc(folder / "S.WirDoc", s.finish())
+        write_prjhar(folder / f"{name}.PrjHar", ["S.WirDoc"], {})
+
+    def test_unnamed_wires_do_not_join_device_pins(self):
+        self.patches.pop(0).stop()  # read the harness files themselves
+        self.write_unnamed_harness("HAR_A", "HDR_A_MATE", "INL_M")
+        self.write_unnamed_harness("HAR_B", "HDR_B_MATE", "INL_F")
+        nets = self.review()["system_nets"]
+        self.assertEqual(
+            sorted((n["harness_nets"], [d.split(" ")[0] for d in n["devices"]]) for n in nets),
+            [
+                (["H_1:W1", "H_2:W1"], ["MOD_1.J1.1", "MOD_2.J1.1"]),
+                (["H_1:W2", "H_2:W2"], ["MOD_1.J1.2", "MOD_2.J1.2"]),
+            ],
+        )
+
+    def test_one_connection_under_two_names_is_followed(self):
+        self.harness = copy.deepcopy(HARNESS)
+        p1, j1 = self.harness["HAR_A"]
+        p1["connections"] = {"1": ["W1"]}
+        j1["connections"] = {"1": ["W1"]}
+        j1["pins"]["1"] = "NET_A_AFTER_THE_BREAK"
+        self.assertIn(["MOD_1.J1.1", "MOD_2.J1.1"], self.devices())
+
+    def test_parts_of_one_connector_are_traced_together(self):
+        self.patches.pop(0).stop()
+        self.write_unnamed_harness("HAR_A", "HDR_A_MATE", "INL_M", split=True)
+        self.write_unnamed_harness("HAR_B", "HDR_B_MATE", "INL_F", split=True)
+        result = self.review()
+        self.assertEqual(
+            sorted([d.split(" ")[0] for d in n["devices"]] for n in result["system_nets"]),
+            [["MOD_1.J1.1", "MOD_2.J1.1"], ["MOD_1.J1.2", "MOD_2.J1.2"]],
+        )
+        types = {i["type"] for i in result["issues"]}
+        self.assertFalse(types & {
+            "ambiguous_harness_connector", "pin_missing_on_harness", "duplicate_harness_connector"
+        }, types)
+        self.assertEqual([p["unwired_pins"] for p in result["pin_review"]], [[], []])
+
+    def test_two_connectors_of_one_designator_are_reported_not_merged(self):
+        self.harness = copy.deepcopy(HARNESS)
+        self.harness["HAR_A"].append({
+            "designator": "P1", "part_number": "OTHER", "sheet": "a", "unique_id": "P1COPY",
+            "pins": {"1": "NET_X", "2": None},
+        })
+        result = self.review()
+        self.assertIn(("duplicate_harness_connector", "H_1.P1"), self.issue_types(result))
+        # neither P1 is taken for the one at the device, and the wires to them show
+        self.assertNotIn("MOD_1.J1.1", [d for ds in self.devices() for d in ds])
+        net = next(n for n in result["system_nets"] if "H_1:NET_A" in n["harness_nets"])
+        self.assertEqual(net["unmapped_harness_pins"], ["H_1:P1 (HDR_A_MATE).1"])
+
+    def repeat_p1(self, first=False, **extra):
+        """A second, different P1 in HAR_A, and other connectors."""
+        self.harness = copy.deepcopy(HARNESS)
+        other = {"designator": "P1", "part_number": "OTHER", "sheet": "b", "unique_id": "P1COPY",
+                 "pins": {"1": "NET_Y", "2": None}}
+        self.harness["HAR_A"].insert(0 if first else 2, other)
+        for des, part in extra.items():
+            self.harness["HAR_A"].append({"designator": des, "part_number": part, "sheet": "b",
+                                          "unique_id": des, "pins": {"1": "NET_Z", "2": None}})
+
+    def entry_1(self, **kwargs):
+        """The row of H_1.Entry_1 and the types of its issues."""
+        result = self.review(**kwargs)
+        rows = next(r for r in result["harness_review"] if r["connection"] == "H_1")["entries"]
+        return (
+            next(r for r in rows if r["entry"] == "H_1.Entry_1"),
+            {i["type"] for i in result["issues"] if i["where"] == "H_1.Entry_1"},
+        )
+
+    def test_repeated_designator_is_no_match_of_an_entry(self):
+        for kwargs in ({}, {"entry_map": {"H_1": {"Entry_1": "P1"}}}):
+            for first in (False, True):
+                self.repeat_p1(first)
+                row, issues = self.entry_1(**kwargs)
+                self.assertNotIn("connector", row)
+                self.assertNotIn("connector_part", row)
+                self.assertEqual(issues, {"ambiguous_harness_connector"})
+
+    def test_connector_beside_a_repeated_one_is_not_guessed(self):
+        """P5 fits as well as one of the two P1: only the user can tell which."""
+        self.repeat_p1(P5="HDR_A_MATE")
+        for kwargs in ({}, {"entry_map": {"H_1": {"Entry_1": "P1"}}}):
+            row, issues = self.entry_1(**kwargs)
+            self.assertNotIn("connector", row)
+            self.assertEqual(issues, {"ambiguous_harness_connector"})
+        row, _ = self.entry_1(entry_map={"H_1": {"Entry_1": "P5"}})
+        self.assertEqual((row["connector"], row["connector_part"]), ("P5", "HDR_A_MATE"))
+
+    def test_copied_connectors_with_one_unique_id_stay_apart(self):
+        self.repeat_p1()
+        for k in self.harness["HAR_A"]:
+            if k["designator"] == "P1":
+                k["unique_id"] = "SAME"
+        nets = self.review()["system_nets"]
+        self.assertFalse(
+            [n for n in nets if {"H_1:NET_A", "H_1:NET_Y"} <= set(n["harness_nets"])], nets
+        )
+
 
 class MultiboardTest(_Fixture):
     def test_parse_labels_mates_and_inline_pairs(self):

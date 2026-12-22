@@ -12,16 +12,25 @@ project) and needs no Altium. Ports of Altium 26.12.2 (decompiled):
 
 All of them go by the attachments Altium stored (UniqueIDs), never by position: a
 wire end that only lies on a pin is open in Altium.
+
+mark_connections is no such port: it groups the pins that the drawn wiring joins,
+for the net lists. Altium has no such group (its compile gives one net per wire,
+named after the wire; the comment, our net name, joins nothing there).
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from collections.abc import Hashable, Iterable
 from typing import Any
 
 # (sheet name, parse_wirdoc output)
 Sheet = tuple[str, dict[str, Any]]
+
+# A wire without a net name: no comment ("?" in the reader), or an empty one,
+# which Altium saves as "*"
+UNNAMED = (None, "", "?", "*")
 
 # Altium's name of each check, with its report level in a new harness project
 UNWIRED = ("unwired_connection", "Error", "Unwired connection")
@@ -131,41 +140,185 @@ def mark_wired_signals(parsed: dict[str, Any]) -> None:
                 todo.extend(at.get(tap, ()))
         return False
 
-    joined = _joined_by_any_means(parsed)
+    joined = _joined_by_any_means([("", parsed)])
     for s in signals:
         a, b = s["end1_uid"], s["end2_uid"]
         s["wired"] = a in spots and b in spots and (reaches(a, b) or reaches(b, a))
-        if not s["wired"] and a in spots and b in spots and joined.find(a) == joined.find(b):
+        if not s["wired"] and a in spots and b in spots and joined.find((0, a)) == joined.find((0, b)):
             s["joined_otherwise"] = True
 
 
-def _joined_by_any_means(parsed: dict[str, Any]) -> Groups:
-    """Objects of a sheet joined by wires: attached or lying on them, through
-    other pins and through wire breaks of one designator as well."""
-    known: dict[tuple[float, float], str] = {}
-    uids: set[str] = set()
+def _joined_by_any_means(sheets: list[Sheet]) -> Groups:
+    """What wires join on the sheets, attached to it or only lying on it: objects
+    (sheet number, UniqueID, else position) and wires ("wire", id()). Joined
+    through pins, splices, taps, no-connects and the breaks of a broken wire."""
     groups = Groups()
-    for kind in ("wire_breaks", "no_connects"):
-        for o in parsed.get(kind, []):
-            known[(o["x"], o["y"])] = o["unique_id"]
-            uids.add(o["unique_id"])
-            if kind == "wire_breaks" and o["designator"]:
-                groups.join(o["unique_id"], ("break", o["designator"].casefold()))
-    for s in parsed.get("splices", []):
-        known[(s["location"]["x"], s["location"]["y"])] = s["unique_id"]
-        uids.add(s["unique_id"])
-        if s.get("through_wire_uid"):
-            groups.join(s["unique_id"], ("wire", s["through_wire_uid"]))
-    for c in parsed.get("connectors", []):
-        for p in c.get("pins", []):
-            known[(p["hot_end"]["x"], p["hot_end"]["y"])] = p["unique_id"]
-            uids.add(p["unique_id"])
-    for w in parsed.get("wires", []):
-        for uid, spot in zip(_ends(w), _end_points(w)):
-            end = uid if uid in uids else known.get(spot)
-            if end:
-                groups.join(end, ("wire", w["unique_id"]))
+    for n, (_, parsed) in enumerate(sheets):
+        by_uid = {w["unique_id"]: w for w in parsed.get("wires", []) if w.get("unique_id")}
+        at_spot: dict[tuple[float, float], Hashable] = {}
+        nodes: set[Hashable] = set()
+
+        def add(uid: str, x: float, y: float) -> Hashable:
+            node = (n, uid or (x, y))
+            nodes.add(node)
+            groups.join(node, at_spot.setdefault((x, y), node))
+            return node
+
+        for kind in ("wire_breaks", "no_connects"):
+            for o in parsed.get(kind, []):
+                add(o["unique_id"], o["x"], o["y"])
+        for c in parsed.get("connectors", []):
+            for p in c.get("pins", []):
+                add(p["unique_id"], p["hot_end"]["x"], p["hot_end"]["y"])
+        for s in parsed.get("splices", []):
+            node = add(s["unique_id"], s["location"]["x"], s["location"]["y"])
+            for uid in (s.get("through_wire_uid"), *(s.get("connected_wire_uids") or [])):
+                if uid in by_uid:
+                    groups.join(node, ("wire", id(by_uid[uid])))
+        for w in parsed.get("wires", []):
+            for uid, spot in zip(_ends(w), _end_points(w) or (None, None)):
+                end = (n, uid) if (n, uid) in nodes else at_spot.get(spot)
+                if end:
+                    groups.join(end, ("wire", id(w)))
+    for name, segments in _broken_wires(sheets).items():
+        if "?" not in name:  # not annotated: possibly different wires
+            for _, wire in segments[1:]:
+                groups.join(("wire", id(segments[0][1])), ("wire", id(wire)))
     return groups
+
+
+def distinct_names(items: Iterable[tuple[str, str, str]]) -> list[str]:
+    """A text of its own for each (name, id, sheet): "name (id)", with the sheet
+    where several have that (a copied sheet keeps its UniqueIDs), numbered where
+    even this repeats."""
+    items = list(items)
+    names = [f"{name} ({uid})" for name, uid, _ in items]
+    count = Counter(names)
+    names = [
+        f"{name} ({uid}, {sheet})" if sheet and count[text] > 1 else text
+        for text, (name, uid, sheet) in zip(names, items)
+    ]
+    count, seen = Counter(names), Counter()
+    for n, text in enumerate(names):
+        if count[text] > 1:
+            seen[text] += 1
+            names[n] = f"{text} #{seen[text]}"
+    return names
+
+
+def _join_shared_pins(sheets: list[Sheet], groups: Groups) -> None:
+    """Join the copies of a pin that several parts of a connector show."""
+    sheet_no = {id(c): n for n, (_, p) in enumerate(sheets) for c in p.get("connectors", [])}
+    for _, parts in connector_parts(sheets):
+        copies: dict[tuple[str, int], Hashable] = {}
+        for c in parts:
+            nth: Counter[str] = Counter()  # pins of one number on one part stay apart
+            for p in c.get("pins", []) if len(parts) > 1 else []:
+                number = p["designator"]
+                node = _pin_node(sheet_no[id(c)], p)
+                if number:
+                    groups.join(node, copies.setdefault((number, nth[number]), node))
+                    nth[number] += 1
+
+
+def _pin_node(sheet_no: int, pin: dict[str, Any]) -> Hashable:
+    """A pin's id in _joined_by_any_means."""
+    return sheet_no, pin["unique_id"] or (pin["hot_end"]["x"], pin["hot_end"]["y"])
+
+
+def mark_connections(sheets: list[Sheet]) -> None:
+    """Set "connection" on every pin: the same text on all pins the wiring joins,
+    on one sheet or over the wire breaks of a project's sheets, None on a pin
+    without a wire. It is the first designator of the connection's wires, with
+    the wire's UniqueID where that names several (distinct_names). A pin that
+    several parts of a connector show is one pin: its wires are joined.
+
+    A pin whose wires have no net name gets a "net" label all the same: a name
+    another wire or pin of its connection has, else the connection
+    ("net_unnamed": True). Called again with more sheets, it corrects these."""
+    groups = _joined_by_any_means(sheets)
+    all_wires = [(sheet, w) for sheet, parsed in sheets for w in parsed.get("wires", [])]
+    sheet_of = {id(w): sheet for sheet, w in all_wires}
+    reached = {groups.find(("wire", id(w))) for _, w in all_wires}
+    wired = {
+        id(p)
+        for n, (_, parsed) in enumerate(sheets)
+        for c in parsed.get("connectors", [])
+        for p in c.get("pins", [])
+        if groups.find(_pin_node(n, p)) in reached
+    }
+    _join_shared_pins(sheets, groups)
+    wires: dict[Hashable, list[dict[str, Any]]] = defaultdict(list)
+    for _, w in all_wires:
+        wires[groups.find(("wire", id(w)))].append(w)
+    pins: dict[Hashable, list[dict[str, Any]]] = defaultdict(list)
+    for n, (_, parsed) in enumerate(sheets):
+        for c in parsed.get("connectors", []):
+            for p in c.get("pins", []):
+                p["connection"] = None
+                if p.pop("net_unnamed", False):
+                    p["net"] = None
+                if id(p) in wired:
+                    pins[groups.find(_pin_node(n, p))].append(p)
+    for joined in wires.values():  # W2 before W10
+        joined.sort(key=lambda w: [
+            (int(t), "") if t.isdecimal() else (0, t)
+            for t in re.split(r"([0-9]+)", w["designator"])
+        ])
+    heads = Counter(joined[0]["designator"] for joined in wires.values())
+    taken = {w["net"] for joined in wires.values() for w in joined}
+    taken |= {p["net"] for found in pins.values() for p in found}
+    exact_names = distinct_names(
+        (w["designator"], str(w["unique_id"] or w["index"]), sheet_of[id(w)])
+        for w, *_ in wires.values()
+    )
+    for (root, joined), exact in zip(wires.items(), exact_names):
+        first = joined[0]["designator"]
+        connection = exact if heads[first] > 1 else first
+        found = pins.get(root, [])
+        named = next((x["net"] for x in [*joined, *found] if x["net"] not in UNNAMED), None)
+        for p in found:
+            p["connection"] = connection
+            if p["net"] in UNNAMED:
+                p["net"] = named or (exact if connection in taken else connection)
+                if not named:
+                    p["net_unnamed"] = True
+
+
+def connector_parts(sheets: list[Sheet]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """The connectors of the sheets, each (sheet of its first part, its objects in
+    part order). The parts of one connector, on any sheet, have one designator
+    (annotated), one symbol, source library and part count, and each part occurs
+    once. Any others that share a designator are different connectors.
+
+    Modelled on Altium's MultipartComponentData, but not the same: that compares
+    the vault GUIDs too, which the reader does not have for connectors, and
+    Altium's collector (MultipartComponentBaseCollector) picks the group of an
+    object by its designator alone."""
+    objects = [(sheet, c) for sheet, parsed in sheets for c in parsed.get("connectors", [])]
+    groups: list[list[tuple[str, dict[str, Any]]]] = []
+    for sheet, c in sorted(objects, key=lambda o: (o[1]["current_part_id"], o[1]["unique_id"])):
+        group = None
+        if c["part_count"] > 1 and "?" not in c["designator"]:
+            group = next(
+                (
+                    g
+                    for g in groups
+                    if all(
+                        g[0][1][k] == c[k]
+                        for k in ("designator", "lib_reference", "source_library", "part_count")
+                    )
+                    and c["current_part_id"] not in [o["current_part_id"] for _, o in g]
+                ),
+                None,
+            )
+        if group is None:
+            groups.append([(sheet, c)])
+        else:
+            group.append((sheet, c))
+    order = {id(c): n for n, (_, c) in enumerate(objects)}
+    groups.sort(key=lambda g: min(order[id(c)] for _, c in g))
+    return [(g[0][0], [c for _, c in g]) for g in groups]
 
 
 def _issue(check: tuple[str, str, str], sheet: str, detail: str, wires: Iterable[str] = (),
