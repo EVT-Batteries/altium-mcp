@@ -2570,6 +2570,8 @@ end;
 function GetERCViolations(ROOT_DIR: String; DoCompile: Boolean; ProjectPath: String; IncludeSuppressed: Boolean): String;
 var
     Project     : IProject;
+    ProjectDoc  : IServerDocument;
+    ProjectUnsaved : String;
     Violation   : IViolation;
     I, Level    : Integer;
     NFatal, NError, NWarning, NSuppressed : Integer;
@@ -2585,6 +2587,24 @@ begin
     begin
         Result := 'ERROR: ' + Err;
         Exit;
+    end;
+
+    // Altium's multi-board checks do not run in a compile, which would find
+    // nothing. The server knows this text (erc_modes.BRIDGE_REFUSAL)
+    if UpperCase(ExtractFileExt(Project.DM_ProjectFullPath)) = '.PRJMBD' then
+    begin
+        Result := 'ERROR: Multi-board project: ' + Project.DM_ProjectFullPath;
+        Exit;
+    end;
+
+    // Before the compile, which can mark the project as changed. The server
+    // reads the report modes from the project file
+    ProjectUnsaved := 'null';
+    ProjectDoc := Client.GetDocumentByPath(Project.DM_ProjectFullPath);
+    if ProjectDoc <> nil then
+    begin
+        ProjectUnsaved := 'false';
+        if DocumentModified(ProjectDoc) then ProjectUnsaved := 'true';
     end;
 
     if DoCompile then
@@ -2625,6 +2645,7 @@ begin
 
         AddJSONProperty(ResultProps, 'project_path', Project.DM_ProjectFullPath);
         AddJSONBoolean(ResultProps, 'compiled', DoCompile);
+        AddJSONProperty(ResultProps, 'project_unsaved', ProjectUnsaved, False);
         AddProjectSheetStatus(Project, ResultProps);
         AddJSONInteger(ResultProps, 'total', NFatal + NError + NWarning);
         AddJSONInteger(ResultProps, 'suppressed', NSuppressed);

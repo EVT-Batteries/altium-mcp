@@ -37,6 +37,7 @@ from mcp.types import ToolAnnotations
 from PIL import Image
 
 import bridge_transport
+import erc_modes
 import foreground_guard
 import label_blocks
 import pcb_layout
@@ -9792,6 +9793,16 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     violations a directive suppresses is its own setting (all, or the kinds
     chosen in it).
 
+    Altium reports nothing for a check whose report mode is No Report:
+    checks_off lists those by the name in Project Options > Error Reporting,
+    from the saved project file (null: unknown). "Unconnected objects in
+    net", "Nets with possible connection problems" and "Nets containing
+    multiple similar objects" follow the Connection Matrix instead: they are
+    listed when no pair is left on, and connections_off names single pairs
+    someone switched off. Read both, and checks_off_note, before calling a
+    project clean. For a harness checks_off concerns altium_erc only.
+    A focused multi-board project (.PrjMbd) is refused: get_multiboard_data.
+
     Args:
         compile (bool): Compile before reading (default True). False returns
             the violations of the last compilation.
@@ -9804,17 +9815,15 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
         str: JSON with project_path, unsaved_in_altium, missing_on_disk,
              total, suppressed, fatal, errors, warnings and violations
              [{level, type, detail}]. total, fatal, errors and warnings
-             count the violations that are not suppressed.
+             count the violations that are not suppressed. Also
+             project_unsaved (the project itself had unsaved changes in
+             Altium before the compile; null: unknown), checks_off [{check,
+             group, key, default}] (default: the level Altium gives a new
+             project), and when they apply connections_off [pair] and
+             checks_off_note.
     """
     if project_path.lower().endswith(".prjmbd"):
-        return json.dumps({"success": False, "error": (
-            "Multi-board projects are not checked here: Altium's multi-board "
-            "checks run apart from a compile (so a compile would report a false "
-            "'no violations') and do not cover Custom Parts. Use "
-            "get_multiboard_data: its issues list open and unmatched entries, "
-            "stored net name conflicts, harness matching and pin mismatches "
-            "and single-device nets."
-        )})
+        return json.dumps({"success": False, "error": erc_modes.MULTIBOARD_REFUSAL})
     project_path, error = _project_path(project_path)
     if error:
         return json.dumps({"success": False, "error": error})
@@ -9824,13 +9833,25 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
             "get_erc_violations", {"compile": compile, "project_path": project_path,
                                    "include_suppressed": bool(include_suppressed)}
         )
+        _, refused, focused = str(response.get("error") or "").partition(erc_modes.BRIDGE_REFUSAL)
+        if refused:
+            return json.dumps({"success": False, "project_path": focused.strip(),
+                               "error": erc_modes.MULTIBOARD_REFUSAL})
     if response is not None and response.get("success", False):
         result = response.get("result", {})
-        return (
-            result
-            if isinstance(result, str)
-            else json.dumps(result, indent=2, ensure_ascii=False)
-        )
+        if isinstance(result, str):
+            try:
+                result = json.loads(result, strict=False)
+            except ValueError:
+                return result
+        # Without a project_path only the reply says which project was focused.
+        # The bridge refuses a .PrjMbd itself; one still loaded may not
+        compiled = result.get("project_path") or project_path
+        if compiled.lower().endswith(".prjmbd"):
+            return json.dumps({"success": False, "project_path": compiled,
+                               "error": erc_modes.MULTIBOARD_REFUSAL})
+        modes = erc_modes.report(compiled, result.get("total"), result.get("project_unsaved"))
+        return json.dumps({**modes, **result}, indent=2, ensure_ascii=False)
 
     # Harness projects: the one named, else the focused one (a compile
     # returns no flattened document for them)
@@ -9840,8 +9861,11 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
         if h_path:
             violations = get_harness_erc_violations(h_path)
             out = {**violations, **_disk_source(h_path)}
+            altium = {}
             if win_processes.pids_by_name("X2.EXE"):
-                out["altium_erc"] = await _altium_harness_erc(h_path, compile)
+                altium = out["altium_erc"] = await _altium_harness_erc(h_path, compile)
+            out.update(erc_modes.report(h_path, altium.get("total"), altium.get("project_unsaved"),
+                                        own_checks=True))
             return json.dumps(out, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.warning(f"ERC harness fallback failed: {e}")
@@ -9864,8 +9888,8 @@ async def _altium_harness_erc(project: Path, compile: bool) -> dict:
     if result is None:
         return {"error": error}
     return {k: result.get(k) for k in (
-        "compiled", "unsaved_in_altium", "total", "suppressed", "fatal", "errors", "warnings",
-        "violations")}
+        "compiled", "unsaved_in_altium", "project_unsaved", "total", "suppressed", "fatal",
+        "errors", "warnings", "violations")}
 
 
 @_tool(read_only=True)
