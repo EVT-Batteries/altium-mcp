@@ -139,7 +139,7 @@ continues from it.
 | 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | open |
 | 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, live open |
 | 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | open |
-| 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | open |
+| 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | merged `1cc6e7c` (C1 reading), live open; C1 writing and C2 blocked on Q5, Q6 |
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | open |
 | 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | open |
 | 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | open |

@@ -113,3 +113,15 @@ Closed-beta objects (150, 152) cannot be tested without a document that holds th
 4. **User**: turn on `HarnessDesign.Embed3DModel`, save a layout with a physical view:
    `embedded_3d_models.count` above 0. Turn it off, then any `edit_harness_layout`: success, with the
    warning "dropped N of N".
+
+**P10, switched-off checks.** Scratch `MCP_Test_ERC.PrjHar`: one wire with a free end, "Unterminated
+wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 1 before anything else.
+
+1. `get_erc_violations(project_path=<it>)`, twice: the violation in `altium_erc`, `checks_off` empty,
+   `project_unsaved` false both times.
+2. **User**: set "Unterminated wire" to No Report, OK, do not save. Repeat: violation gone,
+   `project_unsaved` true, the note says that the file may differ.
+3. **User**: save the project. Repeat: `checks_off` has Type129, `project_unsaved` false.
+4. Focus a scratch .PrjMbd, call without a path: refused without a compile, names `get_multiboard_data`.
+5. **User**: on a scratch .PrjPcb set one pair of the connection matrix that is on by default to No
+   Report, save. The pair is in `connections_off`, and a clean result has the note.

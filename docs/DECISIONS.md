@@ -697,6 +697,12 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   After an import `out_of_date` only warns; `sync_gaps` still decides retry and failure.
 - **D68 Stored 3D models of a layout: warn, not refuse (P7)**: a save may drop them, and the server
   cannot read Altium's option. Not taken: refusing (it would block every edit of such a drawing).
+- **D69 Switched-off checks (P10, `erc_modes.py`)**: read from the saved project file, not through
+  `DM_ErrorLevels` (a kind an older Altium lacks could stop the script). Checks off by Altium's default
+  are in the list, last, but cause no note; not taken: hiding them. Three net checks follow the
+  connection matrix, so they are listed "by connection" and single pairs in `connections_off`. A file
+  without a `[Design]` section is no project file: modes unknown. The modified flag is read before the
+  compile, which can set it itself. Seven kinds nothing in Altium checks any more are left out.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
