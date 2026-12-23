@@ -184,7 +184,7 @@ def targets(outjob_path: str, container_names: list) -> list[Target]:
     if outjob is None or not outjob.is_file():
         return []
     try:
-        job = outjob_edit.read(outjob)
+        job = outjob_edit.read(outjob, "replace")
     except (OSError, outjob_edit.OutJobError):
         return []
     every = []

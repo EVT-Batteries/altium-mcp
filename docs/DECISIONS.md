@@ -763,6 +763,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   sides when something else agrees too (not taken: by designator alone). An identical part placed anew and
   a wire drawn the other way round are no change. Wiring sheets are compared as one harness, layouts
   drawing by drawing.
+- **D87 An output from scratch is made by Altium (P15b)**: `create_output` lets Altium create it in a
+  scratch OutJob and copies its keys (not taken: writing default settings of our own). It keeps what Altium
+  gives it, `OutputEnabled` 0 and an empty document path; it runs from a container all the same (live
+  2026-12-23). A type the tool does not know needs its `category`.
+- **D88 An OutJob without a byte order mark is ANSI (P15b)**: Altium reads it so; writing UTF-8 garbled
+  accented names. A character outside the code page is refused. A file an older version of the tool wrote in
+  UTF-8 is read as Altium reads it: rename the output by its number (not taken: guessing per line).
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

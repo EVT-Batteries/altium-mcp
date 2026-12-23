@@ -2390,6 +2390,11 @@ begin
             Result := ReleaseOutJob(RequestOutJobPath(RequestData));
         'reopen_outjob':
             Result := ReopenOutJob(RequestOutJobPath(RequestData));
+        'create_output':
+            Result := P15CreateOutput(RequestText(RequestData, 'document_path', ''),
+                                      RequestText(RequestData, 'category', ''),
+                                      RequestText(RequestData, 'output_type', ''),
+                                      RequestText(RequestData, 'output_name', ''));
         'add_to_project':
             Result := AddDocumentToProject(RequestText(RequestData, 'project_path', ''),
                                            RequestOutJobPath(RequestData));

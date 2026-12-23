@@ -781,6 +781,7 @@ begin
     if (CommandName = 'search_library_symbol') or
        (CommandName = 'release_outjob') or
        (CommandName = 'reopen_outjob') or
+       (CommandName = 'create_output') or
        (CommandName = 'add_to_project') or
        (CommandName = 'new_bom_document') or
        (CommandName = 'build_circuit') or
@@ -3069,5 +3070,44 @@ begin
         NetClasses.Free;
         Rooms.Free;
         Props.Free;
+    end;
+end;
+
+// create_output (edit_outjob): add an output Altium makes with its default
+// settings to the OutJob at Path, a scratch file of the server's, save and
+// close it. Category and OutputType are the OutputCategory / OutputType of an
+// OutJob file; CreateOutputer returns nil for a pair it does not know.
+function P15CreateOutput(Path: String; Category: String; OutputType: String; OutputName: String): String;
+var
+    Doc   : IServerDocument;
+    Job   : IWSM_OutputJobDocument;
+    Outp  : IOutputer;
+begin
+    if FindOpenDocument(Path) <> nil then
+    begin
+        Result := 'ERROR: The scratch OutJob is open already: ' + Path;
+        Exit;
+    end;
+    Doc := Client.OpenDocument('OUTPUTJOB', Path);
+    if Doc = nil then
+    begin
+        Result := 'ERROR: Altium could not open the OutJob ' + Path;
+        Exit;
+    end;
+    try
+        Outp := nil;
+        Job := GetWorkspace.DM_GetOutputJobDocumentByPath(Path);
+        if Job <> nil then
+            Outp := Job.CreateOutputer(Category, OutputType, OutputName);
+        if Job = nil then
+            Result := 'ERROR: Altium gives no OutJob document for ' + Path
+        else if Outp = nil then
+            Result := 'ERROR: Altium has no output "' + OutputType + '" in category "' + Category + '" here'
+        else if not P1SaveDocument(Doc) then
+            Result := 'ERROR: Altium could not save the OutJob ' + Path
+        else
+            Result := '{"success": true}';
+    finally
+        Client.CloseDocument(Doc);
     end;
 end;

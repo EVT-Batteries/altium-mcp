@@ -8,15 +8,23 @@ file settings are the keys ending in m in [PublishSettings] and
 after it.
 
 The file is edited line by line, so everything not changed stays exactly as
-Altium wrote it (configparser would lowercase keys and reorder lines). An
-output's configuration is board specific and long, so new outputs are copied
-from another OutJob rather than written from nothing.
+Altium wrote it (configparser would lowercase keys and reorder lines). Altium
+reads and writes a file without a byte order mark in the system's ANSI code page
+(IniFileReader: StreamReader with EncodingACP), and so does this module; one
+with a mark stays UTF-8. UTF-8 bytes in a file without a mark are ANSI text to
+Altium, so they are read as that and written back unchanged. An
+output's configuration is board specific and long, so it is never written from
+nothing here: an output is copied from another OutJob, or Altium creates it
+(create_output, outjob_create) and its keys are copied from the file Altium saved.
 """
+import codecs
 import copy
 import os
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
+
+import outjob_create
 
 GROUP, PUBLISH, GENERATED = "OutputGroup1", "PublishSettings", "GeneratedFilesSettings"
 
@@ -125,8 +133,45 @@ class OutJobError(ValueError):
     pass
 
 
+try:
+    ANSI = codecs.lookup("mbcs").name       # Windows: the system's ANSI code page
+except LookupError:
+    ANSI = "cp1252"
+
+
+def _code_page(encoding: str) -> str:
+    if encoding != "mbcs":
+        return encoding
+    import _winapi
+
+    return f"cp{_winapi.GetACP()}"
+
+
+def _encodes(text: str, encoding: str) -> bool:
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def decode_outjob(raw: bytes, errors: str = "strict") -> Tuple[str, str]:
+    """An OutJob's text and the encoding to write it back in. errors "strict"
+    (to edit) refuses bytes that would not be written back as they are;
+    "replace" is for reading only."""
+    encoding = "utf-8-sig" if raw.startswith(codecs.BOM_UTF8) else ANSI
+    try:
+        text = raw.decode(encoding, errors)
+        if errors != "strict" or text.encode(encoding) == raw:
+            return text, encoding
+    except UnicodeError:
+        pass
+    raise OutJobError(f"the file holds bytes that are not text in {_code_page(encoding)}: "
+                      "they could not be written back unchanged")
+
+
 def decode(raw: bytes) -> Tuple[str, str]:
-    """The text and the encoding to write it back in."""
+    """The text of a project file, and its encoding."""
     for encoding in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             text = raw.decode(encoding)
@@ -142,8 +187,8 @@ class OutJob:
     """An OutJob's lines, grouped by section, with numbered keys renumbered
     when an output or container is removed."""
 
-    def __init__(self, text: str, encoding: str = "utf-8"):
-        self.encoding = encoding
+    def __init__(self, text: str, encoding: Optional[str] = None):
+        self.encoding = encoding or ANSI
         self.newline = "\r\n" if "\r\n" in text else "\n"
         self.sections: List[Tuple[Optional[str], list]] = [(None, [])]
         for line in text.replace("\r\n", "\n").split("\n"):
@@ -182,7 +227,16 @@ class OutJob:
     def get(self, section: str, key: str, default=None):
         return next((v for k, v in (self.entries(section) or []) if k == key), default)
 
+    def _check_text(self, value: str) -> None:
+        """Refuse text the file cannot hold, instead of writing '?' or bytes
+        Altium reads as other characters."""
+        if not _encodes(value, self.encoding):
+            lacking = next(c for c in value if not _encodes(c, self.encoding))
+            raise OutJobError(f"{value!r}: the character {lacking!r} is not in the code page of this "
+                              f"OutJob ({_code_page(self.encoding)}), which has no byte order mark")
+
     def set(self, section: str, key: str, value: str, after: Optional[str] = None) -> None:
+        self._check_text(value)
         entries = self._section(section)
         for e in entries:
             if e[0] == key:
@@ -796,6 +850,42 @@ class OutJob:
             self.place(n, self.container(name)["index"], True)
         return n
 
+    def create_output(self, type_: str, name: str, category: str = "", document_path: str = "",
+                      containers=(), position: Optional[int] = None, create=None) -> int:
+        """Add a new output. create(type, category, name) returns an OutJob
+        whose only output is the new one (default: its bare keys, to check the
+        operations before Altium is asked). position: its place in the run
+        order of each of the containers, 1 first; last if left out."""
+        for option, value in (("type", type_), ("name", name), ("category", category),
+                              ("document_path", document_path)):
+            _line(option, value)
+        if not type_.strip() or not name.strip():
+            raise OutJobError("type and name must not be empty")
+        if any(o["name"].lower() == name.lower() for o in self.outputs()):
+            raise OutJobError(f"there is already an output named {name!r}")
+        try:
+            type_, category = outjob_create.resolve(type_, category)
+        except ValueError as e:
+            raise OutJobError(str(e)) from None
+        inside = [self.container(c)["index"] for c in _names(containers)]
+        if position is not None:
+            if not inside:
+                raise OutJobError("position is a place in containers: give containers too")
+            for m in inside:
+                last = len(self.container_order(m)) + 1
+                if isinstance(position, bool) or not isinstance(position, int) or not 1 <= position <= last:
+                    raise OutJobError(f"position is 1 to {last} in that container")
+        n = self.copy_output((create or placeholder)(type_, category, name), 1, name, containers)
+        if document_path:
+            self.set(GROUP, f"OutputDocumentPath{n}", document_path)
+        if position is not None:
+            for m in inside:
+                order = [o["index"] for o in self.container_order(m) if o["index"] != n]
+                order.insert(position - 1, n)
+                for place, index in enumerate(order, 1):
+                    self.set(GROUP, f"OutputEnabled{index}_OutputMedium{m}", str(place))
+        return n
+
     def remove_output(self, output) -> None:
         o = self.output(output)
         n = o["index"]
@@ -846,6 +936,7 @@ class OutJob:
         if not hits:
             raise OutJobError(f"output {o['name']!r} has no setting {key!r}")
         old = hits[0][1][hits[0][2]].split("=", 1)[1]
+        self._check_text(value)
         for e, parts, i in hits:
             parts[i] = f"{key}={value}"
             e[1] = "|".join(parts)
@@ -913,10 +1004,22 @@ def _names(containers) -> List[str]:
     return list(containers)
 
 
-def apply(job: OutJob, operations: list, load=None, variants=None) -> Tuple[List[str], List[str]]:
+def placeholder(type_: str, category: str, name: str) -> OutJob:
+    """An OutJob holding one output with only the keys every output has."""
+    job = new("placeholder.OutJob")
+    # not name: create_output renames the copy, in the target file's encoding
+    for key, value in (("OutputType1", type_), ("OutputName1", "NewOutput"), ("OutputCategory1", category),
+                       ("OutputDocumentPath1", ""), ("OutputVariantName1", ""), ("OutputEnabled1", "0"),
+                       ("OutputDefault1", "0")):
+        job.set(GROUP, key, value)
+    return job
+
+
+def apply(job: OutJob, operations: list, load=None, variants=None, create=None) -> Tuple[List[str], List[str]]:
     """Run operations in order; return what was done and the errors.
     load(path) returns the OutJob an operation copies from; variants are the
-    project's variant names (None: unknown).
+    project's variant names (None: unknown); create as OutJob.create_output
+    takes it.
 
     Each operation runs on a copy of the job, taken over only when it
     succeeds, so a failed one leaves no half-done edit behind. The caller
@@ -925,7 +1028,7 @@ def apply(job: OutJob, operations: list, load=None, variants=None) -> Tuple[List
     for i, op in enumerate(operations or [], 1):
         trial = copy.deepcopy(job)
         try:
-            done.append(_run(trial, op, load, variants))
+            done.append(_run(trial, op, load, variants, create))
             job.sections = trial.sections
         except KeyError as e:
             errors.append(f"operation {i}: missing {e.args[0]!r}")
@@ -944,6 +1047,7 @@ _OP_KEYS = {
                       "prompt_overwrite") + _CONTAINER_OPTIONS,
     "remove_container": ("name",),
     "copy_output": ("output", "from_outjob", "new_name", "containers"),
+    "create_output": ("type", "name", "category", "document_path", "containers", "position"),
     "remove_output": ("output",),
     "set_output": ("output", "new_name", "enabled", "document_path", "containers"),
     "set_output_setting": ("output", "key", "value"),
@@ -998,7 +1102,7 @@ def _also_changed(before: dict, after: dict, op: dict) -> str:
     return f"; also changed: {', '.join(notes)}" if notes else ""
 
 
-def _run(job: OutJob, op, load, variants=None) -> str:
+def _run(job: OutJob, op, load, variants=None, create=None) -> str:
     """Run one operation on job; return what was done."""
     if not isinstance(op, dict) or "op" not in op:
         raise OutJobError("each operation is a dict with an 'op'")
@@ -1042,6 +1146,11 @@ def _run(job: OutJob, op, load, variants=None) -> str:
         source = job if not op.get("from_outjob") else load(op["from_outjob"])
         n = job.copy_output(source, op["output"], op.get("new_name", ""), op.get("containers", []))
         return f"copied output {op['output']!r} as {job.outputs()[n - 1]['name']!r} ({n})"
+    if kind == "create_output":
+        n = job.create_output(op["type"], op["name"], op.get("category") or "", op.get("document_path") or "",
+                              op.get("containers") or [], op.get("position"), create)
+        return (f"created output {op['name']!r} ({n}): {job.get(GROUP, f'OutputType{n}')}, "
+                f"category {job.get(GROUP, f'OutputCategory{n}')}")
     if kind == "remove_output":
         job.remove_output(op["output"])
         return f"removed output {op['output']!r}"
@@ -1062,8 +1171,9 @@ def _run(job: OutJob, op, load, variants=None) -> str:
     raise OutJobError(f"unknown op {kind!r}")
 
 
-def read(path) -> OutJob:
-    return OutJob(*decode(Path(path).read_bytes()))
+def read(path, errors: str = "strict") -> OutJob:
+    """errors as decode_outjob takes it."""
+    return OutJob(*decode_outjob(Path(path).read_bytes(), errors))
 
 
 def write(path, job: OutJob) -> None:

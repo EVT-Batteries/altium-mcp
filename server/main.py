@@ -9361,7 +9361,8 @@ async def create_outjob(ctx: Context, outjob_path: str, template_path: str = "",
 
     An output's settings are long and board specific, so the usual way to
     get outputs is a template: one of your existing OutJobs (CAM, documents,
-    ...). Then shape it with edit_outjob. An OutJob runs only from a
+    ...). Then shape it with edit_outjob, which can also add an output from
+    scratch (create_output, Altium's default settings). An OutJob runs only from a
     project: give project_path to add it to one (the project is opened in
     Altium and saved; refused when it has unsaved changes there).
 
@@ -9388,7 +9389,10 @@ async def create_outjob(ctx: Context, outjob_path: str, template_path: str = "",
         job = outjob_edit.read(long_path(template_path)) if template_path else outjob_edit.new(path.name)
     except (OSError, outjob_edit.OutJobError) as e:
         return json.dumps({"success": False, "error": f"Could not read the template: {e}"})
-    job.set(outjob_edit.GROUP, "Name", path.name)
+    try:
+        job.set(outjob_edit.GROUP, "Name", path.name)
+    except outjob_edit.OutJobError as e:
+        return json.dumps({"success": False, "error": str(e)})
     for key in _VAULT_KEYS:
         if job.get("OutputJobFile", key) is not None:
             job.set("OutputJobFile", key, "")
@@ -9406,6 +9410,48 @@ async def create_outjob(ctx: Context, outjob_path: str, template_path: str = "",
         else:
             out["project"] = result.get("project")
     return json.dumps(out, indent=2, ensure_ascii=False)
+
+# The name an output has while Altium creates it: the caller's would have to
+# survive the request and the script's code page, and nothing needs it there
+_NEW_OUTPUT = "NewOutput"
+
+
+async def _create_outjob_output(type_: str, category: str, name: str):
+    """(OutJob whose only output Altium just created, "") or (None, error).
+    name is for the messages: the caller renames the copy. In a scratch OutJob: the caller's file is then written once,
+    by this server, and Altium does not rewrite the rest of it (it moves
+    sections and replaces the printer on save)."""
+    import outjob_edit
+
+    folder, keep = None, False
+    try:
+        folder = long_path(tempfile.mkdtemp(prefix="outjob_new_"))
+        # a name no open document has
+        scratch = Path(folder) / f"new_{uuid.uuid4().hex[:8]}.OutJob"
+        outjob_edit.write(scratch, outjob_edit.new(scratch.name))
+        response = await altium_bridge.execute_command("create_output", {
+            "document_path": str(scratch), "category": category, "output_type": type_,
+            "output_name": _NEW_OUTPUT})
+        if not response.get("success"):
+            error = response.get("error", "unknown error")
+            # no reply: the script may still run, or be about to save the file
+            if response.get("still_running") or error.startswith("No response from Altium"):
+                keep = True
+                error += (f" The scratch OutJob {scratch} was kept: close it in Altium, without "
+                          "saving, if it is open there.")
+            return None, error
+        job = outjob_edit.read(scratch)
+        found = [(o["type"].lower(), o["name"]) for o in job.outputs()]
+        saved = job.get(outjob_edit.GROUP, "OutputCategory1", "")
+        if found != [(type_.lower(), _NEW_OUTPUT)] or saved.lower() != category.lower():
+            return None, f"Altium reported success, but the output is not in the saved file (it has {found})"
+        return job, ""
+    except (OSError, outjob_edit.OutJobError) as e:
+        return None, f"scratch OutJob: {e}"
+    finally:
+        if folder and not keep:
+            shutil.rmtree(folder, ignore_errors=True)
+
 
 @_tool()
 async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run: bool = False) -> str:
@@ -9446,6 +9492,20 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
       copy_output         output (name or number), [from_outjob] (another
                           .OutJob; this one if left out), [new_name],
                           [containers] (names to put it in)
+      create_output       type (an OutJob's OutputType, e.g. "BOM_PartType",
+                          "Schematic Print", "Gerber"), name (not used yet),
+                          [category] (only for a type the tool does not
+                          know), [document_path], [containers] (names to put
+                          it in), [position] (its place in the run order of
+                          those containers, 1 first; default last). Altium
+                          makes the output, with its default settings, in a
+                          scratch OutJob it is then taken from: Altium must be
+                          running (not for dry_run). Later operations can name
+                          it. It is as Altium creates it: not enabled
+                          (OutputEnabled 0) and with an empty document_path. For
+                          it to run, put it in a container (containers) and,
+                          where it needs them, set_output enabled true and
+                          document_path.
       remove_output       output
       set_output          output, [new_name], [enabled], [document_path],
                           [containers] ({container name: true/false}, or
@@ -9491,15 +9551,46 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
     import outjob_edit
 
     path = long_path(outjob_path)
-    try:
+
+    def run(create):
+        """(job, text before, done, errors) of the operations on the saved file."""
         job = outjob_edit.read(path)
+        before = job.text()
+        return job, before, *outjob_edit.apply(
+            job, operations, load=lambda p: outjob_edit.read(long_path(p)),
+            variants=outjob_edit.project_variants(path), create=create)
+
+    # first pass: the new outputs as bare keys, to know every operation works
+    # before Altium is asked for them
+    wanted = []
+
+    def note(*output):
+        wanted.append(output)
+        return outjob_edit.placeholder(*output)
+
+    try:
+        job, before, done, errors = run(note)
     except FileNotFoundError:
         return json.dumps({"success": False, "error": f"OutJob not found: {path}"})
     except (OSError, outjob_edit.OutJobError) as e:
         return json.dumps({"success": False, "error": f"Could not read the OutJob: {e}"})
-    before = job.text()
-    done, errors = outjob_edit.apply(job, operations, load=lambda p: outjob_edit.read(long_path(p)),
-                                     variants=outjob_edit.project_variants(path))
+    if wanted and not errors and not dry_run:
+        if not altium_bridge._altium_running():
+            return json.dumps({"success": False, "written": False,
+                               "error": "create_output needs a running Altium, which makes the output"})
+        made = []
+        for output in wanted:
+            source, error = await _create_outjob_output(*output)
+            if source is None:
+                return json.dumps({"success": False, "written": False,
+                                   "error": f"Output {output[2]!r} was not created, nothing was written: {error}"})
+            made.append(source)
+        made = iter(made)
+        # again, on the file as it is now, with the outputs Altium made
+        try:
+            job, before, done, errors = run(lambda *output: next(made))
+        except (OSError, outjob_edit.OutJobError) as e:
+            return json.dumps({"success": False, "written": False, "error": f"Could not read the OutJob: {e}"})
     out = {"success": not errors, "done": done, "errors": errors, "dry_run": dry_run, **_outjob_summary(job)}
     if errors and not dry_run:
         # all or nothing: a retry after fixing the failed operation must not

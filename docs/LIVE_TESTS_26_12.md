@@ -25,6 +25,7 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q8, wiring and project half | Twist parameter, connector component kind, rotation and mirroring (pin ids kept, wires detached), document parameter, project parameter saved. `DM_AddParameter` appends, `DM_RemoveParameterByName` removes one of a name |
 | Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
 | Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
+| P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
 
 ## Wave 1
 

@@ -67,14 +67,7 @@ def parse_layer_set(value: str) -> list:
 
 
 def _read_ini(path: Path) -> configparser.RawConfigParser:
-    raw = path.read_bytes()
-    # latin-1 decodes any byte, including the five cp1252 leaves undefined
-    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(encoding)
-            break
-        except UnicodeDecodeError:
-            continue
+    text = outjob_edit.decode_outjob(path.read_bytes(), "replace")[0]
     ini = configparser.RawConfigParser(strict=False, interpolation=None)
     ini.optionxform = str  # keep key case
     ini.read_string(text)
@@ -178,7 +171,7 @@ def parse_outjob(path, include_raw: bool = True) -> dict:
     publish = ini["PublishSettings"] if "PublishSettings" in ini else {}
     generated = ini["GeneratedFilesSettings"] if "GeneratedFilesSettings" in ini else {}
 
-    job = outjob_edit.read(path)
+    job = outjob_edit.read(path, "replace")
     containers = []
     for m, name in _numbered(group, "OutputMedium"):
         containers.append({
