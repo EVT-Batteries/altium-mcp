@@ -1872,8 +1872,9 @@ async def edit_harness_layout(
             (in one run Altium raised a .NET error) (as changing its part does: database parameters are refreshed,
             its pins in the layout get new UniqueIDs, wires stay linked; a connector split
             over several connection points stays split, see rerender_views). Refused, with
-            nothing rendered, while a document of that project has unsaved changes. A new
-            view's side and zoom are Altium's defaults (change them in Altium).
+            nothing rendered, while a document or a project file that reload closes has
+            unsaved changes. A new view's side and zoom are Altium's defaults (change them
+            in Altium).
             "view_rotation": degrees (any angle, counter-clockwise) turns the connector's
             physical views by that free angle, as the Properties panel's Model Rotation
             does (Altium 26.12+; refused on an older Altium), e.g. [{"designator": "P2",
@@ -4317,7 +4318,9 @@ async def get_harness_data(
     connection_points_to_remove with their connector, and connectors_with_renewed_pins:
     their pins lack the id of their original or the parameter naming their crimp, as
     after a view was rendered in the drawing; not counted in up_to_date, but an import
-    updates them. Bring it up to date with import_harness_changes.
+    updates them. not_imported lists differences no import ever settles (a layout object
+    without the id of its original, a drain connection taken away from a shield), each with
+    its reason; not counted either. Bring it up to date with import_harness_changes.
     embedded_3d_models counts the 3D models stored in the drawing; when there are any,
     warnings says that a save may drop them.
 
@@ -4535,7 +4538,9 @@ async def get_harness_data(
             if data.get("warnings"):
                 keep.add("warnings")
             sync = data.get("out_of_date") or {}
-            if sync.get("up_to_date") is False or sync.get("connectors_with_renewed_pins"):
+            if sync.get("up_to_date") is False or any(
+                sync.get(k) for k in ("connectors_with_renewed_pins", "not_imported")
+            ):
                 keep.add("out_of_date")
             if (data.get("wire_side_check") or {}).get("problems"):
                 keep.add("wire_side_check")
@@ -4815,8 +4820,12 @@ async def import_harness_changes(
     .PrjHar subprojects): its layout drawings are imported first, then its
     Draftsman drawings. The harness project must be open in Altium with no
     unsaved changes in any of its documents (only the import is saved; a layout
-    is checked against the saved wiring diagrams afterwards and imported again
-    while they differ). A document that was not open is closed again afterwards.
+    is then compared with the saved wiring diagrams, and while it differs the
+    project is reloaded from disk, as below, and imported once more). One call
+    reloads the project at most once per document, a reload asked for with
+    reload_project included, and never while a document or a project file it
+    closes has unsaved changes. A document that was not open is closed again
+    afterwards.
     The import and the save run as standalone scripts (run_altium_script), so a
     sandbox recovery may follow a script error.
 
@@ -4835,7 +4844,9 @@ async def import_harness_changes(
         document_path: Full path to a .LdrDoc, .HarDwf, .PrjHar or .PrjMbd.
         reload_project: Reload the harness project from disk before the first
             import (as above), e.g. after connectors were copied, renamed or
-            removed on the wiring diagrams in this Altium session.
+            removed on the wiring diagrams in this Altium session. Refused, with
+            nothing imported, while the project file itself has unsaved changes too:
+            Altium would ask about them. Save the project there first.
         allow_closed_beta_loss: Save a layout drawing holding a dynamic symbol or
             generic component (closed-beta objects) although Altium drops them and the
             import cannot bring them back. Default False: refused, and with several
@@ -4853,7 +4864,11 @@ async def import_harness_changes(
         changes (all the import changed, cables, twists, shields, no-connects, cavity
         parts and parameters included: counts per kind and the first ones with their
         differences, "part: before -> after"), out_of_date (get_harness_data's: what
-        still differs from the saved wiring diagrams, a warning),
+        still differs from the saved wiring diagrams: success false, the error names the
+        first differences, or why the project could not be reloaded and what to do;
+        its not_imported, which no import settles, does not count), nothing_to_import
+        (beside such a failure: Altium, the project just reloaded, found nothing to
+        import; look in Altium whether the layout is right as it is),
         wires_without_part, unrouted_wires, newly_unrouted_wires, unassigned_pins,
         pin_repair and, when a shown physical view stores a picture without its part,
         empty_physical_views / newly_empty_physical_views (the import re-rendered it
@@ -4905,10 +4920,17 @@ async def import_harness_changes(
         )
 
     documents = []
+    stuck_at = ""  # the document after which Altium cannot be used (altium_answers)
     for doc in targets:
         is_layout = doc.suffix.lower() == ".ldrdoc"
         entry: dict[str, Any] = {"document": str(doc)}
         documents.append(entry)
+        if stuck_at:
+            entry.update(
+                success=False,
+                error=f"not imported after the failure at {stuck_at}: see its error",
+            )
+            continue
         if not doc.exists():
             entry.update(success=False, error="file not found")
             continue
@@ -4953,18 +4975,22 @@ async def import_harness_changes(
         entry["attempts"] = run["attempts"]
         if run["sync_gaps"]:
             entry["sync_gaps"] = run["sync_gaps"]
-        if entry.get("success") and entry.get("changed"):
-            await _report_harness_import(ctx, doc, is_layout, before, entry)
+        answers = run["altium_answers"]
+        if entry.get("changed") and entry.get("saved"):
+            await _report_harness_import(ctx, doc, is_layout, before, entry, answers)
             _report_layout_changes(doc, synced_before, entry)
         elif is_layout and (dropped := _dropped_models(before, str(doc))):
             entry.setdefault("warnings", []).extend(dropped)
         if is_layout and entry.get("saved"):
             entry["out_of_date"] = harness_sync.out_of_date(doc)
             if entry["out_of_date"]["up_to_date"] is False:
-                entry.setdefault("warnings", []).append(
-                    "the saved layout still differs from the wiring diagrams: see out_of_date"
-                )
-        if opened.get("success") and not opened.get("was_open"):
+                entry["success"] = False
+                entry.setdefault("error", f"{_STILL_DIFFERS}: see out_of_date")
+        if not answers:
+            stuck_at = doc.name
+            if opened.get("success") and not opened.get("was_open"):
+                entry["closed"] = False
+        elif opened.get("success") and not opened.get("was_open"):
             closed = await _multiboard_document("close", doc)
             entry["closed"] = bool(
                 closed and closed.get("success") and not closed.get("open")
@@ -5002,8 +5028,28 @@ def _layout_sync_gaps(layout: dict[str, Any], project: Path) -> list[str]:
     return gaps
 
 
-# Seconds to wait before each import attempt; a layout still differing from its
-# wiring diagrams after the first is imported again after the longer wait.
+_STILL_DIFFERS = "the saved layout still differs from the wiring diagrams"
+_NOTHING_FOUND = (
+    ". With the project freshly loaded Altium found nothing to import: either it does not "
+    "import these differences, and the rest of the layout is up to date, or the import did "
+    "not run. Compare the first one in Altium"
+)
+
+
+def _layout_differences(doc: Path, layout: dict[str, Any], project: Path) -> list[str]:
+    """What the saved layout still lacks of its wiring diagrams, as texts: the first
+    changes of harness_sync.out_of_date, without those no import ever makes. When the
+    files cannot be compared so, the wires and wire parts only (_layout_sync_gaps)."""
+    report = harness_sync.out_of_date(doc)
+    if report["up_to_date"] is None:
+        return _layout_sync_gaps(layout, project)
+    return [] if report["up_to_date"] else harness_sync.difference_texts(report)
+
+
+# Seconds to wait before each import attempt. A layout still differing from its
+# wiring diagrams after the first is imported again from the reloaded project, or,
+# when that attempt had reloaded it already, after the longer wait: Altium imports
+# from a model in memory that script edits of a wiring diagram do not always refresh.
 HARNESS_IMPORT_WAITS = (1.0, 5.0)
 
 # Standalone scripts (run_altium_script) that open, import and save, each a run
@@ -5202,11 +5248,17 @@ def _replaced_connectors(
     return sorted(out)
 
 
+# A failed bridge command or script run says with these that Altium is stuck
+_STUCK_KEYS = ("executor_wedged", "still_running", "altium_exited")
+
+
 async def _reload_harness_project(doc: Path) -> dict[str, Any]:
     """Close the layout's harness project and open it again (edit_harness_layout's
     RELOADPROJECT run; a child of an open .PrjMbd reopens with its parent), so
     Altium rebuilds its model of the wiring diagrams from the saved files.
-    Refused while a document of the project has unsaved changes."""
+    Refused while a document of the project or a project file it closes has unsaved
+    changes: "unsaved" names them. Any other failure leaves open whether Altium
+    still answers."""
     lines = [_spec_line("DOCUMENT", str(doc)), _spec_line("RELOADPROJECT")]
     try:
         async with altium_bridge.exclusive():
@@ -5218,7 +5270,8 @@ async def _reload_harness_project(doc: Path) -> dict[str, Any]:
     except TimeoutError as e:
         return {"success": False, "error": str(e)}
     if not response.get("success", False):
-        return {"success": False, "error": response.get("error", "unknown error")}
+        stuck = {k: response[k] for k in _STUCK_KEYS if response.get(k)}
+        return {"success": False, "error": response.get("error", "unknown error"), **stuck}
     out = response.get("result", {})
     if isinstance(out, str):
         try:
@@ -5231,8 +5284,23 @@ async def _reload_harness_project(doc: Path) -> dict[str, Any]:
     return out
 
 
+def _import_left_behind(out: dict[str, Any], process: str) -> dict[str, bool]:
+    """What a failed run of _IMPORT_SCRIPT (run_altium_script's reply) may have left
+    in Altium, as _checked_import's keys. The script logs process right before it
+    runs it. Without that step nothing was imported, unless the script may still
+    start (launched, no step logged yet) or go on (executor_wedged)."""
+    steps = out.get("steps")
+    if process in (steps or []):
+        return {"import_held": True}
+    never_started = steps is None or out.get("error") == "compile error"
+    if out.get("executor_wedged") or not (steps or never_started):
+        return {"import_held": True, "no_answer": True}
+    return {}
+
+
 async def _harness_import_script(template: str, doc: Path, process: str = "") -> dict:
-    """Run one of the import scripts on doc: {"success", "text"} or an error."""
+    """Run one of the import scripts on doc: {"success", "text"} or an error.
+    process: of _IMPORT_SCRIPT, whose error comes with _import_left_behind."""
     script = template.format(path=str(doc).replace("'", "''"), process=process)
     out = json.loads(await run_altium_script(None, script, 180))
     text = str(out.get("result", ""))
@@ -5241,6 +5309,8 @@ async def _harness_import_script(template: str, doc: Path, process: str = "") ->
             "success": False,
             "error": out.get("altium_message") or out.get("error", "script failed"),
             "executor_wedged": out.get("executor_wedged", False),
+            **{k: True for k in _STUCK_KEYS[1:] if out.get(k)},
+            **(_import_left_behind(out, process) if process else {}),
         }
     if text.startswith("error: "):
         view_only = {"view_only": True} if "is view-only" in text else {}
@@ -5262,6 +5332,7 @@ async def _checked_import(
     before: dict[str, Any] | None,
     project: Path,
     reload_first: bool,
+    reloaded: bool,
 ) -> dict[str, Any]:
     """Altium's import into doc (open and focused), not saved. For a layout
     (before: the saved layout as parsed), the connectors Altium then holds are
@@ -5269,16 +5340,30 @@ async def _checked_import(
     connectors by mistake, it is discarded, the project is reloaded from disk
     and the import runs once more; replaced again, it is discarded and the
     result fails with connectors_replaced. reload_first reloads the project
-    before the first import. "project_reloaded" is set when a reload ran."""
-    reloaded = False
+    before the first import.
+    reloaded: this call of the tool has reloaded it already, which it does once.
+    "project_reloaded" is set when a reload ran, "no_answer" when Altium may be
+    stuck (a reload failed, but not for unsaved changes), still holds the import
+    that should be discarded or may yet run it, "import_held" when a failure left,
+    or with "no_answer" may have left, an import in Altium that nobody tried to
+    discard."""
+    replaced_before = False
 
     async def reload() -> dict[str, Any]:
         nonlocal reloaded
         out = await _reload_harness_project(doc)
         if not out.get("success"):
+            why = str(out.get("error", "unknown error")).removeprefix("project not reloaded: ")
+            if out.get("unsaved"):
+                why = (
+                    f"unsaved changes in {out['unsaved']}. Save them in Altium (or discard "
+                    "them), then import again"
+                )
             return {
                 "success": False,
-                "error": f"project not reloaded: {out.get('error', 'unknown error')}",
+                "error": f"project not reloaded: {why}",
+                **({} if out.get("unsaved") else {"no_answer": True}),
+                **{k: out[k] for k in _STUCK_KEYS if out.get(k)},
             }
         reloaded = True
         return await _harness_import_script(_OPEN_SCRIPT, doc)
@@ -5293,17 +5378,20 @@ async def _checked_import(
     wiring_uids: set[str] | None = None
     while True:
         result = await _harness_import_script(_IMPORT_SCRIPT, doc, process)
-        if not result.get("success") or before is None:
+        if not result.get("success"):
+            return done(result)
+        if before is None:
             return done(result)
         read = await _harness_import_script(_LAYOUT_CONNECTORS_SCRIPT, doc)
         if not read.get("success"):
-            return done(read)
+            return done({**read, "import_held": True})
         in_memory = _parse_layout_connectors(read["text"])
         if in_memory is None:
             return done(
                 {
                     "success": False,
                     "error": f"unexpected answer listing the connectors: {read['text'][:200]!r}",
+                    "import_held": True,
                 }
             )
         now = {uid for uid, _ in in_memory}
@@ -5330,17 +5418,31 @@ async def _checked_import(
                 f"unsaved in Altium ({discarded.get('error')}): close the layout "
                 "without saving."
             )
+            # marked unmodified, so no other document may be built from it
+            failed["no_answer"] = True
+            failed.update({k: discarded[k] for k in _STUCK_KEYS if discarded.get(k)})
             return done(failed)
         if reloaded:
             failed["error"] = (
-                f"{_REPLACED_HINT} It did so again after the project was reloaded "
-                "from disk; nothing was saved. Restart Altium and import again."
+                f"{_REPLACED_HINT} It did so {'again ' if replaced_before else ''}after the "
+                "project was reloaded from disk; that import was not saved. Restart Altium "
+                "and import again."
             )
             return done(failed)
+        replaced_before = True
         shown = await reload()
-        if not shown.get("success"):
-            failed["error"] = f"{_REPLACED_HINT} Nothing was saved; {shown.get('error')}"
+        if not shown.pop("success"):
+            why = shown.pop("error")
+            failed.update(shown, error=f"{_REPLACED_HINT} That import was not saved; {why}")
             return done(failed)
+
+
+async def _drop_unsaved_import(doc: Path) -> tuple[bool, bool]:
+    """After a failed import: (discarded, Altium shows doc as saved again)."""
+    if not (await _harness_import_script(_DISCARD_SCRIPT, doc)).get("success"):
+        return False, False
+    shown = await _harness_import_script(_OPEN_SCRIPT, doc)
+    return True, bool(shown.get("success"))
 
 
 async def _run_harness_import(
@@ -5351,10 +5453,19 @@ async def _run_harness_import(
     (before: its saved state as parsed) is checked before each save for
     connectors the import replaced by mistake (_checked_import: discarded,
     project reloaded, imported again) and against the wiring diagrams after
-    the save, and imported again after a longer wait while they differ.
-    reload_project reloads the project from disk before the first import.
+    the save (_layout_differences); while they differ, the project is reloaded
+    from disk, once per call and only when nothing in it is unsaved, and imported
+    once more. reload_project reloads it before the first import already.
     Returns {"open": the check's result or None, "result": {success, saved,
-    changed} or the failed step's error, "attempts", "sync_gaps"}."""
+    changed} or the failed step's error (saved, changed: what an earlier attempt
+    put on disk), "attempts", "sync_gaps", "altium_answers": Altium can be asked
+    for more and holds the drawing as saved}."""
+
+    def early(opened: dict | None, result: dict[str, Any]) -> dict[str, Any]:
+        answers = not any(result.get(k) for k in _STUCK_KEYS)
+        return {"open": opened, "result": result, "attempts": 0, "sync_gaps": [],
+                "altium_answers": answers}
+
     try:
         response = await altium_bridge.execute_command(
             "import_harness_changes", {"document_path": str(doc)}
@@ -5362,8 +5473,8 @@ async def _run_harness_import(
     except TimeoutError as e:
         response = {"success": False, "error": str(e)}
     if not response.get("success", False):
-        error = {"success": False, "error": response.get("error", "unknown error")}
-        return {"open": None, "result": error, "attempts": 0, "sync_gaps": []}
+        stuck = {k: response[k] for k in _STUCK_KEYS if response.get(k)}
+        return early(None, {"success": False, "error": response.get("error", "unknown error"), **stuck})
     opened = response.get("result", {})
     if isinstance(opened, str):
         try:
@@ -5374,58 +5485,103 @@ async def _run_harness_import(
                 "error": f"unexpected Altium reply: {opened[:200]!r}",
             }
     if not opened.get("success"):
-        return {"open": opened, "result": opened, "attempts": 0, "sync_gaps": []}
+        return early(opened, opened)
     shown = await _harness_import_script(_OPEN_SCRIPT, doc)
     if not shown.get("success"):
-        return {"open": opened, "result": shown, "attempts": 0, "sync_gaps": []}
+        return early(opened, shown)
 
     attempts = 0
     gaps: list[str] = []
-    changed = False
+    changed = saved_now = False
     reloaded = False
+    answers = True
     result: dict[str, Any] = {}
     is_layout = doc.suffix.lower() == ".ldrdoc"
     project = Path(opened.get("project") or "")
     for wait in HARNESS_IMPORT_WAITS:
         attempts += 1
-        await asyncio.sleep(wait)
+        reload_first = reload_project if attempts == 1 else not reloaded
+        if attempts == 1 or not reload_first:
+            await asyncio.sleep(wait)
         result = await _checked_import(
             doc,
             opened.get("process", ""),
             before if is_layout else None,
             project,
-            reload_project and attempts == 1,
+            reload_first,
+            reloaded=reloaded,
         )
-        reloaded = reloaded or bool(result.pop("project_reloaded", False))
+        reloaded = bool(result.pop("project_reloaded", False))
+        answers = not result.pop("no_answer", False)
+        held = bool(result.pop("import_held", False))
+        if result.get("success"):
+            result = await _harness_import_script(_SAVE_SCRIPT, doc)
+            held = not result.get("success")
         if not result.get("success"):
+            answers = answers and not any(result.get(k) for k in _STUCK_KEYS)
+            if held:
+                discarded = False
+                if answers:
+                    discarded, answers = await _drop_unsaved_import(doc)
+                result["error"] = f"{result.get('error')}. " + (
+                    "The import was discarded"
+                    if discarded
+                    else "The import may still be unsaved in Altium: close the document "
+                    "there without saving"
+                )
+            elif answers and "connectors_replaced" in result:  # discarded, so closed
+                answers = bool((await _harness_import_script(_OPEN_SCRIPT, doc)).get("success"))
+            if attempts > 1:  # the first import is on disk
+                result.update(
+                    saved=True,
+                    changed=changed,
+                    error=f"{_STILL_DIFFERS} ({'; '.join(gaps[:3])}) and could not be "
+                    f"imported once more: {result.get('error')}",
+                )
             break
-        result = await _harness_import_script(_SAVE_SCRIPT, doc)
-        if not result.get("success"):
-            break
-        changed = changed or result.pop("text") == "saved 1"
+        saved_now = result.pop("text") == "saved 1"
+        changed = changed or saved_now
         result.update(saved=True, changed=changed)
         if not is_layout:
             break
         # The saved layout is the reference for the next attempt's check
         before = parse_ldrdoc(doc)
-        gaps = _layout_sync_gaps(before, project)
+        gaps = _layout_differences(doc, before, project)
         if not gaps:
             break
     if reloaded:
         result["project_reloaded"] = True
     if gaps and result.get("success"):
         result.update(
-            success=False, error="the layout still differs from the wiring diagrams"
+            success=False,
+            error=f"{_STILL_DIFFERS} after a second import"
+            + (", the project reloaded from disk" if reloaded else "")
+            + f": {'; '.join(gaps[:3])}",
         )
-    return {"open": opened, "result": result, "attempts": attempts, "sync_gaps": gaps}
+        if reloaded and not saved_now:
+            # no success: an import that did not run looks the same
+            result["nothing_to_import"] = True
+            result["error"] += _NOTHING_FOUND
+    return {
+        "open": opened, "result": result, "attempts": attempts, "sync_gaps": gaps,
+        "altium_answers": answers,
+    }
+
+
+_NOT_ASKED = (
+    "Altium was not asked after the failure (see error): it may be stuck, or hold an import "
+    "that is not saved. Close the drawing there without saving, then import again"
+)
 
 
 async def _report_harness_import(
-    ctx: Context, doc: Path, is_layout: bool, before: dict[str, Any], entry: dict
+    ctx: Context, doc: Path, is_layout: bool, before: dict[str, Any], entry: dict,
+    altium_answers: bool = True,
 ) -> None:
     """After an import: repair a layout's connection point pins, and add what
     changed to entry (success False when wires lost their route or a drawing
-    lost a component projection)."""
+    lost a component projection). Not altium_answers: from the saved file alone,
+    without the repair and the bundle check."""
     from harness_drawing import review_drawing
 
     if not is_layout:
@@ -5437,11 +5593,15 @@ async def _report_harness_import(
     # Repair only pins that carry a wire: an unassigned pin without one routes
     # nothing, and the repair costs a save and reload of the drawing
     wired = {w.get(end) for w in after["wires"] for end in ("end1", "end2")}
-    if any(
+    unheld = any(
         f"{c['designator']}.{p}" in wired
         for c in after["connectors"]
         for p in c.get("unassigned_pins", [])
-    ):
+    )
+    if unheld and not altium_answers:
+        entry["pin_repair"] = {"success": False, "error": f"not repaired: {_NOT_ASKED}"}
+        entry["success"] = False
+    elif unheld:
         # A split connector's pins go back to the points that held them before
         lost, notes = pins_lost_by_import(before, after)
         repair = json.loads(
@@ -5467,7 +5627,10 @@ async def _report_harness_import(
     models = embedded_models_warning(before, after)
     if models:
         entry.setdefault("warnings", []).append(models)
-    entry["bundle_check"] = await _altium_bundle_check(doc, after)
+    if altium_answers:
+        entry["bundle_check"] = await _altium_bundle_check(doc, after)
+    else:
+        entry["bundle_check"] = {"checked": False, "error": _NOT_ASKED}
     # connectors the import placed (or left) with their wire side away from their
     # bundle: reported, to be turned with edit_harness_layout
     sides = _wire_side_report(doc, after)

@@ -351,6 +351,26 @@ class RenderTests(unittest.TestCase):
             dr.render_pages(pdf_path, pages=[3])
 
 
+def _bridge_with_status(modified, render):
+    """execute_command answering each document status with the next of modified
+    (None: Altium gives none), and any other command through render."""
+    states = iter(modified)
+
+    async def answer(command, params, *args, **kwargs):
+        if command != "multiboard_document":
+            return await render(command, params, *args, **kwargs)
+        if params["action"] != "status":
+            raise AssertionError(params)  # a render saves and closes nothing
+        state = next(states)
+        if state is None:
+            return {"success": False, "error": "no answer"}
+        return {"success": True, "result": {"success": True, "open": True, "modified": state}}
+
+    mock = AsyncMock(side_effect=answer)
+    mock.render = render
+    return mock
+
+
 class RenderToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_publishes_then_returns_page_images(self):
         import harness_drawing_tools
@@ -373,17 +393,15 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 "container": "Docs",
                 "output_dir": str(tmp),
             }
-            bridge = patch.object(
-                main.altium_bridge,
-                "execute_command",
-                new=AsyncMock(return_value={"success": True, "result": {}}),
-            )
+            answers = _bridge_with_status([False, True], AsyncMock(return_value={"success": True, "result": {}}))
+            bridge = patch.object(main.altium_bridge, "execute_command", new=answers)
             with (
-                bridge as run,
+                bridge,
                 patch("drawing_render.find_publish_container", return_value=target),
                 patch("drawing_render.wait_for_pdf", return_value=pdf_path),
             ):
                 out = await harness_drawing_tools.render_harness_drawing(None, str(drawing), pages=[1])
+            run = answers.render
             run.assert_awaited_once()
             self.assertEqual(run.await_args.args[0], "run_output_jobs")
             self.assertEqual(run.await_args.args[1]["container_names"], ["Docs"])
@@ -392,6 +410,55 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(info["pages"][0]["page"], 1)
             self.assertEqual(len(out), 2)
             self.assertNotIn("warning", info)
+            # Altium recalculated the tables: the next edit would be refused
+            self.assertTrue(info["left_modified"])
+            self.assertIn("harmless", info["note"])
+
+    async def test_a_failed_publish_tells_left_modified_too(self):
+        import harness_drawing_tools
+        import main
+
+        target = {"outjob": "H.OutJob", "container": "Docs", "output_dir": "."}
+        done = {"success": True, "result": {}}
+        for name, reply, pdf, states, told in (
+            ("publish failed", {"success": False, "error": "no licence"}, None, [False, True], True),
+            ("no pdf", done, None, [False, True], True),
+            ("unreadable pdf", done, Path("none.pdf"), [False, True], True),
+            ("not changed", done, None, [False, False], False),
+            # a stuck Altium is not asked again
+            ("wedged", {"success": False, "error": "stuck", "executor_wedged": True}, None, [False], False),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                drawing = Path(tmp) / "H.HarDwf"
+                drawing.write_bytes(hd.encode_stream(_document([_table(2, 60, 110)]).encode("utf-8")))
+                answers = _bridge_with_status(states, AsyncMock(return_value=reply))
+                with (
+                    patch.object(main.altium_bridge, "execute_command", new=answers),
+                    patch("drawing_render.find_publish_container", return_value=target),
+                    patch("drawing_render.wait_for_pdf", return_value=pdf),
+                ):
+                    info = json.loads(await harness_drawing_tools.render_harness_drawing(None, str(drawing)))
+                self.assertFalse(info["success"])
+                self.assertEqual(info.get("left_modified", False), told, info)
+                self.assertEqual(answers.await_count, 1 + len(states))
+
+    async def test_a_failed_export_tells_left_modified_too(self):
+        import harness_drawing_tools
+        import main
+
+        for reply in ({"success": False, "error": "export"}, {"success": True, "result": {}}):
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as tmp:
+                drawing = Path(tmp) / "H.HarDwf"
+                drawing.write_bytes(hd.encode_stream(_document([_table(2, 60, 110)]).encode("utf-8")))
+                with (
+                    patch.object(main.altium_bridge, "execute_command",
+                                 new=_bridge_with_status([False, True], AsyncMock(return_value=reply))),
+                    patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(Path(tmp) / "ex")),
+                ):
+                    info = json.loads(await harness_drawing_tools.render_harness_drawing(
+                        None, str(drawing), method="svg"))
+                self.assertFalse(info["success"])
+                self.assertTrue(info["left_modified"])
 
     async def test_no_container_is_reported(self):
         import harness_drawing_tools
@@ -435,15 +502,17 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 return {"success": True, "result": {"focus_restored": True, "opened": False}}
 
             with (
-                patch.object(main.altium_bridge, "execute_command", new=AsyncMock(side_effect=export)) as run,
+                patch.object(main.altium_bridge, "execute_command",
+                             new=_bridge_with_status([False, True], AsyncMock(side_effect=export))) as answers,
                 patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(tmp / "ex")),
                 patch("drawing_render.find_publish_container", side_effect=dr.RenderError("no OutJob")),
             ):
                 out = await harness_drawing_tools.render_harness_drawing(
                     None, str(drawing), area={"page": 1, "area": [0, 150, 200, 300]})
-            run.assert_awaited_once()
+            answers.render.assert_awaited_once()
             info = json.loads(out[0])
             self.assertTrue(info["success"], info)
+            self.assertTrue(info["left_modified"])
             self.assertEqual((info["method"], info["fallback_reason"]), ("svg", "no OutJob"))
             # the top-left quarter: all black, 1600 px wide
             from PIL import Image
@@ -475,15 +544,17 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                                                     "opened": True}}
 
             with (
-                patch.object(main.altium_bridge, "execute_command", new=AsyncMock(side_effect=export)) as run,
+                patch.object(main.altium_bridge, "execute_command",
+                             new=_bridge_with_status([True, True], AsyncMock(side_effect=export))) as answers,
                 patch.object(harness_drawing_tools, "EXCHANGE_DIR", str(tmp / "ex")),
                 patch("drawing_render.find_publish_container", side_effect=AssertionError("no OutJob read")),
             ):
                 out = await harness_drawing_tools.render_harness_drawing(
                     None, str(drawing), area={"page": 1, "area": [0, 0, 200, 150]}, method="bitmap")
-            run.assert_awaited_once()
-            self.assertEqual(run.await_args.args[0], "export_drawing_bitmap")
+            answers.render.assert_awaited_once()
+            self.assertEqual(answers.render.await_args.args[0], "export_drawing_bitmap")
             info = json.loads(out[0])
+            self.assertNotIn("left_modified", info)  # it had unsaved changes before
             self.assertTrue(info["success"], info)
             self.assertEqual(info["method"], "bitmap")
             self.assertEqual(info["fallback_reason"], "method bitmap")
@@ -502,6 +573,24 @@ class RenderToolTests(unittest.IsolatedAsyncioTestCase):
                 out = await harness_drawing_tools.render_harness_drawing(
                     None, str(drawing), container="Docs")
             self.assertEqual(json.loads(out)["error"], "no Docs")
+
+
+class LeftModifiedTests(unittest.IsolatedAsyncioTestCase):
+    async def told(self, *states):
+        """left_modified after a render, Altium's document status being states
+        (None: no answer) before and after it."""
+        import harness_drawing_tools as tools
+        import main
+
+        with patch.object(main.altium_bridge, "execute_command", new=_bridge_with_status(states, None)):
+            before = await tools._unsaved_in_altium(Path("H.HarDwf"))
+            return await tools._left_modified(Path("H.HarDwf"), before, {"success": True})
+
+    async def test_only_a_change_by_the_render_is_told(self):
+        self.assertTrue((await self.told(False, True))["left_modified"])
+        for states in ((False, False), (True, True), (None, True), (False, None)):
+            with self.subTest(states=states):
+                self.assertEqual(await self.told(*states), {})
 
 
 class BitmapRenderTests(unittest.TestCase):

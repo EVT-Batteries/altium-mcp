@@ -179,30 +179,58 @@ def _text(record: dict[str, str], key: str) -> str:
     return record.get("%UTF8%" + key, record.get(key, ""))
 
 
+def _cabled_wires(body: list[dict[str, str]]) -> set[str]:
+    """The UniqueIDs of the wires a layout's cables hold."""
+    return {
+        value
+        for r in body
+        if r.get("RECORD") == "124"
+        for key, value in r.items()
+        if key.startswith("ConnectedWireUniqueId")
+    }
+
+
 def _bom_objects(
-    layout: dict, body: list[dict[str, str]], owned: dict[str, dict[str, str]]
+    layout: dict, body: list[dict[str, str]], owned: dict[str, dict[str, str]], cabled: set[str]
 ) -> dict[str, dict]:
     """{UniqueID: what a BOM row of it should say} for connectors, wires,
-    coverings, labels with a part, and every owned part (crimp, seal, plug,
-    associated part)."""
+    cables, coverings, labels with a part, and every owned part (crimp, seal,
+    plug, associated part). A cable's wires (cabled) have no row, whatever the
+    cable's kind; cables of one designator have one together. From
+    FlattenedComponentAdaptersCollector.CollectWiresAndCables; the wiring list
+    and the connection tables do list these wires
+    (HarnessDataRetrievalService.ProcessWireObj)."""
     records = {r["UniqueID"]: r for r in body if r.get("UniqueID")}
     out: dict[str, dict] = {}
 
     def add(uid: str, name: str, part_number: str, length: dict | None = None) -> None:
         record = records.get(uid, {})
+        description = _text(record, "ComponentDescription")
+        if record.get("RECORD") == "124":
+            description = _text(record, "Description")
         if uid and record.get("ComponentKind") not in NO_BOM_KINDS:
             out[uid] = {
                 "name": name,
                 "part_number": part_number,
                 "length": length["mm"] if length else None,
-                # without one Draftsman prints a text of its own ("Covering")
-                "description": _text(record, "ComponentDescription") or None,
+                # without one Draftsman prints a text of its own ("Covering", "Cable")
+                "description": None if description == "*" else description or None,
                 "params": owned.get(uid, {}),
             }
+
+    cables: dict[str, list[dict]] = {}
+    for c in sorted(layout.get("cables", []), key=lambda c: c["unique_id"]):
+        cables.setdefault(c["designator"].lower(), []).append(c)
+    for same in cables.values():
+        first = same[0]["unique_id"]
+        length = next((c["length"] for c in same if c.get("length")), None)
+        add(first, same[0]["designator"], records.get(first, {}).get("DesignItemId", ""), length)
 
     for kind in ("connectors", "wires", "coverings", "layout_labels"):
         for obj in layout.get(kind, []):
             if kind == "layout_labels" and not obj.get("part_number"):
+                continue
+            if kind == "wires" and obj.get("unique_id") in cabled:
                 continue
             add(
                 obj.get("unique_id", ""),
@@ -278,9 +306,11 @@ def current_data(layout_path: Path) -> dict:
             field: _scaled(params.get(name), MM_PER_INTERNAL)
             for name, field in CRIMP_LENGTHS.items()
         }
+    cabled = _cabled_wires(body)
     return {
         "layout": layout,
-        "bom_objects": _bom_objects(layout, body, owned),
+        "bom_objects": _bom_objects(layout, body, owned, cabled),
+        "cabled": cabled,
         "uids": {u for u in uid_of_index.values() if u},
         "wires": wires,
         "cavities": cavities,
@@ -569,6 +599,7 @@ def _compare_bom(rows: list[dict], columns: list[str], current: dict) -> tuple[d
     by_id = {r["id"]: r for r in rows if r["id"]}
     missing, differ, used = [], [], set()
     unjudged: list[str] = []
+    not_held: dict[str, list[str]] = {}  # column -> rows whose object lacks it
     held = {name for obj in wanted.values() for name in obj["params"]}
     parameters = []
     for column in columns:
@@ -595,7 +626,7 @@ def _compare_bom(rows: list[dict], columns: list[str], current: dict) -> tuple[d
             values.append(("part_number", row["part_number"], obj["part_number"]))
         elif obj["part_number"]:
             unjudged += [
-                f"BOM column {c} of wires" for c in columns if c in _PART_NUMBER_COLUMNS
+                f"BOM column {c} of wires and cables" for c in columns if c in _PART_NUMBER_COLUMNS
             ]
         for column in parameters:
             old = row["shown"].get(column, "")
@@ -608,8 +639,13 @@ def _compare_bom(rows: list[dict], columns: list[str], current: dict) -> tuple[d
                     if old:
                         unjudged.append("BOM column Description of parts without one")
                     continue
+            elif column not in obj["params"]:
+                # the drawing has the value from elsewhere (the library, a BOM document)
+                if old:
+                    not_held.setdefault(column, []).append(name)
+                continue
             else:
-                new = obj["params"].get(column, "")
+                new = obj["params"][column]
                 if new.startswith("="):
                     new = obj["params"].get(new[1:], "")
                 new = "" if new == "*" else new
@@ -621,10 +657,15 @@ def _compare_bom(rows: list[dict], columns: list[str], current: dict) -> tuple[d
     for r in rows:
         if id(r) in used:
             continue
-        if r["id"] not in current["uids"]:
+        if r["id"] not in current["uids"] or r["id"] in current["cabled"]:
             extra.append(r["designator"])
         else:
             unjudged.append(f"BOM row {r['designator']}")
+    for column, names in not_held.items():
+        more = f" and {len(names) - ISSUE_LIMIT} more" if len(names) > ISSUE_LIMIT else ""
+        unjudged.append(
+            f"BOM column {column} of {', '.join(names[:ISSUE_LIMIT])}{more}: the layout holds none"
+        )
     return {"missing": missing, "extra": sorted(extra), "differ": differ}, unjudged
 
 

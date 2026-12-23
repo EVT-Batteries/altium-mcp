@@ -84,7 +84,9 @@ async def get_harness_drawing_data(
     callout_type, sources and targets; text only for a custom one (a note
     item gives its note, index in it, text and the number printed; a BOM
     item's number is not stored). A note's first_number is the one printed at
-    its first element: Altium counts on through all notes, by page and place.
+    its first element: Altium counts on through all notes, by page and place
+    (null when a position cannot be read). A note's x_mm / y_mm are its top-left
+    corner (position "top_left"), other items' the bottom-left one.
     Each page with a layout view reports
     layout_views: the view's content_mm extent [x1, y1, x2, y2].
 
@@ -169,6 +171,30 @@ async def get_harness_drawing_data(
     return json.dumps({"success": True, **multiboard, **review}, indent=2, ensure_ascii=False)
 
 
+_LEFT_MODIFIED = (
+    "rendering left the drawing with unsaved changes in Altium: its own recalculation of the "
+    "table boxes, no edit. Saving it in Altium is harmless; until then edit_harness_drawing and "
+    "import_harness_changes refuse it"
+)
+
+
+async def _unsaved_in_altium(p: Path) -> bool | None:
+    """Does Altium hold unsaved changes of the drawing? None: it did not say."""
+    status = await _multiboard_document("status", p)
+    return bool(status.get("modified")) if status and status.get("success") else None
+
+
+async def _left_modified(p: Path, before: bool | None, response: dict) -> dict:
+    """left_modified and its note for a render's result, failed or not, when the
+    drawing had no unsaved changes before it (_unsaved_in_altium then) and has
+    now. response: the bridge's to the render; a stuck Altium is not asked."""
+    if response.get("executor_wedged") or response.get("still_running"):
+        return {}
+    if before is not False or not await _unsaved_in_altium(p):
+        return {}
+    return {"left_modified": True, "note": _LEFT_MODIFIED}
+
+
 @_tool()
 async def render_harness_drawing(
     ctx: Context,
@@ -208,6 +234,13 @@ async def render_harness_drawing(
     the saved file). The run overwrites that container's own PDF, as running
     the OutJob in Altium does. PDF pages are the drawing's pages in order.
 
+    left_modified true (also beside an error): the drawing had no unsaved changes
+    before and has now.
+    Altium recalculates the boxes of its tables when it draws them; saving that
+    changes nothing on the sheet, but edit_harness_drawing and
+    import_harness_changes refuse the drawing until it is saved in Altium (or
+    closed without saving). The tool does neither.
+
     Args:
         document_path: The .HarDwf.
         pages: 1-based pages to return (default all), each fitted to 1600 px
@@ -221,8 +254,8 @@ async def render_harness_drawing(
 
     Returns:
         A JSON text (method; pdf, outjob, container, or the export folder and
-        fallback reason; pages rendered with dpi and pixel size) followed by
-        one image per page or area.
+        fallback reason; pages rendered with dpi and pixel size; left_modified
+        with its note) followed by one image per page or area.
     """
     from drawing_render import (
         RenderError,
@@ -262,21 +295,26 @@ async def render_harness_drawing(
             return json.dumps(
                 {"success": False, **target, "error": f"{old_pdf} is in use: {e}"}
             )
+    unsaved = await _unsaved_in_altium(p)
     started = time.time()
     response = await altium_bridge.execute_command(
         "run_output_jobs",
         {"outjob_path": target["outjob"], "container_names": [target["container"]]},
     )
     if not response.get("success", False):
+        left = await _left_modified(p, unsaved, response)
         return json.dumps(
-            {"success": False, **target, "error": f"publish failed: {response.get('error', 'unknown error')}"}
+            {"success": False, **target,
+             "error": f"publish failed: {response.get('error', 'unknown error')}", **left}
         )
     pdf = await asyncio.to_thread(wait_for_pdf, Path(target["output_dir"]), started)
+    left = await _left_modified(p, unsaved, response)
     if pdf is None:
         return json.dumps(
             {
                 "success": False,
                 **target,
+                **left,
                 "error": "no PDF written in the container's folder within 90 s "
                 "(is the drawing's project open in Altium?)",
             }
@@ -285,7 +323,7 @@ async def render_harness_drawing(
         drawing_pages = len(HarnessDrawing(p).pages())
         info, images = await asyncio.to_thread(render_pages, pdf, pages, area, dpi)
     except (RenderError, OSError, ValueError) as e:
-        return json.dumps({"success": False, **target, "pdf": str(pdf), "error": str(e)})
+        return json.dumps({"success": False, **target, "pdf": str(pdf), "error": str(e), **left})
     out = {"success": True, "method": "pdf", **target, "pdf": str(pdf), "pages": info}
     import pypdfium2 as pdfium
 
@@ -297,6 +335,7 @@ async def render_harness_drawing(
             f"the PDF has {pdf_pages} pages, the drawing {drawing_pages}: the container "
             "prints other documents too, so page numbers may not match the drawing's"
         )
+    out.update(left)
     return [json.dumps(out, indent=2)] + [MCPImage(data=b, format="png") for b in images]
 
 
@@ -385,8 +424,10 @@ async def _render_drawing_bitmap(p: Path, pages, area, dpi, reason: str, method:
     params = {"path": str(p), "file_name": str(folder / f"{p.stem}.{ext}"), "format": ext}
     if ext == "png":
         params.update({"max_width": str(width), "max_height": str(height)})
+    unsaved = await _unsaved_in_altium(p)
     response = await altium_bridge.execute_command("export_drawing_bitmap", params)
-    base = {"method": method, "fallback_reason": reason, "folder": str(folder)}
+    left = await _left_modified(p, unsaved, response)
+    base = {"method": method, "fallback_reason": reason, "folder": str(folder), **left}
     if not response.get("success", False):
         return json.dumps({"success": False, **base,
                            "error": f"export failed: {response.get('error', 'unknown error')}"})
@@ -536,6 +577,8 @@ async def edit_harness_drawing(
           Snapped to point_mm [x, y] of its projection (same frame as the lines);
           leader_mm [dx, dy] places the text on the page (default [10, 10]).
           Draftsman keeps it on the point when the view moves or rescales.
+          A bom_item prints the BOM row's line number (bom_line in the
+          result); refused while the BOM document's line numbers are not set.
           Adds Draftsman's default arrow style when the document has none
           (a callout without it is not drawn).
       add_text {text, page?, x_mm, y_mm | item_id, point_mm; font?, font_style_id?,
@@ -560,7 +603,8 @@ async def edit_harness_drawing(
           it is) where the item, its title and the callouts on it stay on
           the page (page_margin_mm 10) and clear (margin_mm 3) of the layout
           view's content and of the other items, searched on a step_mm (2)
-          grid out to search_mm (300); the result gives requested_mm. Moves
+          grid out to search_mm (300); the result gives requested_mm. A note
+          is placed by its top-left corner, without clear. Moves
           apply in order: free a place before moving another item into it.
       set_text {item_id, text}           Text items
       set_note_text {item_id, index, text}
@@ -649,7 +693,9 @@ async def edit_harness_drawing(
             {
                 "success": False,
                 "saved": False,
-                "error": "Altium has unsaved changes in the document; save or discard them first",
+                "error": "Altium has unsaved changes in the document; save or discard them first "
+                "(after a render or print and no edit they are Altium's own recalculation of the "
+                "table boxes, harmless to save)",
             }
         )
     backup_dir = EXCHANGE_DIR / "backups"

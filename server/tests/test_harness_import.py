@@ -78,6 +78,7 @@ def _script(text):
     return json.dumps({"success": True, "result": text, "steps": []})
 
 
+RELOADED = {"success": True, "result": {"success": True, "project_reloaded": True}}
 IMPORTED = _script("imported")
 SAVED = _script("saved 1")
 
@@ -149,6 +150,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             (c.args[0], c.args[1].get("action"))
             for c in self.mock_bridge.await_args_list
         ]
+
+    def reload_record(self):
+        """The record that asked for the last project reload."""
+        return self.spec_file.read_text(encoding="utf-8-sig").splitlines()[1]
 
     def scripts(self):
         """'import' / 'discard' / 'save' for every standalone script run."""
@@ -296,26 +301,38 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn(str(self.layout.resolve()), self.mock_script.await_args.args[1])
 
-    async def import_over_files(self, saved):
+    async def import_over_files(self, *saves, reload=RELOADED, discarded="discarded", opened=None, **kwargs):
         """Import with real files: the wiring diagram has another cable part, no J2 and no W1;
-        Altium's save writes the layout drawing saved."""
+        Altium's saves write the layout drawings saves, one each (a string: its answer instead).
+        reload: its answer to the project reload (an exception: raised). self.repair is
+        edit_harness_layout, self.bundles Altium's bundle check."""
         wiring = harness()
         wiring.find("C1")["DesignItemId"] = "CABLE-B"
         wiring.remove("J2", "W1")
         write_wirdoc(self.layout.parent / "Test.WirDoc", wiring.records)
         write_wirdoc(self.layout, harness(layout=True).records)
-        self.mock_bridge.side_effect = [_opened()]
+        self.mock_bridge.side_effect = [_opened(**(opened or {})), reload, CLOSED]
+        left = list(saves)
 
         async def script(ctx, text, timeout_seconds):
             if "RunProcess" in text:
                 return IMPORTED
-            write_wirdoc(self.layout, saved.records)
-            return SAVED
+            if "SetModified(False)" in text:
+                return _script(discarded)
+            if isinstance(left[0], str):
+                return left.pop(0)
+            was = self.layout.read_bytes()
+            write_wirdoc(self.layout, left.pop(0).records)
+            return SAVED if self.layout.read_bytes() != was else _script("saved 0")
 
         self.mock_script.side_effect = script
-        with patch("harness_tools.edit_harness_layout",
-                   AsyncMock(return_value=json.dumps({"success": True, "saved": True}))):
-            data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+        self.repair = AsyncMock(return_value=json.dumps({"success": True, "saved": True}))
+        self.bundles = AsyncMock(return_value={"checked": True})
+        with (patch("harness_tools.edit_harness_layout", self.repair),
+              patch("harness_tools._altium_bundle_check", self.bundles)):
+            data = json.loads(
+                await harness_tools.import_harness_changes(None, str(self.layout), **kwargs))
+        self.assertEqual(data["success"], data["documents"][0]["success"])
         return data["documents"][0]
 
     async def test_no_drawing_is_imported_when_one_would_lose_closed_beta_objects(self):
@@ -340,7 +357,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
     async def test_dropped_3d_models_are_a_warning_when_the_import_ends_in_an_error(self):
         """Saved, but the layout still differs from the wiring diagrams."""
         before = {**_layout(), "embedded_3d_models": {"count": 2, "of": []}}
-        self.mock_bridge.side_effect = [_opened()]
+        self.mock_bridge.side_effect = [_opened(), RELOADED]
         self.mock_script.side_effect = [IMPORTED, SAVED] * 2
         self.mock_gaps.return_value = ["W1"]
 
@@ -365,14 +382,302 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             doc["out_of_date"], {"up_to_date": True, "project": "Test.PrjHar"}
         )
-        self.assertNotIn("out_of_date", " ".join(doc.get("warnings", [])))
+        self.assertTrue(doc["success"], doc)
+        # in sync at once: no reload, no second import
+        self.assertEqual(doc["attempts"], 1)
+        self.assertNotIn("project_reloaded", doc)
+        self.assertEqual(self.commands(), [("import_harness_changes", None)])
 
-    async def test_what_an_import_left_out_is_a_warning(self):
+    @staticmethod
+    def imported(cable="CABLE-B"):
+        """The layout after an import, with the cable part it took."""
         saved = harness(layout=True)
+        saved.find("C1")["DesignItemId"] = cable
         saved.remove("J2", "W1")
-        doc = await self.import_over_files(saved)
+        return saved
+
+    async def test_an_import_that_brings_nothing_is_repeated_after_a_reload(self):
+        """Altium imported from a stale model: the save changed nothing."""
+        doc = await self.import_over_files(harness(layout=True), self.imported())
+        self.assertTrue(doc["success"], doc)
+        self.assertEqual((doc["attempts"], doc["project_reloaded"], doc["changed"]), (2, True, True))
+        self.assertTrue(doc["out_of_date"]["up_to_date"])
+        self.assertEqual(doc["changes"]["counts"]["cables"], {"updated": 1})
+        self.assertEqual(
+            self.commands(), [("import_harness_changes", None), ("edit_harness_layout", None)])
+        self.assertEqual(self.scripts(), ["import", "save"] * 2)
+
+    async def test_what_a_second_import_left_out_fails_and_is_named(self):
+        doc = await self.import_over_files(self.imported("CABLE"), self.imported("CABLE"))
+        self.assertFalse(doc["success"])
+        self.assertTrue(doc["saved"])
+        self.assertIn("cable C1 part: CABLE -> CABLE-B", doc["error"])
+        self.assertIn("reloaded from disk", doc["error"])
         self.assertEqual(doc["out_of_date"]["counts"], {"cables": {"updated": 1}})
-        self.assertIn("out_of_date", " ".join(doc["warnings"]))
+        # what the import did bring is still told
+        self.assertEqual(doc["changes"]["counts"], {"connectors": {"removed": 1}, "wires": {"removed": 1}})
+
+    async def test_a_reload_that_is_not_safe_fails_with_the_reason(self):
+        refused = {"success": True, "result": {
+            "success": False, "error": "project not reloaded: Other.WirDoc", "unsaved": "Other.WirDoc"}}
+        doc = await self.import_over_files(self.imported("CABLE"), reload=refused)
+        self.assertFalse(doc["success"])
+        self.assertTrue(doc["saved"])
+        self.assertIn("(cable C1 part: CABLE -> CABLE-B)", doc["error"])
+        self.assertIn(": project not reloaded: unsaved changes in Other.WirDoc. ", doc["error"])
+        self.assertIn("Save them in Altium", doc["error"])
+        self.assertNotIn("reload_failed", doc)
+        self.assertNotIn("project_reloaded", doc)
+        self.assertEqual(self.scripts(), ["import", "save"])
+        self.assertEqual(doc["changes"]["counts"]["wires"], {"removed": 1})
+        # Altium only refused: the pins are repaired and the bundles checked
+        self.repair.assert_awaited_once()
+        self.bundles.assert_awaited_once()
+
+    async def test_a_reload_that_fails_otherwise_ends_every_call_to_altium(self):
+        """Altium may hang or be stuck: the saved file is reported, nothing more is asked."""
+        def failed(**fields):
+            return {"success": True, "result": {"success": False, **fields}}
+
+        for name, reply, says in (
+            ("timeout", TimeoutError("another command is running"), "another command is running"),
+            ("not open", failed(error="drawing not open after the project reload"), "not open after"),
+            ("no project", failed(error="project not reloaded: "), "not reloaded"),
+            ("wedged", {"success": False, "error": "not executed", "executor_wedged": True}, "not executed"),
+        ):
+            with self.subTest(name):
+                self.mock_bridge.reset_mock()
+                self.mock_script.reset_mock()
+                doc = await self.import_over_files(
+                    self.imported("CABLE"), reload=reply, opened={"was_open": False})
+                self.assertFalse(doc["success"])
+                self.assertTrue(doc["saved"])
+                self.assertIn(says, doc["error"])
+                self.assertNotIn("Save them", doc["error"])
+                self.assertEqual(bool(doc.get("executor_wedged")), name == "wedged")
+                self.repair.assert_not_awaited()
+                self.bundles.assert_not_awaited()
+                self.assertEqual(self.scripts(), ["import", "save"])
+                self.assertNotIn(("multiboard_document", "close"), self.commands())
+                self.assertFalse(doc["closed"])
+                # what the first import saved is told from the files
+                self.assertEqual(doc["changes"]["counts"]["wires"], {"removed": 1})
+                self.assertIn("newly_unrouted_wires", doc)
+                self.assertEqual(doc["unassigned_pins"], {"J1": ["1", "2"]})
+                self.assertIn("not repaired", doc["pin_repair"]["error"])
+                self.assertFalse(doc["bundle_check"]["checked"])
+
+    async def test_no_other_drawing_is_imported_once_altium_stopped_answering(self):
+        self.mock_bridge.side_effect = [_opened()]
+        self.mock_script.side_effect = [json.dumps(
+            {"success": False, "error": "stuck", "executor_wedged": True})]
+        with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+            data = json.loads(await harness_tools.import_harness_changes(None, str(self.project)))
+        self.assertEqual([d["success"] for d in data["documents"]], [False, False])
+        self.assertIn("Test.LdrDoc", data["documents"][1]["error"])
+        self.assertEqual(self.commands(), [("import_harness_changes", None)])
+
+    async def test_unsaved_changes_of_a_project_file_stop_every_reload(self):
+        """Altium asks about them at the close, whatever the script passes, and hangs."""
+        refused = {"success": True, "result": {
+            "success": False, "error": "project not reloaded: Test.PrjHar", "unsaved": "Test.PrjHar"}}
+        doc = await self.import_over_files(self.imported("CABLE"), reload=refused)
+        self.assertFalse(doc["success"])
+        self.assertIn("unsaved changes in Test.PrjHar", doc["error"])
+        self.assertIn("Save them in Altium (or discard them), then import again", doc["error"])
+        self.assertEqual(self.reload_record(), "RELOADPROJECT")
+        self.repair.assert_awaited_once()
+        self.bundles.assert_awaited_once()
+        # asked for by the caller: refused the same way, before any import
+        self.mock_script.reset_mock()
+        doc = await self.import_over_files(reload=refused, reload_project=True)
+        self.assertFalse(doc["success"])
+        self.assertEqual(
+            doc["error"],
+            "project not reloaded: unsaved changes in Test.PrjHar. "
+            "Save them in Altium (or discard them), then import again",
+        )
+        self.assertNotIn("project_reloaded", doc)
+        self.assertEqual(self.scripts(), [])
+        self.assertEqual(self.reload_record(), "RELOADPROJECT")
+
+    def test_the_bridge_gives_what_the_reload_rules_read(self):
+        pas = (Path(harness_tools.__file__).parent / "AltiumScript" / "harness_layout.pas").read_text(
+            encoding="utf-8", errors="replace")
+        self.assertEqual(pas.count('"unsaved": "'), 1)
+        self.assertNotIn("KEEPPROJECT", pas)
+        # the reload, and the edit that adds new physical views before it
+        self.assertEqual(pas.count("Unsaved := P7UnsavedInReload(PrjPath);"), 2)
+        reload = pas[pas.index("if ReloadProject then"):]
+        self.assertLess(reload.index("P7UnsavedInReload("), reload.index("WorkspaceManager:CloseObject"))
+
+    async def test_the_project_is_reloaded_once_at_most(self):
+        doc = await self.import_over_files(
+            self.imported("CABLE"), self.imported("CABLE"), reload_project=True)
+        self.assertFalse(doc["success"])
+        self.assertEqual(doc["attempts"], 2)
+        self.assertEqual(self.commands().count(("edit_harness_layout", None)), 1)
+
+    async def test_no_second_reload_when_the_second_import_replaces_connectors(self):
+        self.mock_gaps.return_value = ["W1"]
+        kept, replaced = "LAYOUT_CONNECTORS\nL1=J1\nL2=J2", "LAYOUT_CONNECTORS\nL1=J1\nL9=J2"
+        data = await self._import_with_replacement(
+            [kept, replaced],
+            [IMPORTED, SAVED, IMPORTED, _script("discarded")],
+            [_opened(project=str(self.project)), RELOADED],
+            reload_project=True,
+        )
+        (doc,) = data["documents"]
+        self.assertFalse(doc["success"])
+        self.assertEqual((doc["attempts"], doc["connectors_replaced"], doc["saved"]), (2, ["J2"], True))
+        self.assertIn("did so after the project was reloaded", doc["error"])
+        self.assertEqual(len(self.open_scripts), 3)  # start, reload, and shown again after the discard
+        self.assertEqual(self.commands().count(("edit_harness_layout", None)), 1)
+        self.assertEqual(self.scripts().count("import"), 2)
+
+    async def test_a_replacement_that_cannot_be_discarded_ends_every_call(self):
+        """The import stays in Altium, marked unmodified: no drawing may be built from it."""
+        wedged = json.dumps({"success": False, "error": "stuck", "executor_wedged": True})
+        for name, answer in (("wedged", wedged), ("still open", _script("error: still open"))):
+            for attempt in (1, 2):
+                with self.subTest(name, attempt=attempt):
+                    self.mock_bridge.reset_mock()
+                    self.mock_script.reset_mock()
+                    self.mock_gaps.return_value = ["W1"]
+                    kept, replaced = "LAYOUT_CONNECTORS\nL1=J1\nL2=J2", "LAYOUT_CONNECTORS\nL1=J1\nL9=J2"
+                    first = [IMPORTED, SAVED] if attempt == 2 else []
+                    data = await self._import_with_replacement(
+                        [kept, replaced] if attempt == 2 else [replaced],
+                        [*first, IMPORTED, answer],
+                        [_opened(was_open=False, project=str(self.project)), RELOADED],
+                        document=self.project,
+                    )
+                    layout, drawing = data["documents"]
+                    self.assertFalse(layout["success"] or drawing["success"])
+                    self.assertEqual(bool(layout.get("executor_wedged")), name == "wedged")
+                    self.assertIn("without saving", layout["error"])
+                    self.assertIn("Test.LdrDoc", drawing["error"])
+                    self.assertFalse(layout["closed"])
+                    self.assertEqual(self.scripts()[-2:], ["import", "discard"])
+                    self.assertNotIn(("multiboard_document", "close"), self.commands())
+
+    async def test_a_first_import_that_cannot_be_finished_is_discarded(self):
+        failed = _script("error: the document was not saved")
+        run_error = json.dumps({"success": False, "error": "run-time error", "executor_wedged": False,
+                                "steps": ["sandbox start", "Sch:Import"]})
+        wedged = json.dumps({"success": False, "error": "stuck", "executor_wedged": True})
+        for name, listed, scripts, ran, says in (
+            ("not listed", "error: no layout", [IMPORTED, _script("discarded")],
+             ["import", "discard"], "was discarded"),
+            ("not saved", "LAYOUT_CONNECTORS", [IMPORTED, failed, _script("discarded")],
+             ["import", "save", "discard"], "was discarded"),
+            ("import script failed", "", [run_error, _script("discarded")], ["import", "discard"], "was discarded"),
+            ("not discarded", "LAYOUT_CONNECTORS", [IMPORTED, failed, _script("error: still open")],
+             ["import", "save", "discard"], "may still be unsaved in Altium"),
+            ("save wedged", "LAYOUT_CONNECTORS", [IMPORTED, wedged], ["import", "save"],
+             "may still be unsaved in Altium"),
+        ):
+            with self.subTest(name):
+                self.mock_script.reset_mock()
+                self.connector_replies = [_script(listed)] if listed else []
+                self.mock_bridge.side_effect = [_opened()]
+                self.mock_script.side_effect = scripts
+                with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+                    data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+                (doc,) = data["documents"]
+                self.assertFalse(doc["success"])
+                self.assertIn(says, doc["error"])
+                self.assertEqual(self.scripts(), ran)
+                self.assertNotIn("import_held", doc)
+
+    async def test_only_an_import_that_ran_is_discarded(self):
+        """A discard drops what the user edited since the check: never without an import."""
+        may, no = "may still be unsaved in Altium", None
+        for name, reply, says in (
+            ("refused", {"error": "refused before execution", "problems": ["x"], "executor_wedged": False}, no),
+            ("dialog open", {"error": "not run: a dialog is open", "executor_wedged": False}, no),
+            ("not compiled", {"error": "compile error", "steps": [], "executor_wedged": False}, no),
+            ("failed before it", {"error": "script error", "steps": ["sandbox start", "EXCEPTION: x"],
+                                  "executor_wedged": False}, no),
+            ("exited before it", {"error": "exited", "steps": ["sandbox start"], "executor_wedged": False,
+                                  "altium_exited": True}, no),
+            ("failed in it", {"error": "script error", "steps": ["sandbox start", "Sch:Import", "EXCEPTION: x"],
+                              "executor_wedged": False}, "was discarded"),
+            # the launch may still be queued in Altium, or the script be running
+            ("no steps", {"error": "no result after 180 s", "steps": []}, may),
+            ("still running", {"error": "no result", "steps": ["sandbox start"], "executor_wedged": True}, may),
+        ):
+            with self.subTest(name):
+                self.mock_script.reset_mock()
+                self.mock_bridge.reset_mock()
+                self.mock_bridge.side_effect = [_opened(was_open=False), CLOSED]
+                self.mock_script.side_effect = [json.dumps({"success": False, **reply}), _script("discarded")]
+                with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
+                    data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
+                (doc,) = data["documents"]
+                self.assertFalse(doc["success"])
+                if says is None:
+                    self.assertEqual(doc["error"], reply["error"])
+                else:
+                    self.assertIn(says, doc["error"])
+                self.assertEqual(self.scripts(), ["import", "discard"] if says == "was discarded" else ["import"])
+                self.assertEqual(doc["closed"], says != may and name != "exited before it")
+                self.assertFalse({"import_held", "no_answer"} & set(doc))
+
+    async def test_a_second_import_that_fails_reports_what_the_first_saved(self):
+        self.connector_replies = [_script("LAYOUT_CONNECTORS\nLJ1=J1"), _script("error: no layout")]
+        doc = await self.import_over_files(self.imported("CABLE"))
+        self.assertFalse(doc["success"])
+        self.assertTrue(doc["saved"] and doc["changed"] and doc["project_reloaded"])
+        self.assertIn("no layout", doc["error"])
+        self.assertNotIn("Save them", doc["error"])
+        self.assertEqual(doc["changes"]["counts"], {"connectors": {"removed": 1}, "wires": {"removed": 1}})
+        # the second import is dropped before the repair saves the drawing
+        self.assertEqual(self.scripts(), ["import", "save", "import", "discard"])
+        self.repair.assert_awaited_once()
+        self.bundles.assert_awaited_once()
+
+    async def test_a_second_import_altium_still_holds_is_not_saved_by_the_repair(self):
+        stuck = json.dumps({"success": False, "error": "stuck", "executor_wedged": True})
+        exited = json.dumps({"success": False, "error": "gone", "executor_wedged": False, "altium_exited": True})
+        for name, second, discarded, scripts in (
+            ("not discarded", _script("error: the document was not saved"), "error: still open",
+             ["import", "save", "import", "save", "discard"]),
+            ("wedged", stuck, "discarded", ["import", "save", "import", "save"]),
+            ("exited", exited, "discarded", ["import", "save", "import", "save"]),
+        ):
+            with self.subTest(name):
+                self.mock_script.reset_mock()
+                doc = await self.import_over_files(
+                    self.imported("CABLE"), second, discarded=discarded)
+                self.assertFalse(doc["success"])
+                self.assertEqual(self.scripts(), scripts)
+                self.repair.assert_not_awaited()
+                self.bundles.assert_not_awaited()
+                self.assertEqual(doc["changes"]["counts"]["wires"], {"removed": 1})
+                self.assertEqual(bool(doc.get("executor_wedged")), name == "wedged")
+
+    async def test_nothing_to_import_for_altium_is_told_but_is_no_success(self):
+        """The same signature as an import that Altium missed: the caller has to look."""
+        doc = await self.import_over_files(self.imported("CABLE"), _script("saved 0"))
+        self.assertFalse(doc["success"])
+        self.assertTrue(doc["nothing_to_import"])
+        self.assertIn("found nothing", doc["error"])
+        other = self.imported("CABLE")
+        other.find("C1")["Comment"] = "SECOND"
+        doc = await self.import_over_files(self.imported("CABLE"), other)
+        self.assertFalse(doc["success"])
+        self.assertNotIn("nothing_to_import", doc)
+
+    async def test_what_no_import_settles_is_no_reason_to_fail(self):
+        saved = self.imported()
+        saved.group("splice", "SP7", [])
+        del saved.find("SP7")["WiringDiagramOriginUniqueId"]
+        doc = await self.import_over_files(saved)
+        self.assertTrue(doc["success"], doc)
+        self.assertEqual(doc["attempts"], 1)
+        self.assertTrue(doc["out_of_date"]["up_to_date"])
+        self.assertEqual([r["designator"] for r in doc["out_of_date"]["not_imported"]], ["SP7"])
 
     def test_connection_points_an_import_removed_are_named(self):
         def layout(*points):
@@ -459,6 +764,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.mock_script.side_effect = [
             IMPORTED,
             _script("error: the document was not saved: its project is view-only in Altium"),
+            _script("discarded"),
         ]
         with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
             data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
@@ -496,7 +802,8 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["documents"][0]["newly_unrouted_wires"], ["W1"])
 
     async def test_layout_out_of_sync_is_imported_again_then_fails(self):
-        self.mock_bridge.side_effect = [_opened(project="P.PrjHar")]
+        """The files cannot be compared in full: missing wires and wire parts decide."""
+        self.mock_bridge.side_effect = [_opened(project="P.PrjHar"), RELOADED]
         self.mock_script.side_effect = [IMPORTED, SAVED] * 2
         self.mock_gaps.return_value = ["W1: part (none), wiring diagram 5876 BR005"]
         with patch("harness_tools.parse_ldrdoc", return_value=_layout()):
@@ -510,7 +817,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.mock_gaps.call_args.args[1], Path("P.PrjHar"))
 
     async def test_layout_in_sync_on_the_second_attempt(self):
-        self.mock_bridge.side_effect = [_opened()]
+        self.mock_bridge.side_effect = [_opened(), RELOADED]
         self.mock_script.side_effect = [IMPORTED, SAVED, IMPORTED, _script("saved 0")]
         self.mock_gaps.side_effect = [["W1: not in the layout"], []]
         imported = _layout("5876 BR005")
@@ -669,7 +976,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
             data = json.loads(await harness_tools.import_harness_changes(None, str(self.layout)))
         doc = data["documents"][0]
         self.assertFalse(data["success"])
-        self.assertEqual(doc["error"], "Undeclared identifier")
+        self.assertTrue(doc["error"].startswith("Undeclared identifier. "), doc["error"])
         self.assertTrue(doc["executor_wedged"])
 
     # --- connectors an import replaces although their original is unchanged ---
@@ -705,7 +1012,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(harness_tools._parse_layout_connectors("opened"))
 
     async def _import_with_replacement(
-        self, replies, script_replies, bridge_replies, **kwargs
+        self, replies, script_replies, bridge_replies, document=None, **kwargs
     ):
         before = self._placed(J1=("L1", "W1"), J2=("L2", "W2"))
         self.connector_replies = [_script(r) for r in replies]
@@ -714,9 +1021,10 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         with (
             patch("harness_tools.parse_ldrdoc", return_value=before),
             patch("harness_tools._wiring_component_uids", return_value={"W1", "W2"}),
+            patch("harness_drawing.review_drawing", return_value=_review()),
         ):
             return json.loads(
-                await harness_tools.import_harness_changes(None, str(self.layout), **kwargs)
+                await harness_tools.import_harness_changes(None, str(document or self.layout), **kwargs)
             )
 
     async def test_spurious_replacement_is_discarded_then_imported_after_a_reload(self):
@@ -754,12 +1062,13 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(doc["saved"])
         self.assertTrue(doc["project_reloaded"])
         self.assertIn("Restart Altium", doc["error"])
+        self.assertIn("again", doc["error"])
         self.assertNotIn("save", self.scripts())
 
     async def test_failed_reload_saves_nothing(self):
         refused = {
             "success": True,
-            "result": {"success": False, "error": "project not reloaded: A.WirDoc"},
+            "result": {"success": False, "error": "project not reloaded: A.PrjHar", "unsaved": "A.PrjHar"},
         }
         data = await self._import_with_replacement(
             ["LAYOUT_CONNECTORS\nL1=J1\nL9=J2"],
@@ -769,7 +1078,7 @@ class TestImportHarnessChanges(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["success"])
         doc = data["documents"][0]
         self.assertEqual(doc["connectors_replaced"], ["J2"])
-        self.assertIn("not reloaded", doc["error"])
+        self.assertIn("not reloaded: unsaved changes in A.PrjHar. Save them", doc["error"])
         self.assertEqual(self.scripts(), ["import", "discard"])
 
     async def test_reload_project_runs_before_the_first_import(self):

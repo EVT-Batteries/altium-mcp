@@ -111,9 +111,13 @@ def note_element(ident, text, border=0):
 
 
 def note(item_id, elements, x=700, y=600):
+    """As Altium stores a note: its top-left corner in StartPoint, no Location and
+    no height (x None: without its position)."""
+    place = "" if x is None else f"<StartPoint><X>{x}</X><Y>{y}</Y></StartPoint>"
     return (
-        f'<Item i:type="Note"><Id>{item_id}</Id>{HEAD}<Elements>{"".join(elements)}'
-        f"</Elements>{PLACE.format(x=x, y=y)}{SIZE}<Title>NOTES</Title></Item>"
+        f'<Item i:type="Note"><Id>{item_id}</Id>{HEAD}<ElementItems/><Elements>{"".join(elements)}'
+        f"</Elements><HorizontalSpacing>3</HorizontalSpacing>{place}<Title>NOTES</Title>"
+        "<VerticalSpacing>3</VerticalSpacing><Width>300</Width></Item>"
     )
 
 
@@ -134,16 +138,19 @@ def _bom_value(kind, number, value, parameter=""):
     )
 
 
-def bom_set(mode="Base", not_fitted=0, designators=("P1", "W1")):
-    """One stored BOM: the rows a table with these options prints."""
+def bom_set(mode="Base", not_fitted=0, designators=("P1", "W1"), lines=None):
+    """One stored BOM: the rows a table with these options prints. lines: the
+    rows' line numbers, as with a BOM document in the project ("" before they
+    are set); None: rows without the column."""
     rows = "".join(
         f"<BomGroup><Components><BoardComponent><Designator>{d}</Designator>"
         "</BoardComponent></Components><NamedParameters><DisplayValues>"
         + _bom_value("Designator", 2, d)
         + _bom_value("Parameters", 31, "PN-1", "Part Number")
         + _bom_value("SourceLibReference", 18, "LIB-1")
+        + ("" if lines is None else _bom_value("Index", 0, lines[i]))
         + "</DisplayValues></NamedParameters></BomGroup>"
-        for d in designators
+        for i, d in enumerate(designators)
     )
     return (
         "<BomDataSet><ColumnsAliases/><CustomColumns/><Options><DataSource>Project"

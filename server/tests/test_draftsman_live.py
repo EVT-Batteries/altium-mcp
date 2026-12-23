@@ -232,7 +232,7 @@ _ITEMS = (
     "<OriginatedFromTemplate>false</OriginatedFromTemplate><Elements>"
     "<NoteElement><Id>a</Id><Postfix>.</Postfix><Text>FIRST</Text></NoteElement>"
     "<NoteElement><Id>b</Id><Postfix>.</Postfix><Text>SECOND</Text></NoteElement>"
-    "</Elements><Location><X>0</X><Y>0</Y></Location></Item>"
+    "</Elements><StartPoint><X>0</X><Y>0</Y></StartPoint></Item>"
 )
 
 

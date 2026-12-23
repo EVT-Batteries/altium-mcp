@@ -11,6 +11,11 @@ What Altium 26.12 does with them (decompiled CalloutDrawingItemRenderer):
   row of the component the callout is snapped to; the row is looked up in the
   stored BOM of the drawing's first BOM table (without one: the project's base
   view), "[N/A]" when it is not there.
+- The line number is the row's stored "Line #" (EdpBomAdapter takes it from the
+  project's BOM document), printed even when it is empty: a BOM document whose
+  line numbers were never set gives an empty tag. Only a row stored without the
+  column, as from a project without a BOM document, is counted by its place
+  (BomDataSetData.ToObject, FindBomGroup).
 - Source i belongs to anchor i. The texts of several sources are all shown
   with no border or an underline only; another border shows the first.
 """
@@ -220,32 +225,40 @@ def _parameter_column(doc: HarnessDrawing, name: str) -> tuple[str, str, str, st
     )
 
 
-def _bom_row(doc: HarnessDrawing, designator: str) -> tuple[bool, ET.Element | None]:
-    """(does the drawing store the BOM rows callouts look up, the component's)."""
+def _bom_row(doc: HarnessDrawing, designator: str) -> tuple[bool, ET.Element | None, int]:
+    """(does the drawing store the BOM rows callouts look up, the component's,
+    its place among them from 1)."""
     first = next((i for i in doc.items() if i.type == BOM), None)
     rows = bom_table_rows(doc.xml, first.element if first else None)
-    found = (
-        row for row in rows or []
-        if any(_child_text(c, "Designator") == designator for c in _children(row, "Components"))
-    )
-    return rows is not None, next(found, None)
+    for place, row in enumerate(rows or [], 1):
+        if any(_child_text(c, "Designator") == designator for c in _children(row, "Components")):
+            return True, row, place
+    return rows is not None, None, 0
 
 
-def _prints_something(row: ET.Element, column: tuple[str, str, str, str]) -> bool:
-    """Does the BOM row hold a value for the column? Altium prints nothing for
-    one it lacks, except a line number, which it counts."""
+def _printed_value(row: ET.Element, place: int, column: tuple[str, str, str, str]) -> str:
+    """What a callout prints of the BOM row (its place from 1) for the column:
+    the stored value, "" for one the row lacks, except a line number it does not
+    store at all, which Altium counts."""
     kind, _, _, parameter = column
     for pair in _children(row, "NamedParameters", "DisplayValues"):
         stored = next((c for c in pair if _local(c.tag) == "m_Item1"), None)
         if stored is None or (_child_text(stored, "BomColumnType") or "") != kind:
             continue
         if (_child_text(stored, "SchematicParameter") or "").lower() == parameter.lower():
-            return bool((_child_text(pair, "m_Item2") or "").strip())
-    return kind == "Index"
+            return (_child_text(pair, "m_Item2") or "").strip()
+    return str(place) if kind == "Index" else ""
+
+
+_LINE_NUMBER = ("Index", "0", "0", "")
+_SET_LINE_NUMBERS = (
+    "set them in Altium (the project's .BomDoc in Base view, Set line numbers button), save it, "
+    "then import_harness_changes on the drawing"
+)
 
 
 def callout_sources(doc: HarnessDrawing, op: dict, designator: str) -> tuple[list[dict], list[str]]:
-    """What a new callout shows: ([{type, xml, point_mm, text?}], notes)."""
+    """What a new callout shows: ([{type, xml, point_mm, text?, bom_line?}], notes)."""
     given = op.get("sources")
     if given is not None and op.get("text") is not None:
         raise DrawingEditError("give text or sources, not both")
@@ -290,7 +303,7 @@ def callout_sources(doc: HarnessDrawing, op: dict, designator: str) -> tuple[lis
                 name = str(source.get("parameter") or "").strip()
                 if not name:
                     raise DrawingEditError("a component_parameter source needs its parameter")
-            stored, row = _bom_row(doc, designator)
+            stored, row, place = _bom_row(doc, designator)
             if stored and row is None:
                 raise DrawingEditError(
                     f"{designator} is in no row of the BOM the drawing's callouts read (the first BOM "
@@ -301,13 +314,27 @@ def callout_sources(doc: HarnessDrawing, op: dict, designator: str) -> tuple[lis
                     f"the {kind} prints [N/A] until import_harness_changes: the drawing stores no BOM "
                     "rows for its first BOM table"
                 )
+                if kind == "bom_item":
+                    notes.append(
+                        "after it the tag stays empty unless the project's BOM document has line "
+                        f"numbers: {_SET_LINE_NUMBERS}"
+                    )
             if kind == "component_parameter":
                 column = _parameter_column(doc, name)
-                if row is not None and not _prints_something(row, column):
+            wanted = column or _LINE_NUMBER
+            printed = "" if row is None else _printed_value(row, place, wanted)
+            if row is not None and not printed:
+                if wanted[0] == "Index":
                     raise DrawingEditError(
-                        f"{designator} has no value for {name} in its stored BOM row: the callout "
-                        "would print nothing (after a library change, import_harness_changes stores it)"
+                        f"the BOM row of {designator} has no line number: the callout would print "
+                        f"an empty tag. The BOM's line numbers are not set; {_SET_LINE_NUMBERS}"
                     )
+                raise DrawingEditError(
+                    f"{designator} has no value for {name} in its stored BOM row: the callout "
+                    "would print nothing (after a library change, import_harness_changes stores it)"
+                )
+            if printed and kind == "bom_item":
+                entry["bom_line"] = printed
             entry["xml"] = _source_xml(kind, border, column=column)
         out.append(entry)
     return out, notes

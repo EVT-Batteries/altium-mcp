@@ -736,6 +736,58 @@ def summarize(changes: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+_ORPHAN = "the layout object names no wiring object: an import neither updates nor removes it"
+_SHIELD_STYLE = "an import takes a drain connection added to a shield, not one taken away"
+
+
+def split_unimportable(
+    old: Snapshot, changes: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """compare_snapshots output (old: the layout) as (what an import changes, what no
+    import ever does, each with its "reason"). Altium's importer copies every field
+    compared here once its own comparison sees a difference, except for two cases:
+
+    - WiringLayoutSynchronizer.CollectLayoutObjects passes over a layout object without
+      the id of its original, so it is never removed (its original is added beside it).
+    - SynchronizationObjectsComparator compares a plain shield with a layout shield that
+      has a drain connection as two plain ones: that connection alone is no difference."""
+    orphans = Counter(
+        (kind, obj.designator or uid)
+        for kind, objects in old.items()
+        for uid, obj in objects.items()
+        if uid.startswith("?")
+    )
+    plain = f"style: {SHIELD_WITH_CONNECTION} -> 0"
+    imported, never = [], []
+    for c in changes:
+        key = (c["kind"], c["designator"])
+        texts = c.get("differences", [])
+        if c["change"] == "removed" and orphans[key]:
+            orphans[key] -= 1
+            never.append({**c, "reason": _ORPHAN})
+        elif c["kind"] == "shields" and plain in texts and all(
+            t == plain or t.startswith("drain wires: ") for t in texts
+        ):
+            never.append({**c, "reason": _SHIELD_STYLE})
+        else:
+            imported.append(c)
+    return imported, never
+
+
+def difference_texts(report: dict[str, Any]) -> list[str]:
+    """One line for each change listed first in an out_of_date report."""
+    out = []
+    for c in report.get("first", []):
+        texts = c.get("differences")
+        what = f"{c['kind'].replace('_', '-')[:-1]} {c['designator']}"
+        if texts:
+            more = f" (and {len(texts) - 1} more)" if len(texts) > 1 else ""
+            out.append(f"{what} {texts[0]}{more}")
+        else:
+            out.append(f"{what} not {c['change']}")
+    return out
+
+
 def points_to_remove(layout: dict[str, Any], removed: list[str]) -> list[str]:
     """Connection points Altium removes with the connectors it removes (removed:
     designators): those that hold only that connector, and all its pins. layout:
@@ -762,7 +814,8 @@ def project_of(layout_path: Path) -> Path | None:
 def out_of_date(layout_path: Path | str, layout: dict[str, Any] | None = None) -> dict[str, Any]:
     """What Altium's Import Changes would change in a saved layout drawing, from the
     saved files alone: {"up_to_date": True / False, "project", summarize()'s keys,
-    "connection_points_to_remove" (needs layout, its parse_ldrdoc output)}.
+    "connection_points_to_remove" (needs layout, its parse_ldrdoc output),
+    "not_imported" (split_unimportable: differences that stay, not counted)}.
     up_to_date is None with a "reason" when that cannot be told. Never raises."""
     path = Path(layout_path)
     try:
@@ -781,15 +834,16 @@ def out_of_date(layout_path: Path | str, layout: dict[str, Any] | None = None) -
             )
             return {"up_to_date": None, "reason": why}
         source = wiring_snapshot([extract_ole_records(s, "FileHeader") for s in sheets])
-        changes = compare_snapshots(
-            layout_snapshot(extract_ole_records(path, "FileHeader")), source
-        )
+        drawn = layout_snapshot(extract_ole_records(path, "FileHeader"))
+        changes, never = split_unimportable(drawn, compare_snapshots(drawn, source))
     except Exception as e:  # noqa: BLE001 - extra information, never fails the caller
         return {"up_to_date": None, "reason": f"not compared: {e}"}
     summary = summarize(changes)
     out: dict[str, Any] = {
         "up_to_date": "counts" not in summary, "project": project.name, **summary,
     }
+    if never:
+        out["not_imported"] = never[:MAX_LISTED]
     removed = [
         c["designator"] for c in changes
         if c["kind"] == "connectors" and c["change"] == "removed"

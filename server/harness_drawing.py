@@ -460,6 +460,18 @@ class DrawingItem:
             return None
         return x, y, w or 0.0, h or 0.0
 
+    def place(self) -> tuple[float, float] | None:
+        """The item's stored position (page units, y up): the bottom-left corner of
+        its box, but a note's top-left one. Altium stores a note's Location as
+        StartPoint and works its height out from the texts when it draws
+        (NoteDocumentItemData, NoteDrawingItemRenderer.CalculateBoundsImpl)."""
+        if self.type != "Note":
+            box = self.box()
+            return None if box is None else box[:2]
+        x = _float(_child_text(self.element, "StartPoint", "X"))
+        y = _float(_child_text(self.element, "StartPoint", "Y"))
+        return None if x is None or y is None else (x, y)
+
     def summary(self, notes: dict[str, dict] | None = None) -> dict:
         """notes: note_elements of the item's document, for note callouts."""
         import harness_drawing_info as info
@@ -492,12 +504,16 @@ class DrawingItem:
                 if value is not None:
                     out[key] = value == "true"
         if self.type == "Note":
+            place = self.place()
+            if place:
+                out["x_mm"], out["y_mm"] = _mm(place[0]), _mm(place[1])
+                out["position"] = "top_left"
             elements = next((c for c in e if _local(c.tag) == "Elements"), None)
             if elements is not None:
                 found = [n for n in elements if _local(n.tag) == "NoteElement"]
                 out["notes"] = [_child_text(n, "Text") or "" for n in found]
                 first = (notes or {}).get(_child_text(found[0], "Id") or "") if found else None
-                if first:  # the number printed at the note's first element
+                if first:  # printed at the note's first element (None: unknown)
                     out["first_number"] = first["number"]
         if self.type == "Callout":
             sources = [_source_summary(s, notes or {}) for s in _callout_sources(e)]
@@ -597,26 +613,34 @@ class HarnessDrawing:
                 pos = end
         return out
 
-    def _notes_in_order(self) -> list[DrawingItem]:
+    def _notes_in_order(self) -> list[tuple[DrawingItem, bool]]:
         """The notes as Altium counts through them (NoteNumberingService): page
-        by page, left to right then top down; NotesOrder 1: top down first."""
+        by page, by position (place): left to right then top down; NotesOrder 1:
+        top down first. False beside the notes of a page whose order is unknown:
+        several, and the position of one cannot be read."""
         import harness_drawing_info as info
 
         options = info.section(self.xml, info.sections(self.xml), "DocumentOptions")
         down_first = options is not None and _child_text(options, "NotesOrder") == "1"
 
-        def place(item: DrawingItem) -> tuple:
-            x, y, *_ = item.box() or (0.0, 0.0)
+        def order(item: DrawingItem) -> tuple:
+            x, y = item.place() or (0.0, 0.0)
             return item.page, *((-y, x) if down_first else (x, -y)), int(item.id)
 
-        return sorted((i for i in self.items() if i.type == "Note"), key=place)
+        notes = sorted((i for i in self.items() if i.type == "Note"), key=order)
+        unknown = {
+            n.page for n in notes
+            if n.place() is None and sum(m.page == n.page for m in notes) > 1
+        }
+        return [(n, n.page not in unknown) for n in notes]
 
     def note_elements(self) -> dict[str, dict]:
         """{note element id: {item_id, index (1-based, in its note), number (as
-        printed: counted through all notes of the drawing), text}}."""
+        printed: counted through all notes of the drawing; None when their order
+        is unknown), text}}."""
         out = {}
         number = 0
-        for item in self._notes_in_order():
+        for item, known in self._notes_in_order():
             elements = [
                 n for n in _children(item.element, "Elements")
                 if _local(n.tag) == "NoteElement"
@@ -626,14 +650,14 @@ class HarnessDrawing:
                 out[_child_text(n, "Id") or ""] = {
                     "item_id": item.id,
                     "index": index,
-                    "number": number,
+                    "number": number if known else None,
                     "text": _child_text(n, "Text") or "",
                 }
         out.pop("", None)
         return out
 
-    def callout_numbers(self) -> dict[tuple[str, str], int]:
-        """{(callout id, note element id): the note number it prints}."""
+    def callout_numbers(self) -> dict[tuple[str, str], int | None]:
+        """{(callout id, note element id): the note number it prints, None unknown}."""
         if "<SourceTypeV2>1<" not in self.xml and "<SourceType>NoteItem<" not in self.xml:
             return {}
         notes = self.note_elements()
@@ -1702,6 +1726,11 @@ def _clear_position(doc: HarnessDrawing, item: DrawingItem, op: dict) -> tuple[f
     the frame). Searched on a grid of step_mm out to search_mm."""
     box = item.box()
     if box is None:
+        if item.type == "Note":
+            raise DrawingEditError(
+                f"item {item.id}: clear needs the item's height, which a note does not "
+                "store; give x_mm and y_mm (its top-left corner)"
+            )
         raise DrawingEditError(f"item {item.id} ({item.type}) has no position")
     rects_all = item_rects(doc)
     mine = rects_all.get(item.id, {"rects": [(box[0], box[1], box[0], box[1])]})["rects"]
@@ -1774,20 +1803,15 @@ def _op_move_item(doc: HarnessDrawing, op: dict) -> dict:
     if "x_mm" not in op or "y_mm" not in op:
         if not op.get("clear"):
             raise DrawingEditError("x_mm and y_mm are required")
-        box = item.box() or (0.0, 0.0, 0.0, 0.0)
-        op = {**op, "x_mm": _mm(box[0]), "y_mm": _mm(box[1])}
+        x, y = item.place() or (0.0, 0.0)
+        op = {**op, "x_mm": _mm(x), "y_mm": _mm(y)}
     if op.get("clear"):
         cx, cy = _clear_position(doc, item, op)
         op = {**op, "requested_mm": [op["x_mm"], op["y_mm"]],
               "x_mm": round(_mm(cx), 3), "y_mm": round(_mm(cy), 3)}
     x, y = _fmt(_units(float(op["x_mm"]))), _fmt(_units(float(op["y_mm"])))
-    holder = (
-        "Location"
-        if _child_span(doc.xml, item.start, item.end, "Location")
-        else "Rect"
-        if _child_span(doc.xml, item.start, item.end, "Rect")
-        else None
-    )
+    holders = ("StartPoint",) if item.type == "Note" else ("Location", "Rect")
+    holder = next((h for h in holders if _child_span(doc.xml, item.start, item.end, h)), None)
     if not holder:
         raise DrawingEditError(f"item {item.id} ({item.type}) has no position")
     doc._set_child(item, [holder, "X"], x)
@@ -2067,11 +2091,11 @@ def _op_copy_item(doc: HarnessDrawing, op: dict) -> dict:
             doc._replace(close, close, text)
     out: dict = {"item_id": item.id, "new_item_id": new_id, **links}
     if "x_mm" in op or "y_mm" in op:
-        box = doc.item(new_id).box() or (0.0, 0.0, 0.0, 0.0)
+        x, y = doc.item(new_id).place() or (0.0, 0.0)
         move = {
             "item_id": new_id,
-            "x_mm": op.get("x_mm", _mm(box[0])),
-            "y_mm": op.get("y_mm", _mm(box[1])),
+            "x_mm": op.get("x_mm", _mm(x)),
+            "y_mm": op.get("y_mm", _mm(y)),
         }
         _op_move_item(doc, move)
         out["x_mm"], out["y_mm"] = move["x_mm"], move["y_mm"]
@@ -2367,6 +2391,9 @@ def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
     out.update({"x_mm": _mm(page_x), "y_mm": _mm(page_y)})
     if op.get("sources"):
         out["sources"] = [s["type"] for s in shown]
+    lines = [s["bom_line"] for s in shown if "bom_line" in s]
+    if lines:
+        out["bom_line"] = lines[0]
     if notes:
         out["notes"] = list(dict.fromkeys(notes))
     return out

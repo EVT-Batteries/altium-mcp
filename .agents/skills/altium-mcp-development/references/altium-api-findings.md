@@ -115,6 +115,8 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 - **`WorkspaceManager:CloseObject` with `PromptToSave=False` still prompts for a modified
   Draftsman drawing** ("Save changes?" with Save / Don't Save / Cancel), and the closing script
   waits on it. Close a scratch `.HarDwf` only unmodified, or let the user answer.
+  The same for a **project** whose project file is modified ("Unsaved Changes", seen live):
+  check the project files too before a script closes one (`P7UnsavedInReload`).
 
 ## Resident bridge (pump): live answers (2026-12-01, Altium 26.7, prototype of `bridge_transport.py`)
 The nine questions of `docs/PLAN_BRIDGE_PUMP.md` (Phase 2). Design after salitronic/eda-agent.

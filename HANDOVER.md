@@ -36,7 +36,7 @@ anything.
 | Upstream | v0.8.1 (`e4b2263`) merged: its 26.12 PcbLib fix, script host-access refusal, ERC suppression, `replace_component` and DbLib work taken as is; three conflicts merged by hand (D44, D45) |
 | Running MCP server | restarted 2026-12-23 on `feature/harness-support`; what is only on `feat/harness-gaps` needs the fast-forward and another restart |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 2047 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
+| Unit tests | 2086 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | 2026-12-21 (upstream merge): a 27-step regression on renamed scratch copies, pre-merge against merged code, equal step for step (launch), 13 bridge steps through the pump; `get_footprint_primitives` dumps a footprint on 26.12 (`docs/UPSTREAM_SYNC_2026-12-21.md`). 2026-12-15: wire lengths against Altium on 8 real layouts (138 wires, D40) and wire end pins on 12 real wiring diagrams (166 wires, D41), all equal; Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), the SVG render fallback (D39: layout and component views drawn), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -129,7 +129,8 @@ Altium's), `multiboard_picture.py` (export of the block diagram); Pascal
 - **Not covered by a live run**: the cases listed as open in `docs/LIVE_TESTS_26_12.md`. Run them on
   scratch copies first: a mistake in Pascal pauses Altium's script debugger mid-edit.
 - **A layout import can use the wiring diagram Altium holds in memory**: after a change of the
-  `.WirDoc` reload it (`relink=True`), or read `attempts` and `project_reloaded` in the result.
+  `.WirDoc` the import repeats itself once after a project reload (`attempts`, `project_reloaded`), but not
+  while a project file has unsaved changes: save the project first (D98).
 - **Multi-board schematic**: a net listed as `not_followed` goes on through a connection without
   stored pin pairs. Altium's own multi-board checks run only in Altium.
 - **Clean check results**: Altium reports nothing for a check set to No Report. `get_erc_violations`

@@ -181,6 +181,56 @@ begin
     end;
 end;
 
+// Names of the project files with unsaved changes of their own among those a
+// reload of project PrjPath closes (itself, or its parent .PrjMbd and all the
+// child projects of that), comma separated ('' when none).
+function P7UnsavedProjectFiles(PrjPath: String): String;
+var
+    p       : Integer;
+    Project : IProject;
+    ProjDoc : IServerDocument;
+    FileName : String;
+    Want    : String;
+begin
+    Result := '';
+    Want := ParentMultiboardProject(PrjPath);
+    if (Want = '') then Want := PrjPath;
+    Want := NormalizedPath(Want);
+    for p := 0 to GetWorkspace.DM_ProjectCount - 1 do
+    begin
+        Project := GetWorkspace.DM_Projects(p);
+        if (Project = nil) then Continue;
+        FileName := Project.DM_ProjectFullPath;
+        if (NormalizedPath(FileName) = Want) or
+           (NormalizedPath(ParentMultiboardProject(FileName)) = Want) then
+        begin
+            ProjDoc := Client.GetDocumentByPath(FileName);
+            if DocumentModified(ProjDoc) then
+            begin
+                if (Result <> '') then Result := Result + ', ';
+                Result := Result + ExtractFileName(FileName);
+            end;
+        end;
+    end;
+end;
+
+// Names of everything with unsaved changes that a reload of project PrjPath
+// closes: documents and project files, comma separated ('' when none).
+// Altium asks about either at the close, also with PromptToSave False, and
+// the script then waits for the user.
+function P7UnsavedInReload(PrjPath: String): String;
+var
+    Closed   : String;
+    PrjFiles : String;
+begin
+    Closed := ParentMultiboardProject(PrjPath);
+    if (Closed = '') then Closed := PrjPath;
+    Result := UnsavedProjectDocuments(Closed);
+    PrjFiles := P7UnsavedProjectFiles(PrjPath);
+    if (Result <> '') and (PrjFiles <> '') then Result := Result + ', ';
+    Result := Result + PrjFiles;
+end;
+
 // Update a harness connector from its library, the way changing its part
 // does: Altium then renders its physical views from the footprint's 3D
 // model. False (part number kept) if the library has no such part.
@@ -561,9 +611,9 @@ end;
 // again and saved. A connector shows its symbol when its views are hidden.
 // A new physical view is an image parameter that becomes the main model only
 // when the project is loaded from disk and is rendered by a library update:
-// the caller then runs RELOADPROJECT (refused while a document of the
-// project has unsaved changes) and RENDER for the connectors listed in
-// render_pending, each in a script run of its own.
+// the caller then runs RELOADPROJECT (refused while a document or project
+// file it closes has unsaved changes) and RENDER for the connectors listed
+// in render_pending, each in a script run of its own.
 function ExecuteEditHarnessLayout(SpecPath: String): String;
 var
     Spec         : TStringList;
@@ -685,14 +735,17 @@ begin
             if (PrjPath <> '') then
             begin
                 ParentMbd := ParentMultiboardProject(PrjPath);
-                if (ParentMbd <> '') then
-                    Unsaved := UnsavedProjectDocuments(ParentMbd)
-                else
-                    Unsaved := UnsavedProjectDocuments(PrjPath);
+                Unsaved := P7UnsavedInReload(PrjPath);
             end;
-            if (PrjPath = '') or (Unsaved <> '') then
+            if (PrjPath = '') then
             begin
-                Result := '{"success": false, "error": "project not reloaded: ' +
+                Result := '{"success": false, "error": "project not reloaded: no open project holds the drawing"}';
+                Exit;
+            end;
+            if (Unsaved <> '') then
+            begin
+                Result := '{"success": false, "error": "project not reloaded: unsaved changes in ' +
+                          JSONEscapeString(Unsaved) + '", "unsaved": "' +
                           JSONEscapeString(Unsaved) + '"}';
                 Exit;
             end;
@@ -1446,13 +1499,7 @@ begin
         begin
             PrjPath := ProjectPathOfDocument(DocPath);
             if (PrjPath <> '') then
-            begin
-                ParentMbd := ParentMultiboardProject(PrjPath);
-                if (ParentMbd <> '') then
-                    Unsaved := UnsavedProjectDocuments(ParentMbd)
-                else
-                    Unsaved := UnsavedProjectDocuments(PrjPath);
-            end;
+                Unsaved := P7UnsavedInReload(PrjPath);
             if (PrjPath = '') then
                 Misses.Add('physical_view_not_rendered:document is in no open project')
             else if (Unsaved <> '') then

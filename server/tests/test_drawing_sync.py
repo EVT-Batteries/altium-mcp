@@ -563,11 +563,94 @@ class NonParameterColumnTests(_Folder):
         self.assertFalse(r["out_of_date"], r)
         self.assertIn("BOM column Vendor (unresolved in the drawing)", r["not_compared"])
 
-    def test_parameter_removed_from_one_object_is_a_difference(self):
+    def test_parameter_an_object_does_not_hold_is_not_judged(self):
+        # another one does; the BOM has this value from the library or a BOM document
         _layout(self.dir, edit=_owned("UIDP2", Vendor="ACME"))
         r = self.bom(("Vendor",), {"Vendor": "ACME"})
-        differ = [d for t in r["tables"] for d in t["differ"] if d["row"] == "P1"]
-        self.assertEqual([(d["drawing"], d["layout"]) for d in differ], [("ACME", "")])
+        self.assertEqual([d["row"] for t in r["tables"] for d in t["differ"]], ["P2"])  # it prints none
+        self.assertIn("BOM column Vendor of P1: the layout holds none", r["not_compared"])
+        r = self.bom(("Vendor",), {})  # nothing printed: nothing to judge
+        self.assertNotIn("Vendor", " ".join(r.get("not_compared", [])))
+
+    def test_rows_without_the_parameter_are_named_up_to_a_limit(self):
+        names = [f"W{n}" for n in range(1, 10)] + ["W91"]
+        _layout(self.dir, wires=names, edit=_owned("UIDP1", Vendor="ACME"))
+        rows = "".join(_bom_row(n, f"UID{n}", f"UID{n}", shown={"Vendor": "ACME"}) for n in names)
+        r = self.review(_drawing(self.dir, [_bom_table("Vendor")], bom=rows))["out_of_date"]
+        self.assertIn("BOM column Vendor of W1, W2, W3, W4, W5, W6, W7, W8 and 2 more: the layout holds none",
+                      r["not_compared"])
+
+    def test_parameter_the_object_holds_is_judged(self):
+        for value in ("OTHER", ""):
+            with self.subTest(value=value):
+                _layout(self.dir, edit=_owned("UIDP1", Vendor=value))
+                r = self.bom(("Vendor",), {"Vendor": "ACME"})
+                differ = [d for t in r["tables"] for d in t["differ"]]
+                self.assertEqual([(d["row"], d["drawing"], d["layout"]) for d in differ], [("P1", "ACME", value)])
+
+
+class CableTests(_Folder):
+    """A BOM lists a cable, of whatever kind, instead of its wires; the wiring
+    list and the connection tables list the wires, with their cable."""
+
+    def layout(self, wires=("W1", "W2", "W3"), of=("W1", "W2"), **cable):
+        def edit(sheet):
+            sheet.add(**{
+                "RECORD": 124, "Designator": "C1", "UniqueID": "UIDC1", "Description": "*",
+                "LengthType": 2, "LengthLong": round(100 / 0.0254 * 10000),
+                "ConnectedWiresUniqueIdsCount": len(of),
+                **{f"ConnectedWireUniqueId{i}": f"UID{w}" for i, w in enumerate(of, 1)}, **cable})
+
+        _layout(self.dir, wires=wires, edit=edit)
+
+    def bom(self, *rows, columns=("Designator",)):
+        bom = _bom_row("P1", "UIDP1", "CONN-2P") + _bom_row("P2", "UIDP2", "CONN-2P") + CRIMPS
+        bom += "".join(_bom_row(n, f"UID{n}", f"UID{n}", length, shown) for n, length, shown in rows)
+        return self.review(_drawing(self.dir, [_bom_table(*columns)], bom=bom))["out_of_date"]
+
+    def test_the_cable_stands_for_its_wires(self):
+        self.layout()
+        r = self.bom(("C1", "100mm", {"Description": "Cable"}), ("W3", "100mm", {}))
+        self.assertFalse(r["out_of_date"], r)
+        self.assertNotIn("BOM row C1", r.get("not_compared", []))
+
+    def test_a_missing_wire_and_a_missing_cable_are_differences(self):
+        self.layout()
+        t = self.bom()["tables"][0]
+        self.assertEqual((t["missing"], t["extra"]), (["C1", "W3"], []))
+
+    def test_a_drawing_from_before_the_cable_is_out_of_date(self):
+        self.layout()
+        t = self.bom(*((w, "100mm", {}) for w in ("W1", "W2", "W3")))["tables"][0]
+        self.assertEqual((t["missing"], t["extra"]), (["C1"], ["W1", "W2"]))
+
+    def test_the_cable_row_is_compared(self):
+        self.layout(Description="New cable")
+        t = self.bom(("C1", "90mm", {"Description": "Old cable"}), ("W3", "100mm", {}),
+                     columns=("Designator", "Description"))["tables"][0]
+        self.assertEqual({(d["field"], d["layout"]) for d in t["differ"] if d["row"] == "C1"},
+                         {("length", "100.0 mm"), ("Description", "New cable")})
+
+    def test_a_cable_left_out_of_the_bom_takes_its_wires_along(self):
+        self.layout(ComponentKind=5)
+        self.assertFalse(self.bom(("W3", "100mm", {}))["out_of_date"])
+
+    def test_cables_of_one_name_are_one_row(self):
+        def edit(sheet):
+            for n in (1, 2):
+                sheet.add(RECORD=124, Designator="C1", UniqueID=f"UIDC{n}", LengthType=2,
+                          LengthLong=round(100 / 0.0254 * 10000), ConnectedWiresUniqueIdsCount=1,
+                          **{"ConnectedWireUniqueId1": f"UIDW{n}"})
+
+        _layout(self.dir, wires=("W1", "W2", "W3"), edit=edit)
+        r = self.bom(("C1", "100mm", {}), ("W3", "100mm", {}))
+        self.assertFalse(r["out_of_date"], r)
+
+    def test_the_other_tables_list_the_wires(self):
+        self.layout()
+        for item in (_wiring_list(), _connection_table(11, "P1")):
+            r = self.review(_drawing(self.dir, [item], wires=_stored_wire("W1", "1") + _stored_wire("W3", "2")))
+            self.assertEqual(r["out_of_date"]["tables"][0]["missing"], ["W2"])
 
 
 class ViewOnlyTests(_Folder):

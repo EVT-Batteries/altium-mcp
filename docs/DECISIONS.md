@@ -176,7 +176,8 @@ moved text `§6` is `.agents/skills/altium-mcp-development/references/altium-api
   wiring-diagram originals are unchanged**; it discards the import, reloads the harness project
   from disk (`RELOADPROJECT`, as `edit_harness_layout` does for new views) and imports once
   more; still replaced, it saves nothing and reports `connectors_replaced` (restart Altium).
-  `reload_project=True` reloads before the first import. Why: Altium's stale in-memory model
+  `reload_project=True` reloads before the first import. Both are refused while a document or a project
+  file has unsaved changes (D98). Why: Altium's stale in-memory model
   of the wiring diagrams made an import drop and re-create every connector of a layout (all
   wires unrouted), and the trigger could not be reproduced (`altium-api-findings.md`, "How
   Import Changes matches layout objects"). The check needs one more script run per import
@@ -697,7 +698,7 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   compared by the rules of Altium's own import; `null` with a reason when it cannot be told. Connectors
   whose pins a rendered view replaced are listed (`connectors_with_renewed_pins`), not counted, though
   an import would update them; not taken: counting them (every view render would flag the drawing).
-  After an import `out_of_date` only warns; `sync_gaps` still decides retry and failure.
+  After an import it decides the repeat and the failure too (D98).
 - **D68 Stored 3D models of a layout: warn, not refuse (P7)**: a save may drop them, and the server
   cannot read Altium's option. Not taken: refusing (it would block every edit of such a drawing).
 - **D69 Switched-off checks (P10, `erc_modes.py`)**: read from the saved project file, not through
@@ -799,6 +800,16 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   while it is set, and a time stamp on an absolute path; `name_files_by_output` true also switches a custom file name off (`UseOutputNameForMulti`),
   since Altium takes that name first; false leaves it off. Not taken: turning release managed off without
   being asked.
+- **D98 An import is repeated once from disk when the saved layout still differs (FX1)**: Altium can import
+  from a wiring diagram it holds in an older state. The saved files decide; the project is reloaded and the
+  import run once more, with at most one reload per call. Never while a document or a project file has
+  unsaved changes: Altium asks "Save changes?" for a modified project file although `PromptToSave=False` is
+  passed, and the script hangs, so `reload_project=true` is refused then as well. A second import that
+  changes nothing while the files still differ is reported as a failure (`nothing_to_import`). Not taken:
+  success with a warning, which hid the original defect.
+- **D99 The drawing check compares what Altium lists (FX1)**: wires inside a cable have no BOM row, the cable
+  has; cables of one designator share it. What the layout does not hold is named in `not_compared`, not
+  reported as a difference; a parameter deleted from a layout object is therefore only named there.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

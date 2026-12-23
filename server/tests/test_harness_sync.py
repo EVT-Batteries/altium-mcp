@@ -437,6 +437,54 @@ class TestFiles(unittest.TestCase):
         self.project.unlink()
         self.assertIn("PrjHar", harness_sync.out_of_date(self.drawing)["reason"])
 
+    def test_what_no_import_settles_does_not_count(self):
+        def shielded(layout, **fields):
+            d = harness(layout)
+            drain = d.ids("ConnectedPinWiresUniqueIdsCount", "ConnectedPinWireUniqueId", ["W3"])
+            d.group("shield", "SH1", ["W1"], Comment="Foil", **(drain if layout else {}), **fields)
+            return d
+
+        drawn = shielded(True, Style=1)
+        drawn.group("splice", "SP7", [])
+        del drawn.find("SP7")["WiringDiagramOriginUniqueId"]
+        write_wirdoc(self.sheet, shielded(False).records)
+        write_wirdoc(self.drawing, drawn.records)
+        found = harness_sync.out_of_date(self.drawing)
+        self.assertTrue(found["up_to_date"])
+        self.assertNotIn("counts", found)
+        self.assertEqual(
+            [(r["kind"], r["designator"], r["change"]) for r in found["not_imported"]],
+            [("splices", "SP7", "removed"), ("shields", "SH1", "updated")],
+        )
+        self.assertTrue(all(r["reason"] for r in found["not_imported"]))
+        self.assertIn("not_imported", self.read(fields=["bundles"])["out_of_date"])
+        # Altium takes the plain shield once anything else of it differs
+        braid = shielded(False)
+        braid.find("SH1")["Comment"] = "Braid"
+        write_wirdoc(self.sheet, braid.records)
+        found = harness_sync.out_of_date(self.drawing)
+        self.assertEqual(found["counts"], {"shields": {"updated": 1}})
+        self.assertEqual([r["designator"] for r in found["not_imported"]], ["SP7"])
+
+    def test_a_removed_object_beside_an_orphan_of_its_name_counts(self):
+        drawn = harness(layout=True)
+        for uid in ("SP7", "SP8"):
+            drawn.group("splice", uid, [])
+            drawn.find(uid)["Designator"] = "SP7"
+        del drawn.find("SP8")["WiringDiagramOriginUniqueId"]
+        write_wirdoc(self.drawing, drawn.records)
+        found = harness_sync.out_of_date(self.drawing)
+        self.assertEqual(found["counts"], {"splices": {"removed": 1}})
+        self.assertEqual(len(found["not_imported"]), 1)
+
+    def test_differences_as_texts(self):
+        self.change_sheet()
+        self.assertEqual(
+            harness_sync.difference_texts(harness_sync.out_of_date(self.drawing)),
+            ["connector J2 not removed", "wire W1 part: WIRE -> WIRE-B",
+             "cable C1 part: CABLE -> CABLE-B"],
+        )
+
     def test_long_lists_are_cut(self):
         rows = [{"kind": "wires", "designator": f"W{i}", "change": "updated",
                  "differences": [str(n) for n in range(30)]} for i in range(40)]

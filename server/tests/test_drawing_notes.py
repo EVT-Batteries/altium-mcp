@@ -77,6 +77,35 @@ class NoteTests(_Drawing):
         self.doc.xml = self.doc.xml.replace("<RemoveLeadingZeros>", "<NotesOrder>1</NotesOrder><RemoveLeadingZeros>")
         self.assertEqual(self.numbers(), {"right": 1, "low id": 2, "twin": 3, "lower": 4})
 
+    def test_a_note_tells_its_top_left_corner(self):
+        s = self.doc.item(13).summary(self.doc.note_elements())
+        self.assertEqual((s["x_mm"], s["y_mm"], s["position"]), (185.208, 238.125, "top_left"))
+        self.assertNotIn("width_mm", s)
+
+    def test_a_move_writes_the_corner_altium_reads(self):
+        self.apply(self.doc, op="move_item", item_id=13, x_mm=25.4, y_mm=50.8)
+        self.assertIn("<StartPoint><X>96", self.fragment(self.doc, 13))
+        s = self.doc.item(13).summary()
+        self.assertEqual((s["x_mm"], s["y_mm"]), (25.4, 50.8))
+        self.refused(self.doc, "top-left corner", op="move_item", item_id=13, x_mm=1, y_mm=1, clear=True)
+
+    def test_an_unknown_position_gives_no_number(self):
+        lost = fx.note(15, [fx.note_element(A, "lost")], x=None)
+        self.doc = self.drawing([lost])
+        self.assertEqual(self.numbers(), {"lost": 1})  # alone on its page: nothing to order
+        self.doc = self.drawing([lost, fx.note(11, [fx.note_element(B, "one"), fx.note_element(C, "two")]),
+                                 fx.component_view(12)])
+        second = ("</Page><Page><Id>2</Id><Items>" + fx.note(16, [fx.note_element("e" * 32, "next")])
+                  + "</Items><TemplateFileName></TemplateFileName></Page></Pages>")
+        self.doc.xml = self.doc.xml.replace("</Page></Pages>", second)
+        self.assertEqual(self.numbers(), {"lost": None, "one": None, "two": None, "next": 4})
+        s = self.doc.item(15).summary(self.doc.note_elements())
+        self.assertIsNone(s["first_number"])
+        self.assertNotIn("x_mm", s)
+        callout = self.callout_to(11, 2)
+        source = self.doc.item(callout).summary(self.doc.note_elements())["sources"][0]
+        self.assertEqual((source["note"]["index"], source["note"]["number"]), (2, None))
+
     def test_numbers_go_on_over_the_pages(self):
         second = ("</Page><Page><Id>2</Id><Items>"
                   + fx.note(15, [fx.note_element("e" * 32, "next page")], x=1, y=1600)
@@ -157,6 +186,24 @@ class CalloutTests(_Drawing):
         self.assertIn("<GroupId>GI</GroupId>", text)
         self.assertNotIn("text", s)
 
+    def test_a_bom_item_without_a_line_number_is_refused(self):
+        def drawing(lines):
+            return self.drawing([fx.component_view(11)], bom_sets=[fx.bom_set(lines=lines)])
+
+        line = [{"type": "component_parameter", "parameter": "Line #"}]
+        for sources in ([{"type": "bom_item"}], [{"type": "bom_item"}, {"type": "custom", "text": "A"}], line):
+            with self.subTest(sources=sources):
+                self.refused(drawing(("", "7")), "Set line numbers", op="add_callout", item_id=11,
+                             point_mm=[1, 2], sources=sources)
+        self.doc = drawing(("12", ""))
+        self.assertEqual(self.add(sources=[{"type": "bom_item"}])["bom_line"], "12")
+        self.add(sources=line)
+
+    def test_rows_without_the_column_are_counted(self):
+        # as without a BOM document in the project: P1 is the second row
+        self.doc = self.drawing([fx.component_view(11)], bom_sets=[fx.bom_set(designators=("W1", "P1"))])
+        self.assertEqual(self.add(sources=[{"type": "bom_item"}])["bom_line"], "2")
+
     def test_note_item(self):
         s, text = self.callout(self.add(sources=[{"type": "note_item", "note_item_id": 13, "index": 2}]))
         self.assertEqual(s["sources"], [
@@ -209,6 +256,8 @@ class CalloutTests(_Drawing):
         self.doc = self.drawing([fx.component_view(11)], bom_sets=[])
         r = self.add(sources=[{"type": "bom_item"}])
         self.assertIn("import_harness_changes", " ".join(r["notes"]))
+        self.assertIn("Set line numbers", " ".join(r["notes"]))
+        self.assertNotIn("bom_line", r)
 
     def test_the_first_bom_table_gives_the_rows(self):
         sets = [fx.bom_set(designators=("X9",)), fx.bom_set("Consolidated", designators=("P1",))]
