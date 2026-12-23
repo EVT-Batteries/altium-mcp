@@ -223,3 +223,14 @@ then `render_harness_drawing`.
    parameter without a value: refused.
 7. Repeat the import and the render: all of it still there.
 8. **User**: save a filled `.MbDwf`; `get_harness_drawing_data`: parts, side and scale as Altium shows them.
+
+**P13, version comparison (no call to Altium; the user edits the files).** Scratch copy of a harness project,
+committed in a git folder of its own. After each step **user** saves in Altium, then
+`compare_harness_versions(new_path=<.PrjHar>, revision="HEAD")`:
+
+1. Change one wire's part: `changed` true, `wiring.counts` {"wires": {"updated": 1}}, the difference
+   "part: A -> B", no `connections`. Undo it.
+2. Save again without an edit: `changed` false.
+3. Change only the sheet size: `changed` null, `not_compared` names SheetStyle. Undo it.
+4. Copy a sheet in Altium (new UniqueIDs) and compare the copy with the original: `changed` false,
+   `paired_by_designator` filled.

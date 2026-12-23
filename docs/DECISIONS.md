@@ -755,6 +755,14 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   the parameter. Way round: fill the library value, then `import_harness_changes`. Not taken: "[N/A]".
 - **D84 Limits of a drawing's numbers (P12)**: whole numbers fit Altium's Int32 members, a view scale is
   0.0001 up to 10000.
+- **D85 `changed: false` means everything is equal (P13)**: a difference that `compare_harness_versions`
+  sees only in the raw records or bytes (sheet size or template, another document of the project) gives
+  null with `not_compared` (not taken: true, or silence). A re-saved `.HarDwf`, `.BomDoc` or `.OutJob`
+  therefore gives null. Positions and editor settings are no differences.
+- **D86 How a comparison pairs objects (P13)**: by UniqueID, then by a designator that is unique on both
+  sides when something else agrees too (not taken: by designator alone). An identical part placed anew and
+  a wire drawn the other way round are no change. Wiring sheets are compared as one harness, layouts
+  drawing by drawing.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
