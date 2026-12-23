@@ -62,6 +62,10 @@
       "description": "Compile a project (the focused one, or one by path) in memory and list ERC/compiler violations by level (supports PCB, schematic, and harness projects)"
     },
     {
+      "name": "edit_project_settings",
+      "description": "Set project parameters and the report mode of ERC checks of a project, or the document parameters of a harness wiring diagram or layout drawing"
+    },
+    {
       "name": "preview_eco",
       "description": "Show what Update PCB would change (components, nets, classes, rooms) between the compiled project and its board, without running it"
     },

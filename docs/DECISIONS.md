@@ -785,6 +785,15 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D93 Twists and shields without corners keep their place (P11b)**: only data is written, found by unique
   id. A shared designator is refused unless `unique_id` is given. A repeated designator still moves the
   existing mark, so a second object of one name is not placed (open: it needs an API decision).
+- **D94 `edit_project_settings` changes one open project or document per call (P10b)**: parameters and check
+  modes by name, saved and read back; refused while it has unsaved changes. Setting a check to No Report is
+  allowed and warned about. Other changes a save brings are named, not undone.
+- **D95 A removed project parameter leaves the file (P10b)**: Altium writes its n parameters into sections 1
+  to n and leaves the rest of the old file, so the surplus sections are erased right before the save, only
+  when Altium holds exactly the expected parameters. Not taken: erasing after the save (a change from
+  outside the open project could raise a prompt).
+- **D96 Place of a violation (P10b)**: sheet, kind and object from Altium, the area from the saved sheet by
+  unique id; by name only when Altium gives no id. An object that is not on the saved sheet has no place.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

@@ -37,6 +37,7 @@ from mcp.types import ToolAnnotations
 from PIL import Image
 
 import bridge_transport
+import erc_locations
 import erc_modes
 import foreground_guard
 import label_blocks
@@ -3361,6 +3362,7 @@ import harness_compare  # noqa: F401
 import harness_drawing_tools  # noqa: F401
 import harness_tools  # noqa: F401
 import multiboard_tools  # noqa: F401
+import project_settings  # noqa: F401
 
 
 async def _schematic_pins(sheet_path: str, designators=None):
@@ -9930,6 +9932,7 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     listed when no pair is left on, and connections_off names single pairs
     someone switched off. Read both, and checks_off_note, before calling a
     project clean. For a harness checks_off concerns altium_erc only.
+    edit_project_settings sets the modes.
     A focused multi-board project (.PrjMbd) is refused: get_multiboard_data.
 
     Args:
@@ -9943,8 +9946,14 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
     Returns:
         str: JSON with project_path, unsaved_in_altium, missing_on_disk,
              total, suppressed, fatal, errors, warnings and violations
-             [{level, type, detail}]. total, fatal, errors and warnings
-             count the violations that are not suppressed. Also
+             [{level, type, detail, where}]. total, fatal, errors and warnings
+             count the violations that are not suppressed. where lists the
+             objects Altium names (at most 10; object_count when there are
+             more): {sheet, kind, object}. For a harness also area_mils
+             [x1, y1, x2, y2] (zoom of get_screenshot), looked up in the saved
+             sheet, or ends (the two pins of an intended connection); without
+             a sure match a note says why, with candidates when several
+             objects fit. Also
              project_unsaved (the project itself had unsaved changes in
              Altium before the compile; null: unknown), checks_off [{check,
              group, key, default}] (default: the level Altium gives a new
@@ -9979,6 +9988,7 @@ async def get_erc_violations(ctx: Context, compile: bool = True, project_path: s
         if compiled.lower().endswith(".prjmbd"):
             return json.dumps({"success": False, "project_path": compiled,
                                "error": erc_modes.MULTIBOARD_REFUSAL})
+        erc_locations.locate(result.get("violations"), compiled, result.get("unsaved_in_altium"))
         modes = erc_modes.report(compiled, result.get("total"), result.get("project_unsaved"))
         return json.dumps({**modes, **result}, indent=2, ensure_ascii=False)
 
@@ -10016,6 +10026,7 @@ async def _altium_harness_erc(project: Path, compile: bool) -> dict:
         return {"error": str(e)}
     if result is None:
         return {"error": error}
+    erc_locations.locate(result.get("violations"), project, result.get("unsaved_in_altium"))
     return {k: result.get(k) for k in (
         "compiled", "unsaved_in_altium", "project_unsaved", "total", "suppressed", "fatal",
         "errors", "warnings", "violations")}

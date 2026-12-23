@@ -139,7 +139,7 @@ continues from it.
 | 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | merged `4dde0f4`, live open |
 | 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, live open |
 | 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | merged `20495fe`, file check open |
-| 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | merged `1cc6e7c` (C1 reading), live open; C1 writing and C2 blocked on Q5, Q6 |
+| 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | merged `1cc6e7c` (C1 reading); C1 writing, C2, project and document parameters of C3 (P10b) merged after it; live passed, steps with the user open |
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | merged `f6124dd` (offline part), layout part live passed, wiring lengths typed by hand open; W6 and W7 (P11b) merged after it, live passed, except a second object of one cable / shield / twist and the document length unit; L3 and the rest of L4 open |
 | 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | merged `7254295` (offline part), live open; D6, D5 sheets, D5 callouts on a layout view and D7 render, import and edit blocked on Q4, Q9, Q12 |
 | 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | merged `d44c2ff` (C6, reading halves of C3 and C4), live open; C3 and C4 writing and C5 blocked on Q8, Q9 |

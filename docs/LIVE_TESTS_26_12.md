@@ -26,9 +26,11 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
 | Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
 | P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
+| P10b (2026-12-23) | Violations with sheet, object and area; project, `.WirDoc` and `.LdrDoc` parameters added, changed (id kept) and removed, also the last one; check mode set and set back; withdrawn and wrong-group checks refused; parameter and mode of a `.PrjPcb`. Not run: a violation on a board schematic |
+| P7 steps 2, 3 (2026-12-23) | Jumper 80 mm and back to the bundle length with its warning; a layout with a cable: `matches` true |
 | P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. Not run: a two-part connector |
 | P3 (2026-12-23) | Callout, component view (`remapped_items`), connection table and a text in a new font copied from another drawing, rendered as in the source; a callout without its view refused |
-| P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
+| P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. the same on a system of 5 PCB modules. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
 
 ## Wave 1
 
@@ -89,10 +91,6 @@ Closed-beta objects (150, 152) cannot be tested without a document that holds th
    `up_to_date` false, exactly these changes plus the wires of the deleted connector.
    `import_harness_changes`: the same in `changes`, the point in `connection_points_removed`, then
    `out_of_date.up_to_date` true.
-2. `edit_harness_layout(wires=[{"designator": <jumper>, "length_mm": 80}])`: success, 80 mm,
-   `length_type` user, `check_harness_bundles` matches. Again with `null`: success, a jumper warning,
-   the length of its bundle.
-3. A layout with a cable: `check_harness_bundles` `matches` true (cables are read for the first time).
 4. **User**: turn on `HarnessDesign.Embed3DModel`, save a layout with a physical view:
    `embedded_3d_models.count` above 0. Turn it off, then any `edit_harness_layout`: success, with the
    warning "dropped N of N".

@@ -2,7 +2,9 @@
 
 Altium reports nothing for a check set to No Report, so a compile that finds
 nothing looks the same whether the design is clean or the check is off.
-get_erc_violations adds what report() returns to its answers.
+get_erc_violations adds what report() returns to its answers;
+edit_project_settings (project_settings.py) looks the checks up by name with
+find_modes() and checks the saved file with mode_in_file().
 
 The modes are read from the saved project file: section [Electrical Rules
 Check], key Type<kind + 1>, except two kinds stored under a name (KEYS).
@@ -12,6 +14,7 @@ Three kinds of a schematic (BY_CONNECTION) ignore their key: Altium takes
 their level from [ERC Connection Matrix], one for each pair of what meets.
 """
 import codecs
+import difflib
 import re
 from pathlib import Path
 
@@ -243,6 +246,15 @@ KINDS = (
     ("Generic Component Not Replaced With Library Component", WD, 2),
 )
 
+# Altium's text of a violation where it differs from the name on the options
+# page by more than capitals
+VIOLATION_TEXTS = {
+    "Component implementation with duplicate pins usage": 48,
+    "Multiple harness types on a harness": 89,
+    "Missing model editor": 100,
+    "Direct connection to Reuse Block''s object": 163,
+}
+
 KEYS = {119: "MultiChannelAlternate", 120: "AlternateItemFail"}
 
 # Kinds Altium has withdrawn: it sets them to No Report whenever it loads a
@@ -283,7 +295,7 @@ def file_key(kind: int) -> str:
     return KEYS.get(kind, f"Type{kind + 1}")
 
 
-def _project_text(path: Path) -> str:
+def project_text(path: Path) -> str:
     """The file as Altium decodes it: by its byte order mark, else ANSI."""
     data = path.read_bytes()
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
@@ -291,7 +303,7 @@ def _project_text(path: Path) -> str:
     return read_altium_text(path)
 
 
-def _sections(text: str) -> dict[str, dict[str, str]]:
+def sections(text: str) -> dict[str, dict[str, str]]:
     """The sections of a project file (names in lower case) as Altium reads
     them: the first of two equal keys counts, and a section may be split."""
     found: dict[str, dict[str, str]] = {}
@@ -314,10 +326,67 @@ def _level(value: str | None, default: int) -> int:
     return level if level >= 0 else default
 
 
+def applies(kind: int, harness: bool) -> bool:
+    """Whether Altium has the check for a harness project (or else a board)."""
+    group = KINDS[kind][1]
+    return group in HARNESS_GROUPS if harness else group not in OTHER_THAN_PCB
+
+
+def find_modes(wanted: dict, harness: bool) -> tuple[dict[int, int], list[str]]:
+    """{kind: level} for {check name: level name} (names in any case, or a
+    violation's text), and why the others cannot be set."""
+    kinds = {name.lower(): kind for kind, (name, _, _) in enumerate(KINDS)}
+    usable = {name: kind for name, kind in kinds.items()
+              if applies(kind, harness) and kind not in WITHDRAWN | UNUSED | set(BY_CONNECTION)}
+    project = "a harness project" if harness else "a board project"
+    modes: dict[int, int] = {}
+    errors = []
+    kinds |= {text.lower(): kind for text, kind in VIOLATION_TEXTS.items()}
+    for check, level in wanted.items():
+        kind = kinds.get(str(check).strip().lower())
+        if kind is None:
+            close = [repr(KINDS[usable[n]][0]) for n in
+                     difflib.get_close_matches(str(check).strip().lower(), usable, n=3)]
+            errors.append(f"no check is named {check!r}" + (
+                f"; close: {', '.join(close)}" if close else
+                " (names as in Project Options > Error Reporting)"))
+            continue
+        name, group, _ = KINDS[kind]
+        if not applies(kind, harness):
+            errors.append(f"{name!r} is a check of the group {group}: Altium does not run it "
+                          f"in {project}")
+        elif kind in BY_CONNECTION:
+            errors.append(f"{name!r} has no mode of its own: Altium takes it from the "
+                          "connection matrix (Project Options > Connection Matrix)")
+        elif kind in WITHDRAWN | UNUSED:
+            errors.append(f"{name!r} is withdrawn: Altium no longer runs this check")
+        elif level not in LEVELS:
+            errors.append(f"{name!r}: the mode must be one of {', '.join(LEVELS)}, not {level!r}")
+        elif kind in modes:
+            errors.append(f"{name!r} is given twice")
+        else:
+            modes[kind] = LEVELS.index(level)
+    return modes, errors
+
+
+def mode_in_file(text: str, kind: int) -> int | None:
+    """The level of a check as the text of a project file has it; None when
+    the key is missing or unreadable (Altium then takes KINDS' default)."""
+    level = _level(sections(text).get(CHECKS.lower(), {}).get(file_key(kind)), -1)
+    return level if level >= 0 else None
+
+
+def project_parameters(text: str) -> list[tuple[str, str]]:
+    """(name, value) of every parameter in the text of a project file, a name
+    that is there twice included."""
+    return [(keys["Name"], keys.get("Value", "")) for section, keys in sections(text).items()
+            if re.fullmatch(r"parameter\d+", section) and keys.get("Name")]
+
+
 def _silent_cells(text: str) -> dict[int, list[tuple[int, int]]]:
     """For each kind of BY_CONNECTION its cells that are No Report. A row or
     letter Altium cannot read counts as its default."""
-    rows = _sections(text).get(MATRIX.lower(), {})
+    rows = sections(text).get(MATRIX.lower(), {})
 
     def silent(cell: tuple[int, int]) -> bool:
         a, b = cell
@@ -338,13 +407,12 @@ def connections_off(text: str) -> list[str]:
 def checks_off(text: str, harness: bool) -> list[dict]:
     """The checks set to No Report in the text of a .PrjHar or .PrjPcb: those
     someone switched off first, then those off by Altium's default."""
-    sections = _sections(text)
-    modes = sections.get(CHECKS.lower(), {})
+    found = sections(text)
+    modes = found.get(CHECKS.lower(), {})
     silent = _silent_cells(text)
     off = []
     for kind, (name, group, default) in enumerate(KINDS):
-        applies = group in HARNESS_GROUPS if harness else group not in OTHER_THAN_PCB
-        if not applies or kind in WITHDRAWN or kind in UNUSED:
+        if not applies(kind, harness) or kind in WITHDRAWN or kind in UNUSED:
             continue
         if kind in BY_CONNECTION:
             if len(silent[kind]) == len(BY_CONNECTION[kind]):
@@ -361,7 +429,7 @@ def checks_off(text: str, harness: bool) -> list[dict]:
                         "key": key, "default": "unknown"})
     if not harness:
         # Checks of the company's Workspace, "<name>|<level>"; only boards have them
-        for key, value in sections.get("custom electrical rules check", {}).items():
+        for key, value in found.get("custom electrical rules check", {}).items():
             name, _, level = value.rpartition("|")
             if name and _level(level, 1) == 0:
                 off.append({"check": name.strip('"'), "group": "Custom Checks", "key": key,
@@ -371,10 +439,10 @@ def checks_off(text: str, harness: bool) -> list[dict]:
 
 def _missing_sections(text: str, harness: bool) -> list[str]:
     """The sections with report modes that the file lacks or has empty."""
-    sections = _sections(text)
+    found = sections(text)
     wanted = {CHECKS: r"Type\d+"} if harness else {CHECKS: r"Type\d+", MATRIX: r"L\d+"}
     return [f"[{name}]" for name, key in wanted.items()
-            if not any(re.fullmatch(key, k) for k in sections.get(name.lower(), {}))]
+            if not any(re.fullmatch(key, k) for k in found.get(name.lower(), {}))]
 
 
 def _unknown(why: str) -> dict:
@@ -395,10 +463,10 @@ def report(project_path: str | Path, altium_total: int | None,
         return _unknown("no project file to read them from")
     harness = path.suffix.lower() == ".prjhar"
     try:
-        text = _project_text(path)
+        text = project_text(path)
     except OSError as e:
         return _unknown(str(e))
-    if "design" not in _sections(text):
+    if "design" not in sections(text):
         return _unknown(f"{path.name} does not read as a project file")
     off = checks_off(text, harness)
     pairs = [] if harness else connections_off(text)

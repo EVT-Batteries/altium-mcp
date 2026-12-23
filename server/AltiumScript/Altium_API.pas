@@ -2364,6 +2364,8 @@ begin
             Result := ExecuteGetProjectComponents(RequestData);
         'get_erc_violations':
             Result := ExecuteGetERCViolations(RequestData);
+        'edit_project_settings':
+            Result := P10EditSettingsCommand(RequestData);
         'get_eco_source':
             Result := GetEcoSource(RequestText(RequestData, 'project_path', ''));
         'get_eco_target':

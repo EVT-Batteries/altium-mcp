@@ -6,6 +6,10 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 `§7` the module map in `HANDOVER.md`. Add new findings under the matching heading.
 
 ## General
+- **Project parameters in the file** (live 2026-12-23): Altium writes them sorted by name into
+  `[Parameter1..n]` and leaves surplus sections of the old file, so a removed one can come back.
+- **Violation objects** (live 2026-12-23): `DM_RelatedObjects(i).DM_SchHandle` ends in the object's unique
+  id; coordinates of harness objects are always -9999.
 - **Turning a placed harness connector** (live 2026-12-23): `Orientation :=` and `Mirror(Location)` between
   `SCHM_BeginModify` / `EndModify`; pin ids stay, wires do not follow. `IsMirrored :=` sets only the flag.
 - **Multi-board schematic (26.12, live 2026-12-23).** `SystemDesignServer` is nil until a `.MbsDoc` was

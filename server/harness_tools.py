@@ -110,6 +110,7 @@ MIN_ALTIUM: dict[str, tuple[tuple[int, ...], str]] = {
     "VIEWANGLE": ((26, 12), "view_rotation (edit_harness_layout)"),
     "KEEPASPECT": ((26, 12), "keep_aspect on twists / shields / cables (add_harness_wiring)"),
     "SEGVIEW": ((26, 12), "segment_view on bundles (edit_harness_layout)"),
+    "ERC_NEW_CHECKS": ((26, 12), "check_modes for the dynamic symbol and generic component checks"),
 }
 
 

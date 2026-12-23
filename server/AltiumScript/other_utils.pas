@@ -804,6 +804,7 @@ begin
        (CommandName = 'get_project_info') or
        (CommandName = 'get_project_components') or
        (CommandName = 'get_erc_violations') or
+       (CommandName = 'edit_project_settings') or
        (CommandName = 'focus_document') or
        (CommandName = 'drawing_edit') or
        (CommandName = 'drawing_items') or
@@ -2565,6 +2566,45 @@ begin
     end;
 end;
 
+// The objects a violation is about, as the JSON array "objects": the kind, the
+// file name of the sheet, the handle (document id, '\', UniqueId) and the
+// cross probe text, which holds the name (PrimaryId). A harness object has no
+// coordinates here (Altium answers -9999), so none are read: the server takes
+// them from the saved sheet (erc_locations.py). At most 10 objects.
+function P10ViolationObjects(Violation: IViolation): String;
+var
+    Related  : IDMObject;
+    I        : Integer;
+    Objects  : TStringList;
+    ObjProps : TStringList;
+begin
+    Objects := TStringList.Create;
+    try
+        for I := 0 to Violation.DM_RelatedObjectCount - 1 do
+        begin
+            if I >= 10 then Break;
+            Related := Violation.DM_RelatedObjects(I);
+            if Related = nil then Continue;
+            ObjProps := TStringList.Create;
+            try
+                AddJSONProperty(ObjProps, 'kind', Related.DM_ObjectKindString);
+                AddJSONProperty(ObjProps, 'sheet', Related.DM_OwnerDocumentName);
+                AddJSONProperty(ObjProps, 'handle', Related.DM_SchHandle);
+                AddJSONProperty(ObjProps, 'probe', Related.DM_FullCrossProbeString);
+                Objects.Add(BuildJSONObject(ObjProps, 3));
+            finally
+                ObjProps.Free;
+            end;
+        end;
+        if Objects.Count > 0 then
+            Result := BuildJSONArray(Objects, 'objects', 2)
+        else
+            Result := '"objects": []';
+    finally
+        Objects.Free;
+    end;
+end;
+
 // The project's compiler violations. The compiled project keeps the ones a
 // No ERC directive suppresses too (Altium's Messages panel leaves them out):
 // they are counted in "suppressed" and listed only when asked for, marked.
@@ -2638,6 +2678,8 @@ begin
                 AddJSONProperty(ItemProps, 'type', Violation.DM_DescriptorString);
                 AddJSONProperty(ItemProps, 'detail', Violation.DM_DetailString);
                 if Suppressed then AddJSONBoolean(ItemProps, 'suppressed', True);
+                AddJSONInteger(ItemProps, 'object_count', Violation.DM_RelatedObjectCount);
+                ItemProps.Add(P10ViolationObjects(Violation));
                 ViolArray.Add(BuildJSONObject(ItemProps, 1));
             finally
                 ItemProps.Free;
@@ -2665,6 +2707,451 @@ begin
     finally
         ResultProps.Free;
         ViolArray.Free;
+    end;
+end;
+
+// ---------------------------------------------------------------------------
+// edit_project_settings: report modes of the ERC checks and parameters of a
+// project, or parameters of a wiring diagram or layout drawing. One file per
+// call, and only that file is saved. Python side: project_settings.py, which
+// checks the values first and reads the saved file afterwards.
+// Records (fields as SpecField reads them): MODE|<TErrorKind>|<TErrorLevel>,
+// PARAM|<name>|<value>, REMOVE|<name>; for a document PARAM|<name>|<value>|<n>
+// and REMOVE|<name>||<n>, n = how many of that name the saved file has.
+// For a project that loses a parameter also HAS|<name>, each parameter Altium
+// should have afterwards, and ERASE|<first>|<last> (P10EraseSurplus).
+// ---------------------------------------------------------------------------
+
+function P10Refused(Msg: String): String;
+begin
+    Result := '{"success": false, "error": "' + JSONEscapeString(Msg) + '"}';
+end;
+
+// How many parameters of the project have this name (in any case)
+function P10ProjectParameterCount(Project: IProject; PName: String): Integer;
+var
+    I : Integer;
+begin
+    Result := 0;
+    for I := 0 to Project.DM_ParameterCount - 1 do
+        if SameText(Project.DM_Parameters(I).DM_Name, PName) then
+            Result := Result + 1;
+end;
+
+// Remove every parameter of this name: DM_RemoveParameterByName removes one
+// per call, and DM_AddParameter adds a second one of a name that is there.
+// False when some are left.
+function P10RemoveProjectParameter(Project: IProject; PName: String): Boolean;
+var
+    I : Integer;
+begin
+    for I := P10ProjectParameterCount(Project, PName) downto 1 do
+        Project.DM_RemoveParameterByName(PName);
+    Result := P10ProjectParameterCount(Project, PName) = 0;
+end;
+
+// Save the project file. True when DoFileSave says so and no unsaved change
+// is left (read late bound, as in P1SaveDocument).
+function P10SaveProject(ProjectDoc: IServerDocument): Boolean;
+var
+    Late : IDispatch;
+    Done : String;
+begin
+    Late := ProjectDoc;
+    Done := BoolToStr(Late.DoFileSave(''), True);
+    Result := (Done = 'True') and not DocumentModified(ProjectDoc);
+end;
+
+// Erase the sections [Parameter<first>] to [Parameter<last>] of the project
+// file. Altium writes its n parameters into the sections 1 to n of the file and
+// leaves those beyond n, so a removed parameter would stay or another would be
+// there twice. Only when Altium has exactly the parameters of the HAS records,
+// first - 1 of them: else it may write other sections than expected.
+// Returns why nothing was erased, '' when done or nothing is to be erased.
+function P10EraseSurplus(Project: IProject; Records: TStringList): String;
+var
+    IniFile : TIniFile;
+    I       : Integer;
+    First   : Integer;
+    Last    : Integer;
+    Kind    : String;
+begin
+    Result := '';
+    First := 0;
+    Last := 0;
+    for I := 0 to Records.Count - 1 do
+    begin
+        Kind := SpecField(Records[I], 0);
+        if Kind = 'HAS' then
+        begin
+            if P10ProjectParameterCount(Project, SpecField(Records[I], 1)) <> 1 then
+                Result := 'Altium does not have the parameter ' + SpecField(Records[I], 1) + ' once';
+        end
+        else if Kind = 'ERASE' then
+        begin
+            First := StrToInt(SpecField(Records[I], 1));
+            Last := StrToInt(SpecField(Records[I], 2));
+        end;
+    end;
+    if Last = 0 then
+    begin
+        Result := '';
+        Exit;
+    end;
+    if (Result = '') and (Project.DM_ParameterCount <> First - 1) then
+        Result := 'Altium has ' + IntToStr(Project.DM_ParameterCount) + ' parameters';
+    if Result <> '' then Exit;
+
+    IniFile := TIniFile.Create(Project.DM_ProjectFullPath);
+    try
+        try
+            for I := Last downto First do
+                IniFile.EraseSection('Parameter' + IntToStr(I));
+        except
+            Result := 'the file could not be written';
+        end;
+    finally
+        IniFile.Free;
+    end;
+end;
+
+function P10EditProject(ProjectPath: String; Records: TStringList): String;
+var
+    NotErased  : String;
+    Project    : IProject;
+    ProjectDoc : IServerDocument;
+    I          : Integer;
+    Kind       : String;
+    Stuck      : String;
+begin
+    // Not opened here: a child of a multi-board project has to be opened
+    // through its parent, which open_project does
+    Project := FindOpenProjectByPath(ProjectPath);
+    if Project = nil then
+    begin
+        Result := P10Refused('nothing changed: the project is not open in Altium (open_project opens it)');
+        Exit;
+    end;
+    if BoolToStr(Project.DM_IsViewOnly, True) = 'True' then
+    begin
+        Result := P10Refused('nothing changed: the project is open in view-only mode, Altium saves nothing in it');
+        Exit;
+    end;
+    ProjectDoc := Client.GetDocumentByPath(Project.DM_ProjectFullPath);
+    if ProjectDoc = nil then
+    begin
+        Result := P10Refused('nothing changed: Altium has the project open but gives no document to save');
+        Exit;
+    end;
+    // A save writes the user's own changes of the project too
+    if DocumentModified(ProjectDoc) then
+    begin
+        Result := P10Refused('nothing changed: the project has unsaved changes in Altium, which this would save too. ' +
+                             'Save the project in Altium first (a compile can mark it as changed as well)');
+        Exit;
+    end;
+
+    // Before the first change: whatever stops this later leaves the project
+    // marked, so the next call refuses it instead of saving what is left
+    Project.DM_SetModified;
+    Stuck := '';
+    for I := 0 to Records.Count - 1 do
+    begin
+        Kind := SpecField(Records[I], 0);
+        if Kind = 'MODE' then
+            Project.DM_SetErrorLevels(StrToInt(SpecField(Records[I], 1)), StrToInt(SpecField(Records[I], 2)))
+        else if (Kind = 'PARAM') or (Kind = 'REMOVE') then
+        begin
+            if not P10RemoveProjectParameter(Project, SpecField(Records[I], 1)) then
+                Stuck := SpecField(Records[I], 1)
+            else if Kind = 'PARAM' then
+                Project.DM_AddParameter(SpecField(Records[I], 1), SpecField(Records[I], 2));
+        end;
+    end;
+    if Stuck <> '' then
+    begin
+        Result := P10Refused('not saved: Altium did not remove the parameter ' + Stuck +
+                             '. The project in Altium holds the other changes, unsaved: close it without saving');
+        Exit;
+    end;
+
+    // Right before the save: Altium then writes the file itself afterwards and
+    // sees no change from outside
+    NotErased := P10EraseSurplus(Project, Records);
+    if P10SaveProject(ProjectDoc) then
+        Result := '{"success": true, "saved": true, "not_erased": "' + JSONEscapeString(NotErased) + '"}'
+    else
+        Result := P10Refused('Altium did not save the project. It holds the changes, unsaved');
+end;
+
+// The parameters of the document itself (title block) with this name, into
+// Found. Parts, wires and pins have parameters too: only the first level is
+// searched, and only what the document owns is taken.
+procedure P10DocumentParameters(Doc: ISch_Document; PName: String; Found: TList);
+var
+    Iter  : ISch_Iterator;
+    Param : ISch_GraphicalObject;
+    Owner : ISch_BasicContainer;
+begin
+    Iter := Doc.SchIterator_Create;
+    Iter.SetState_IterationDepth(eIterateFirstLevel);
+    Iter.AddFilter_ObjectSet(MkSet(eParameter));
+    Param := Iter.FirstSchObject;
+    while (Param <> nil) do
+    begin
+        Owner := Param.Container;
+        if (Owner <> nil) then
+            if (Owner.ObjectId = Doc.ObjectId) and (AnsiUpperCase(Param.Name) = AnsiUpperCase(PName)) then
+                Found.Add(Param);
+        Param := Iter.NextSchObject;
+    end;
+    Doc.SchIterator_Destroy(Iter);
+end;
+
+procedure P10RemoveDocumentParameter(Doc: ISch_Document; PName: String);
+var
+    Found : TList;
+    Param : ISch_GraphicalObject;
+    I     : Integer;
+begin
+    Found := TList.Create;
+    try
+        P10DocumentParameters(Doc, PName, Found);
+        for I := 0 to Found.Count - 1 do
+        begin
+            Param := Found[I];
+            RemoveSheetObject(Doc, Param);
+        end;
+    finally
+        Found.Free;
+    end;
+end;
+
+// Set the first parameter of the name and remove any further ones, or add a
+// hidden one.
+procedure P10SetDocumentParameter(Doc: ISch_Document; PName, PVal: String);
+var
+    Found : TList;
+    Param : ISch_Parameter;
+    Extra : ISch_GraphicalObject;
+    I     : Integer;
+begin
+    Found := TList.Create;
+    try
+        P10DocumentParameters(Doc, PName, Found);
+        if Found.Count > 0 then
+        begin
+            Param := Found[0];
+            SchServer.RobotManager.SendMessage(Param.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+            Param.Text := PVal;
+            SchServer.RobotManager.SendMessage(Param.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+            for I := 1 to Found.Count - 1 do
+            begin
+                Extra := Found[I];
+                RemoveSheetObject(Doc, Extra);
+            end;
+        end
+        else
+        begin
+            Param := SchServer.SchObjectFactory(eParameter, eCreate_Default);
+            Param.Name := PName;
+            Param.Text := PVal;
+            Param.IsHidden := True;
+            Doc.AddSchObject(Param);
+            SchServer.RobotManager.SendMessage(Doc.I_ObjectAddress, c_BroadCast,
+                SCHM_PrimitiveRegistration, Param.I_ObjectAddress);
+        end;
+    finally
+        Found.Free;
+    end;
+end;
+
+// The first name of which the document shows fewer parameters than its saved
+// file has ('' when none). The search then misses some, and setting the
+// parameter would add a second one.
+function P10MissedParameter(Doc: ISch_Document; Records: TStringList): String;
+var
+    Found : TList;
+    I     : Integer;
+begin
+    Result := '';
+    Found := TList.Create;
+    try
+        for I := 0 to Records.Count - 1 do
+        begin
+            Found.Clear;
+            P10DocumentParameters(Doc, SpecField(Records[I], 1), Found);
+            if Found.Count < StrToInt(SpecField(Records[I], 3)) then
+            begin
+                Result := SpecField(Records[I], 1);
+                Break;
+            end;
+        end;
+    finally
+        Found.Free;
+    end;
+end;
+
+// The first name that is not as asked after the change ('' when all are):
+// once and with its value, or not there at all when removed.
+function P10WrongParameter(Doc: ISch_Document; Records: TStringList): String;
+var
+    Found : TList;
+    Param : ISch_Parameter;
+    PVal  : String;
+    Good  : Boolean;
+    I     : Integer;
+begin
+    Result := '';
+    Found := TList.Create;
+    try
+        for I := 0 to Records.Count - 1 do
+        begin
+            Found.Clear;
+            P10DocumentParameters(Doc, SpecField(Records[I], 1), Found);
+            Good := False;
+            if SpecField(Records[I], 0) = 'REMOVE' then
+                Good := Found.Count = 0
+            else if Found.Count = 1 then
+            begin
+                Param := Found[0];
+                PVal := SpecField(Records[I], 2);
+                // '*' is Altium's text for a parameter that is not set
+                Good := (Param.Text = PVal) or ((PVal = '') and (Param.Text = '*'));
+            end;
+            if not Good then
+            begin
+                Result := SpecField(Records[I], 1);
+                Break;
+            end;
+        end;
+    finally
+        Found.Free;
+    end;
+end;
+
+function P10EditDocument(DocPath: String; Records: TStringList): String;
+var
+    Wrong     : String;
+    Project   : IProject;
+    ServerDoc : IServerDocument;
+    Doc       : ISch_Document;
+    Expected  : Integer;
+    I         : Integer;
+begin
+    ServerDoc := FindOpenDocument(DocPath);
+    if DocumentModified(ServerDoc) then
+    begin
+        Result := P10Refused('nothing changed: the document has unsaved changes in Altium, which this would save too. ' +
+                             'Save it in Altium first, or close it without saving');
+        Exit;
+    end;
+    // Outside its project a harness document loads as an empty schematic,
+    // and a save would write that
+    Project := FindProjectOfDocument(DocPath);
+    if Project = nil then
+    begin
+        Result := P10Refused('nothing changed: no project open in Altium holds this document (open_project opens one)');
+        Exit;
+    end;
+    if BoolToStr(Project.DM_IsViewOnly, True) = 'True' then
+    begin
+        Result := P10Refused('nothing changed: the project is open in view-only mode, Altium saves nothing in it');
+        Exit;
+    end;
+    if ServerDoc = nil then
+        ServerDoc := Client.OpenDocument(SchDocumentKind(DocPath), DocPath);
+    Doc := nil;
+    if ServerDoc <> nil then
+    begin
+        Client.ShowDocument(ServerDoc);
+        Doc := SchServer.GetSchDocumentByPath(DocPath);
+    end;
+    if Doc = nil then
+    begin
+        Result := P10Refused('nothing changed: Altium could not open the document');
+        Exit;
+    end;
+    if NormalizedPath(Doc.DocumentName) <> NormalizedPath(DocPath) then
+    begin
+        Result := P10Refused('nothing changed: Altium gave another document: ' + Doc.DocumentName);
+        Exit;
+    end;
+    // eHarnessWiringDiagram, eHarnessLayoutDrawing
+    Expected := 79;
+    if AnsiUpperCase(ExtractFileExt(DocPath)) = '.LDRDOC' then Expected := 80;
+    if Doc.ObjectId <> Expected then
+    begin
+        Result := P10Refused('nothing changed: Altium did not load the document as a harness document. ' +
+                             'Close it there without saving and open its project');
+        Exit;
+    end;
+
+    Wrong := P10MissedParameter(Doc, Records);
+    if Wrong <> '' then
+    begin
+        Result := P10Refused('nothing changed: Altium shows fewer parameters named ' + Wrong +
+                             ' than the saved file has');
+        Exit;
+    end;
+
+    SchServer.ProcessControl.PreProcess(Doc, '');
+    for I := 0 to Records.Count - 1 do
+    begin
+        if SpecField(Records[I], 0) = 'PARAM' then
+            P10SetDocumentParameter(Doc, SpecField(Records[I], 1), SpecField(Records[I], 2))
+        else if SpecField(Records[I], 0) = 'REMOVE' then
+            P10RemoveDocumentParameter(Doc, SpecField(Records[I], 1));
+    end;
+    SchServer.ProcessControl.PostProcess(Doc, '');
+    Doc.GraphicallyInvalidate;
+
+    // Not undone here: an undo from a script is not proven, and what went
+    // wrong is unknown. Marked as changed, so that the next call refuses it
+    Wrong := P10WrongParameter(Doc, Records);
+    if Wrong <> '' then
+    begin
+        ServerDoc.Modified := True;
+        Result := P10Refused('not saved: the parameter ' + Wrong + ' is not as asked after the change. ' +
+                             'The open document holds an unsaved change: close it in Altium without saving');
+        Exit;
+    end;
+
+    if P1SaveDocument(ServerDoc) then
+        Result := '{"success": true, "saved": true}'
+    else
+        Result := P10Refused('Altium did not save the document. It holds the changes, unsaved');
+end;
+
+// edit_project_settings: "file_path" and the string array "records"
+function P10EditSettingsCommand(RequestData: TStringList): String;
+var
+    i        : Integer;
+    FilePath : String;
+    Records  : TStringList;
+begin
+    FilePath := '';
+    Records := TStringList.Create;
+    try
+        for i := 0 to RequestData.Count - 1 do
+        begin
+            if Pos('"file_path"', RequestData[i]) > 0 then
+                FilePath := JSONLineValue(RequestData[i])
+            else if Pos('"records"', RequestData[i]) > 0 then
+            begin
+                i := ReadJSONStringArray(RequestData, i, Records);
+                Break;
+            end;
+        end;
+        if (FilePath = '') or (Records.Count = 0) then
+            Result := P10Refused('nothing changed: file_path and records are required')
+        else if (AnsiUpperCase(ExtractFileExt(FilePath)) = '.PRJHAR') or
+                (AnsiUpperCase(ExtractFileExt(FilePath)) = '.PRJPCB') then
+            Result := P10EditProject(FilePath, Records)
+        else
+            Result := P10EditDocument(FilePath, Records);
+    finally
+        Records.Free;
     end;
 end;
 
