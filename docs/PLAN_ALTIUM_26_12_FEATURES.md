@@ -130,15 +130,15 @@ continues from it.
 | Wave | Package | Rows | Owns | Model | Live | State |
 |---|---|---|---|---|---|---|
 | 1 Defects | P1 | F1, F2, F14, F10 (wiring) | `harness_wiring.pas`, wiring half of `harness_tools.py`, `csv_dblib.py` | Opus | Q1, Q3 | merged `105a81d`, live open (Q1) |
-| 1 | P2 | F3, F4, F10 (layout), L1 | `harness_layout.pas`, `harness_layout.py`, layout half of `harness_tools.py` | Opus | Q2, Q3 | merged `e2e995f`, live open |
+| 1 | P2 | F3, F4, F10 (layout), L1 | `harness_layout.pas`, `harness_layout.py`, layout half of `harness_tools.py` | Opus | Q2, Q3 | merged `e2e995f`, live passed; not run: a split connector without a view, a cable of two objects |
 | 1 | P3 | F11 - F13 | `harness_drawing.py` | Sonnet | Q4 | merged `f50104b`, live passed |
 | 1 | P4 | F5 - F9 | `multiboard.py`, `multiboard_edit.py`, `multiboard_tools.py` | Sonnet | - | merged `e108821` |
-| 1 | P5 | F15 | output jobs in `main.py`, `other_utils.pas` | Sonnet | Q12 | merged `6fb8e89`, live open |
+| 1 | P5 | F15 | output jobs in `main.py`, `other_utils.pas` | Sonnet | Q12 | merged `6fb8e89`, live passed; locked file with the user |
 | 2 Reading | P6 | W1 - W5 | `harness_parser.py`, `harness_check.py`, `harness_routing.py` | Opus | regression | merged `7cbc85c`, connections and connector parts after it (P6b), live open |
-| 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | merged `e41c14f`, layout save guard after it (P7b), live open |
-| 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | merged `4dde0f4`, live open |
-| 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, live open |
-| 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | merged `20495fe`, file check open |
+| 2 | P7 | L2, L4, L6 | `harness_layout.py`, import half of `harness_tools.py` | Opus | regression | merged `e41c14f`, layout save guard after it (P7b); live passed (defects fixed by FX1); embedded models with the user |
+| 2 | P8 | D1, read half of D2, D3, D4 | `harness_drawing.py`, `draftsman_view.py` | Sonnet | - | merged `4dde0f4`, live passed; overridden dimension with the user |
+| 2 | P9 | M1 - M3, M7 | `multiboard.py`, `multiboard_tools.py` | Sonnet | - | merged `18e7a50`, step 1 passed, the rest with the user |
+| 2 | P9b | M4 kit BOM, after P9 | new module `kit_bom.py` and its tool | Opus | - | merged `20495fe`, file check passed |
 | 2 | P10 | C1, C2 | ERC part of `main.py`, `other_utils.pas` | Opus | Q5, Q6 | merged `1cc6e7c` (C1 reading); C1 writing, C2, project and document parameters of C3 (P10b) merged after it; live passed, steps with the user open |
 | 3 Writing | P11 | W6, W7, L3, L5 | wiring and layout Pascal, `harness_tools.py` | Opus | Q7, Q8 | merged `f6124dd` (offline part), layout part live passed, wiring lengths typed by hand open; W6 and W7 (P11b) merged after it, live passed, except a second object of one cable / shield / twist and the document length unit; L3 and the rest of L4 open |
 | 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | merged `7254295` (offline part), live open; D6, D5 sheets, D5 callouts on a layout view and D7 render, import and edit blocked on Q4, Q9, Q12 |

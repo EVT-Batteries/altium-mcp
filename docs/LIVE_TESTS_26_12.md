@@ -28,9 +28,15 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
 | P5 steps 1, 3, 4 (2026-12-23) | Folder, files and `output_verified` right; a container without an output reported as failed; release managed: files under the project's output path |
 | P15 options (2026-12-23) | BOM columns, grouping, sorting and CSV as set; a BOM that follows the BOM document refused without `replace_bom_document_settings`; PDF pages in the order set; one PDF per output with the outputs' names; PDF/A-2b in the file; subfolder by output name; folder of a release managed PDF container counts. View "flat" is saved but gave the same harness BOM as "base". Found and fixed: `timestamp_folder` on a release managed container (Altium ignores it, now refused) and `name_files_by_output` beside a custom file name (D97) |
+| P8 steps 1 - 3 (2026-12-23) | An up-to-date drawing reports nothing; a changed bundle length names the bundle and the wires on it; clean again after the import |
+| P12 steps 1 - 7 (2026-12-23) | As expected and rendered: table options and columns, page height in mm, flat BOM (rows after the import), units, title block values, note numbers after an edit and a move, callouts. A `bom_item` callout needs line numbers in the BOM first, else it is refused |
+| P2 step 6 (2026-12-23) | One pin of a connector on a second point, then its view rendered again: split kept, bundles match |
+| P6 steps 4, 5 (2026-12-23) | A gauge changed on one of two sheets: "Mismatched parameters in connected wire segments" with the wire on both sheets (after `relink`); strip length 1574803 read as 4.0 mm |
+| P9 step 1, P9b (2026-12-23) | `.PrjMbd` refused with the way to `get_multiboard_data`; kit BOM file written, not overwritten unless asked |
+| P13 (2026-12-23) | Original against edited scratch sheet: the wires, cable, no-connects and parameters changed since are listed, no other |
 | P10b (2026-12-23) | Violations with sheet, object and area; project, `.WirDoc` and `.LdrDoc` parameters added, changed (id kept) and removed, also the last one; check mode set and set back; withdrawn and wrong-group checks refused; parameter and mode of a `.PrjPcb`. Not run: a violation on a board schematic |
 | P7 steps 2, 3 (2026-12-23) | Jumper 80 mm and back to the bundle length with its warning; a layout with a cable: `matches` true |
-| P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. Not run: a two-part connector |
+| P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. A two-part connector: one part turned and turned back with its 16 wires |
 | P3 (2026-12-23) | Callout, component view (`remapped_items`), connection table and a text in a new font copied from another drawing, rendered as in the source; a callout without its view refused |
 | P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. the same on a system of 5 PCB modules. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
 
@@ -49,7 +55,6 @@ second point CP2, bundles from both.
 
 3. `connectors=[{"designator": "J1", "view": "physical"}]` on a split connector without a view: same
    split after the project reload.
-6. The split of one pin (`"pins": {"J1": ["3"]}` on CP2) and `rerender_views=["J1"]` on a two-part connector with equal designators ("1:1", "2:1").
 7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
 
 **P5, output jobs.** **User**: open the BOM of a folder container in Excel, run the container: refused,
@@ -57,7 +62,6 @@ second point CP2, bundles from both.
 
 **P9, multi-board.** Scratch copy of a multi-board project, `MCP_Test_...`.
 
-1. `get_erc_violations(project_path=<the .PrjMbd>)`: refused, names `get_multiboard_data`.
 2. **User**: in the schematic, import a harness project for one harness connection (Altium writes
    `HarnessDesignator`), save all. `get_multiboard_data`: `matched_by` is `harness_designator`.
 3. **User**: rename a net on one PCB of the project, Design > Import Changes on the multi-board
@@ -73,9 +77,6 @@ second point CP2, bundles from both.
    Messages after Validate.
 3. **User**: on a copy of a sheet with logical signals swap two wire ends at one connector, save.
    `check_harness_wiring`: 2 `unwired_connection`, 2 `wrong_pin`; the same in Messages.
-4. Two sheets sharing a broken wire: `add_harness_wiring(wire_updates=...)` changes the gauge on one;
-   `get_erc_violations` on the .PrjHar: "Mismatched parameters in connected wire segments", both sheets.
-5. A crimp with `StripLength` 1574803, saved: `get_harness_data` gives 4.0 mm.
 
 Closed-beta objects (150, 152) cannot be tested without a document that holds them.
 
@@ -99,23 +100,8 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 5. **User**: on a scratch .PrjPcb set one pair of the connection matrix that is on by default to No
    Report, save. The pair is in `connections_off`, and a clean result has the note.
 
-**P8, drawing against its layout.** Renamed copy of a harness project with an up-to-date .HarDwf
-(wiring list, connection table, BOM, layout view).
-
-1. `get_harness_drawing_data(<copy>.HarDwf)`: `out_of_date.out_of_date` false, no `table_out_of_date`,
-   `layout_data_out_of_date` or `empty_layout_picture`.
-2. Change one bundle length on the .LdrDoc with `edit_harness_layout`, repeat 1:
-   `layout_data_out_of_date` names the bundle; table rows with the field length only for wires on it with a
-   calculated length.
-3. `import_harness_changes` on the .HarDwf, repeat 1: false again. This one checks our reading against what
-   Altium writes.
-4. **User**: type over one dimension in Draftsman, save: `dimension_overridden`.
-
-**P9b, kit BOM.** Reads saved files only, so nothing runs in Altium. After a restart of the MCP server:
-
-1. `get_kit_bom(file_path=<.PrjMbd>, include_parts=true, csv_path=<new .csv outside the project>)`:
-   success, `csv.rows` = lines + parts; **user**: accents and part numbers intact in Excel.
-2. The same call again: refused, the file exists. With `overwrite=true`: replaced.
+**P8, drawing against its layout.** **User**: type over one dimension in Draftsman, save:
+`get_harness_drawing_data` reports `dimension_overridden`.
 
 ## Wave 3
 
@@ -135,29 +121,11 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 12. A custom sheet size (**user** sets it), then `sheet_style` "A3": UseCustomSheet absent, SheetStyle=1.
 13. **User**, optional: metres in the GUI, move CP1, save: B1 takes the drawn length (proves D79).
 
-**P12, drawing edits (Q4).** Renamed scratch copy of a harness project whose `.HarDwf` has a connection
-table (CT), a wiring list (WL), a BOM table, two notes of 2 or more elements and a component view with a
-projection. After each `edit_harness_drawing`: `success`, `read_back` true, `reopened` true if it was open;
-then `render_harness_drawing`.
+**P12, drawing edits.** On the scratch drawing `MCP_Test_T3_Harness.HarDwf`:
 
-1. `set_table_options` CT `display_mode` "all_cavities", `units` "in", `precision` 1; `set_table_columns` CT
-   [{"name": "Crimp", "caption": "Contact"}]; `set_table_options` WL `limit_page_height` true,
-   `max_page_height_mm` 60: every cavity, inches with 1 decimal, header "Contact", WL cut at 60 mm.
-2. `set_table_options` BOM `limit_page_height` true, `max_page_height_mm` 60: at most 60 mm high, not 16
-   (confirms the mm unit).
-3. `set_table_options` BOM `view_mode` "flat": `needs_import`, `bom_tables_without_rows` in the review, an
-   empty table. After `import_harness_changes`: rows printed, the key gone, steps 1 and 2 kept.
-4. `set_document_options` `units` "mil", `decimal_separator` ","; `set_parameters` {<a name a title block text
-   shows>: "TEST"}: both visible. A title block text whose layout parameter is "*": note what is printed
-   (expected "*"), then type a value without override. **User**: save in Altium, read again: all kept.
-5. Callout with `note_item` on the second note. `edit_note_element` add "TEST" at 1 in the first note, then
-   move the first note below and right of the second: the printed numbers match `renumbered_callouts` and
-   `first_number`.
-6. `add_callout` with `bom_item` (border circle), with `component_parameter` "Description", and with
-   `bom_item` + `custom`: the BOM line number in a circle, the description, both texts, no "[N/A]". A
-   parameter without a value: refused.
-7. Repeat the import and the render: all of it still there.
-8. **User**: save a filled `.MbDwf`; `get_harness_drawing_data`: parts, side and scale as Altium shows them.
+1. **User**: save it in Altium, then `get_harness_drawing_data`: the table options, units, title block
+   parameters and callouts set by the tools are all kept.
+2. **User**: save a filled `.MbDwf`; `get_harness_drawing_data`: parts, side and scale as Altium shows them.
 
 **P13, version comparison (no call to Altium; the user edits the files).** Scratch copy of a harness project,
 committed in a git folder of its own. After each step **user** saves in Altium, then
