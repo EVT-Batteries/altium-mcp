@@ -810,6 +810,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D99 The drawing check compares what Altium lists (FX1)**: wires inside a cable have no BOM row, the cable
   has; cables of one designator share it. What the layout does not hold is named in `not_compared`, not
   reported as a difference; a parameter deleted from a layout object is therefore only named there.
+- **D103 Sheets of a drawing by editing the file (P12b, `harness_drawing_pages.py`)**: size, template and
+  template items come from one model sheet; a page written this way equals Altium's own. A moved sheet keeps
+  its template. Not the only sheet; own items only with `delete_items`; items other sheets point at never. Not
+  taken: `PcbDrawing:AddSheet`, which needs the drawing shown and adds only after the current page.
+- **D104 Callouts on a layout view (P12b, `harness_drawing_layout_view.py`)**: tied to a real snap point of the
+  object, or to a free point that follows no object; a source that would print "[N/A]" is refused; one target
+  for all sources.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

@@ -69,7 +69,9 @@ async def get_harness_drawing_data(
     lists what it covers), todo_text, connector_without_table (a connector of
     the layout that no connection table lists; a table without a component
     lists all, a No Connect table does not count), dimension_overridden,
-    dimension_snap_lost.
+    dimension_snap_lost, callout_target_missing (a callout on a layout view
+    whose object the stored layout picture no longer has: Altium deletes it at
+    the next Import Changes).
 
     out_of_date compares what the drawing stores for its tables with the saved
     layout drawing (Draftsman re-reads the layout only on Import Changes): per
@@ -89,6 +91,9 @@ async def get_harness_drawing_data(
     corner (position "top_left"), other items' the bottom-left one.
     Each page with a layout view reports
     layout_views: the view's content_mm extent [x1, y1, x2, y2].
+    The targets of a callout on a layout view say what it points at:
+    target_kind connection_point, object, point (a free one) or missing, its
+    designator when the layout file gives one, and point_mm on the layout sheet.
 
     Args:
         document_path: Path to the .HarDwf (.HarDot, .MbDwf, .MbDot).
@@ -466,8 +471,8 @@ async def edit_harness_drawing(
     """
     Edit an Altium Draftsman harness drawing (.HarDwf, or a .HarDot template) on
     the saved file:
-    component views and their projections, item positions and texts, sheet
-    templates.
+    component views and their projections, item positions and texts, sheets and
+    sheet templates.
 
     Most operations edit the saved file, as Draftsman's script interface
     cannot: if Altium holds the document it must have no unsaved changes
@@ -581,6 +586,19 @@ async def edit_harness_drawing(
           result); refused while the BOM document's line numbers are not set.
           Adds Draftsman's default arrow style when the document has none
           (a callout without it is not drawn).
+      add_callout {item_id: a layout view, target | point_mm, text | sources,
+                   leader_mm?, border?}
+          target: a designator (connector, covering, bundle, connection point)
+          or an object's unique id in the layout. Snapped to the middle of the
+          line, outline or picture side that faces the text, or with point_mm
+          (mm on the layout sheet from its bottom-left corner) to the snap point
+          nearest it. It follows the view, and the object after Import Changes
+          (Altium deletes it when the object is gone). point_mm alone is a free
+          point of the sheet, which follows no object. One target for all
+          sources. bom_item and component_parameter only for an object with a
+          BOM row, bom_item on a connection point for its associated parts;
+          underline or none also prints the line numbers of associated and
+          cavity parts (notes), circle or box the first only.
       add_text {text, page?, x_mm, y_mm | item_id, point_mm; font?, font_style_id?,
                 color?, rotation?, horizontal_alignment?, vertical_alignment?,
                 width_mm?, height_mm?}
@@ -623,6 +641,22 @@ async def edit_harness_drawing(
           A layout or wiring diagram view's border, and auto size (the
           view's box follows its content).
       delete_item {item_id}              not template items
+      add_sheet {after?, from_page? | template?}
+          A sheet after page `after` (default the last), without own items:
+          size, template and template items of from_page (default: of page
+          after), or of a sheet template file (a sheet of the drawing that uses
+          it already is taken as the model). Printed sheet numbers follow.
+          Later operations of the same call use the new page numbers, also
+          after remove_sheet and move_sheet.
+      remove_sheet {page, delete_items?}
+          Not the only sheet; own items need delete_items true (listed in
+          removed_items); refused while items of other sheets point at one of
+          its (note callouts, detail views).
+      move_sheet {page, to}
+          The sheet becomes page to; order lists the old page numbers in the new
+          order. Every sheet keeps its template. warnings (also of remove_sheet):
+          parts of a table over several sheets out of order or lost, callouts
+          that read another BOM table now.
       set_template {to, pages? | from?}  point pages (1-based) or every page
           using template path "from" at an existing sheet template file
           (the path only: the template's items stay as they are)

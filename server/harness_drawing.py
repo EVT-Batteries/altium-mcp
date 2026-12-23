@@ -43,6 +43,7 @@ import json
 import re
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from xml.parsers import expat
@@ -800,17 +801,21 @@ def _view_body(item: DrawingItem, bounds: dict) -> Rect | None:
 
 
 def _callout_rect(
-    item: DrawingItem, views: dict[str, DrawingItem], bounds: dict
+    item: DrawingItem, views: dict[str, DrawingItem], bounds: dict, layout_point: Callable
 ) -> tuple[str | None, Rect] | None:
     """(target view id, rectangle of the callout's text) from the point it
-    snaps to on its view (so it follows a moved view) plus its leader."""
+    snaps to on its view (so it follows a moved view) plus its leader.
+    layout_point: (layout view, x, y in its picture) -> the point on the page."""
     e = item.element
     target = _child_text(e, "TargetAnchor", "SnapTargetItemId")
     view = views.get(target or "")
     sx = _float(_child_text(e, "TargetAnchor", "Snap", "Points", "PointData", "X"))
     sy = _float(_child_text(e, "TargetAnchor", "Snap", "Points", "PointData", "Y"))
     px = py = None
-    if view is not None and sx is not None and sy is not None:
+    if view is not None and view.type == "LayoutDrawingViewData":
+        point = layout_point(view, sx, sy) if sx is not None and sy is not None else None
+        px, py = point or (None, None)
+    elif view is not None and sx is not None and sy is not None:
         designator = _child_text(view.element, "Designator") or ""
         side = _side_name(_child_text(view.element, "ViewSide") or "0")
         b = bounds.get((designator, side))
@@ -843,9 +848,12 @@ def item_rects(doc: HarnessDrawing) -> dict[str, dict]:
     the view it snaps to); a table, text or other boxed item its box, plus a
     title strip above when it shows one. Layout and wiring views are left out
     (their content: layout_view_content)."""
+    from harness_drawing_layout_view import page_points
+
     items = doc.items()
     bounds = projection_bounds(doc)
-    views = {i.id: i for i in items if i.type == "HarnessComponentViewData"}
+    layout_point = page_points(doc)
+    views = {i.id: i for i in items if i.type in ("HarnessComponentViewData", "LayoutDrawingViewData")}
     out: dict[str, dict] = {}
     for i in items:
         if i.type in ("LayoutDrawingViewData", "WiringDiagramViewData"):
@@ -857,7 +865,7 @@ def item_rects(doc: HarnessDrawing) -> dict[str, dict]:
             if body:
                 rects.append(body)
         elif i.type == "Callout":
-            found = _callout_rect(i, views, bounds)
+            found = _callout_rect(i, views, bounds, layout_point)
             if found:
                 target, r = found
                 rects.append(r)
@@ -1120,6 +1128,8 @@ def _stale_wiring_views(path: Path, items: list[DrawingItem]) -> list[dict]:
 
 def review_drawing(path: Path, include_template_items: bool = False) -> dict:
     """Pages, items, component views and their projections, and issues."""
+    from harness_drawing_layout_view import review_callouts
+
     doc = HarnessDrawing(path)
     pages = doc.pages()
     items = doc.items()
@@ -1288,6 +1298,7 @@ def review_drawing(path: Path, include_template_items: bool = False) -> dict:
     source = next(
         (s for i in items if (s := _child_text(i.element, "BoardSourceName"))), None
     )
+    issues.extend(review_callouts(doc, items, out_pages))
     issues.extend(_connectors_without_table(source, items))
     issues.extend(_stale_wiring_views(path, items))
     try:
@@ -1840,11 +1851,18 @@ def _ref_re(tags: str) -> re.Pattern:
     return re.compile(rf"(<(?:\w+:)?(?:{tags})(?:\s[^>]*)?>)(\d+)(?=</)")
 
 
+def _canonical_text(text: str | None) -> str:
+    """The text, a number to 9 digits: Altium's last ones differ from file to
+    file (a line of 0.2 mm is 0.7559055118110237 or ...238)."""
+    text = (text or "").strip()
+    return f"{float(text):.9g}" if re.fullmatch(r"-?\d+\.\d{9,}", text) else text
+
+
 def _canonical(el: ET.Element, skip: str = "") -> tuple:
     return (
         _local(el.tag),
         tuple(sorted(el.attrib.items())),
-        (el.text or "").strip(),
+        _canonical_text(el.text),
         tuple(_canonical(c) for c in el if _local(c.tag) != skip),
     )
 
@@ -1973,6 +1991,10 @@ def _map_views(
                     f"item {item.id} points into the view of {what}, whose stored "
                     "projection differs here: the point would sit elsewhere"
                 )
+        if view.type == "LayoutDrawingViewData" and source_doc is not doc:
+            from harness_drawing_layout_view import check_same_target
+
+            check_same_target(doc, source_doc, item, ref)
         mapping[ref] = found[0].id
     text = pattern.sub(lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)), text)
     return text, {k: v for k, v in mapping.items() if k != v}
@@ -2309,10 +2331,11 @@ def _op_add_text(doc: HarnessDrawing, op: dict) -> dict:
 
 
 def _callout_anchor(
-    view_id: str, designator: str, page_x: float, page_y: float, sx: float, sy: float
+    view_id: str, designator: str, page_x: float, page_y: float, sx: float, sy: float,
+    designation: int = 0,
 ) -> str:
     """A snap to a point of a component view's projection (page point, and the
-    point as stored: _projection_point_on_page)."""
+    point as stored: _projection_point_on_page) or of a layout view's picture."""
     snap_id = f"GI|{designator}|Point: {_snap_number(sx)}, {_snap_number(sy)}"
     return (
         "<AnchorType>Snap</AnchorType><AnchorType2>Snap</AnchorType2>"
@@ -2323,13 +2346,36 @@ def _callout_anchor(
         f"</ItemId><Points><PointData><X>{_fmt(sx)}</X><Y>{_fmt(sy)}</Y></PointData>"
         '</Points><PointsZ xmlns:a="http://schemas.microsoft.com/2003/10/'
         'Serialization/Arrays"><a:double>0</a:double></PointsZ>'
-        "<SnapDesignation>0</SnapDesignation><SnapType>0</SnapType></Snap>"
+        f"<SnapDesignation>{designation}</SnapDesignation><SnapType>0</SnapType></Snap>"
         "<SnapDesignationData>None</SnapDesignationData>"
-        "<SnapDesignationDataV2>0</SnapDesignationDataV2>"
+        f"<SnapDesignationDataV2>{designation}</SnapDesignationDataV2>"
         f"<SnapId>{_escape(snap_id)}</SnapId><SnapIdV2>{_escape(snap_id)}</SnapIdV2>"
         "<SnapPointOffset><X>0</X><Y>0</Y></SnapPointOffset>"
         f"<SnapTargetItemId>{view_id}</SnapTargetItemId>"
     )
+
+
+def _component_callout(
+    doc: HarnessDrawing, view: DrawingItem, op: dict
+) -> tuple[list[dict], list[str], list[str], tuple[float, float]]:
+    """(sources, notes, one anchor per source, the first one's point on the page)
+    of a callout on a component view."""
+    if view.type != "HarnessComponentViewData":
+        raise DrawingEditError(f"item {view.id} is a {view.type}, not a component view or layout view")
+    if "target" in op:
+        raise DrawingEditError("target is for a callout on a layout view; here point_mm says where")
+    from harness_drawing_notes import callout_sources
+
+    designator = _child_text(view.element, "Designator") or ""
+    shown, notes = callout_sources(doc, op, designator)
+    placed = []
+    for source in shown:
+        point = source["point_mm"]
+        if not (isinstance(point, (list, tuple)) and len(point) == 2):
+            raise DrawingEditError("point_mm is [x, y] in the projection frame (mm)")
+        placed.append(_projection_point_on_page(doc, view, point))
+    anchors = [_callout_anchor(view.id, designator, *p) for p in placed]
+    return shown, notes, anchors, placed[0][:2]
 
 
 def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
@@ -2337,26 +2383,20 @@ def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
     snapped to a point of its projection: point_mm [x, y] in the frame of
     set_component_projection (mm, y up), leader_mm [dx, dy] the text's offset
     on the page from that point (mm, y up). Draftsman keeps the callout on the
-    point when the view moves or is rescaled (it stores the snap)."""
+    point when the view moves or is rescaled (it stores the snap). On a layout
+    view: harness_drawing_layout_view."""
     view = doc.item(op.get("item_id"))
-    if view.type != "HarnessComponentViewData":
-        raise DrawingEditError(f"item {view.id} is a {view.type}, not a component view")
-    from harness_drawing_notes import callout_sources
-
-    designator = _child_text(view.element, "Designator") or ""
-    shown, notes = callout_sources(doc, op, designator)
     leader = op.get("leader_mm", [10, 10])
-    placed = []
-    for source in shown:
-        point = source["point_mm"]
-        if not (isinstance(point, (list, tuple)) and len(point) == 2):
-            raise DrawingEditError("point_mm is [x, y] in the projection frame (mm)")
-        placed.append(_projection_point_on_page(doc, view, point))
-    page_x, page_y = placed[0][:2]
     lx, ly = _units(float(leader[0])), _units(float(leader[1]))
+    target: dict = {}
+    if view.type == "LayoutDrawingViewData":
+        from harness_drawing_layout_view import layout_callout
+
+        shown, notes, anchors, (page_x, page_y), target = layout_callout(doc, view, op, (lx, ly))
+    else:
+        shown, notes, anchors, (page_x, page_y) = _component_callout(doc, view, op)
     ids = [int(i.id) for i in doc.items()] + [int(p["id"]) for p in doc.pages()]
     new_id = str(max(ids) + 1)
-    anchors = [_callout_anchor(view.id, designator, *p) for p in placed]
     sources = [s["xml"] for s in shown]
     _ensure_arrow_style(doc)
     elbow = "Left" if float(leader[0]) < 0 else "Right"
@@ -2385,7 +2425,7 @@ def _op_add_callout(doc: HarnessDrawing, op: dict) -> dict:
     items = _child_span(doc.xml, page["start"], page["end"], "Items")
     close = items[1] - len("</Items>")
     doc._replace(close, close, item)
-    out: dict = {"item_id": view.id, "new_item_id": new_id}
+    out: dict = {"item_id": view.id, "new_item_id": new_id, **target}
     if "text" in shown[0]:
         out["text"] = shown[0]["text"]
     out.update({"x_mm": _mm(page_x), "y_mm": _mm(page_y)})
@@ -2623,13 +2663,19 @@ def _all_operations() -> dict:
     """OPERATIONS and those of the modules built on this one."""
     from harness_drawing_document import OPERATIONS as document_operations
     from harness_drawing_notes import OPERATIONS as note_operations
+    from harness_drawing_pages import OPERATIONS as page_operations
     from harness_drawing_tables import OPERATIONS as table_operations
 
-    return {**OPERATIONS, **table_operations, **document_operations, **note_operations}
+    return {
+        **OPERATIONS, **table_operations, **document_operations, **note_operations,
+        **page_operations,
+    }
 
 
 # operations after which Altium may number the note elements anew
-_RENUMBERING = ("edit_note_element", "move_item", "copy_item", "delete_item")
+_RENUMBERING = (
+    "edit_note_element", "move_item", "copy_item", "delete_item", "remove_sheet", "move_sheet",
+)
 
 
 def apply_operations(doc: HarnessDrawing, operations: list) -> list[dict]:

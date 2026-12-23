@@ -339,6 +339,13 @@ Script setters (26.12, verified live): `Covering.SetState_CoveringType(n)`,
   up x dir, y = up, at the origin - the same frame as build123d
   `project_to_viewport(dir * 1000, up, (0, 0, 0))`. **The view draws stored y downwards**: lines
   stored y-up showed a DTM06-6S Back view upside down, so `set_component_projection` stores -y.
+- **Sheets**: a new page takes the highest page or item id + 1, then its template items follow; sheet numbers
+  are not stored (Altium prints them from the page order), parts of a table over several sheets store their
+  part number. `PcbDrawing:AddSheet` (parameters empty, the drawing shown) writes the same page after the
+  current one, without a dialog (live 2026-12-23); `RemoveCurrentSheet` refuses the last one.
+- **Callout on a layout view**: layout picture 96 units per 1000 mil, y down; the snap is
+  `GI|<name>|Point: x, y`, designation 10 (connection point), 11 (line, picture side), 0 (outline, free
+  point). Altium deletes the callout at Import Changes when its object is gone.
 - Draftsman document kind `HarnessDrawing`; process commands `PcbDrawing:ViewFit`,
   `FitSheet`, `UpdateBoard` (no page navigation command; `ViewFit` shows all sheets stacked,
   `FitSheet` fits the one under the view centre; `DraftsmanServer` locates pages on screen).
