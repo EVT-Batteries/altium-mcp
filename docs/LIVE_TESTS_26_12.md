@@ -2,13 +2,7 @@
 
 Exact steps for the live queue of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEATURES.md)
 section 5. Everything here is merged with unit tests but **has not run in Altium** unless it says
-so. Delete a test when it has passed, and set the package's State in the plan.
-
-**Live work stopped on 2026-12-22**: two commands got "Altium did not start the command (not
-executed)". Altium did run both scripts, about 100 s after their launch (`script_errors.log`: "No
-request file found"), at a time when the machine had 2 GB of free memory; no dialog, no wedge, the
-scratch file unchanged. Before going on: Altium idle, `get_server_status`, then
-`run_altium_script` with `ResultText := 'ok';`.
+so (live work runs again since 2026-12-23). Delete a test when it has passed, and set the package's State in the plan.
 
 Rules: one call at a time through `call_tool.py`, renamed scratch copies (`MCP_Test_...`) in a
 scratch project (`scripts/regression.py setup`), read the saved file after each step, never a real
@@ -21,39 +15,33 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q3 save result | `DoFileSave('')` True, file written, modified flag gone; `IProject.DM_IsViewOnly` False. A failing save cannot be provoked on a licensed seat |
 | Q5, reading half | `IProject.DM_ErrorLevels(k)` equals `Type<k+1>` of `[Electrical Rules Check]` for k = 118 - 135. Two keys have names of their own: 120 = `MultiChannelAlternate`, 121 = `AlternateItemFail` |
 
-## Wave 1
+| P1 steps 1 - 7, 9 (2026-12-23) | As expected. Each parameter of a crimp stands twice in the file with one UniqueID: Altium's serialization |
+| P2 steps 1, 2, 4, 5 | As expected; `connection_point_pins_synced` adds up the runs of a call (4 for a re-render of a connector on two points) |
+| P11 steps 1 - 11, 13 | As expected in the saved file; the look of the braid not seen (screenshot refused, a foreign window over Altium) |
+| P10 steps 1, 3 | As expected (step 3 with the check switched off by script) |
+| Q5b set a check's mode | `DM_SetErrorLevels(k, 0)`, `DM_SetModified`, `DoFileSave('')`: only `Type<k+1>` changes, the violation is gone; Altium adds its missing defaults (`Type166`, `Type167`) |
+| Q6 place of a violation | `DM_RelatedObjects(0)`: sheet name and `PrimaryId=<designator>` in `DM_FullCrossProbeString`; coordinates always -9999 |
+| Q7 tap | Style 1 and orientation by script, then a reload: through wire and branch linked. A tap lies 100 mil beside the wire, its orientation points at the wire |
+| Q8, wiring and project half | Twist parameter, connector component kind, rotation and mirroring (pin ids kept, wires detached), document parameter, project parameter saved. `DM_AddParameter` appends, `DM_RemoveParameterByName` removes one of a name |
+| Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
+| Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
 
-Do these first: they are the first run of the new Pascal code. Until they have passed, keep
-`add_harness_wiring` crimps, `sync_harness_library` and `edit_harness_layout` off real documents.
+## Wave 1
 
 **P1, lengths of a crimp (Q1).** Wiring diagram with connector P1, crimp T-1 in pins 1 and 2, pin 3
 empty; T-1 and T-2 are two crimps of the DbLib whose table has no length column. The lengths are
 RECORD 41 under the crimp, or under the pin (113).
 
-1. `add_harness_wiring(cavity_crimps=[{connector: "P1", pin: "1", terminal: "T-1", parameters: {StripLength: 1968504, PullOffLength: 787402}}])`: both on the crimp, `crimp_lengths_kept` 0.
-2. The same without parameters, then with T-2: both unchanged, kept 2 each time.
-3. `cavity_parts=[{connector: "P1", pin: "1", type: "crimp", part_number: ""}]`: both on the pin, kept 2.
-4. T-1 into pin 1: on the crimp, gone from the pin, kept 2.
-5. T-1 with `StripLength: 1000000`: 1000000 and 787402, kept 1.
-6. `sync_harness_library(delete_stale_parameters=True, cavity_map={"P1": {"1": "T-2"}})`: both kept, neither listed as stale.
-7. `StripLength: "4mm"`: refused, file date unchanged.
 8. **User**: type a strip and a pull-off length in Altium on pin 2's crimp, on the empty pin 3 and on a
    no-connect; save. Expected in the file: integers (5 mm = 1968504). Then put T-2 into both pins:
    the same integers on the crimps.
-9. Every call above: `saved: true` and a new file date. `convert_netlabels_to_text`: `saved` true.
 
 **P2, a split connector (Q2).** Layout with J1 (three wired pins or more, a physical view) on CP1, a
 second point CP2, bundles from both.
 
-1. `edit_harness_layout(connection_points=[{"designator": "CP2", "pins": {"J1": ["3"]}}])`: success;
-   `get_harness_data`: CP1 without 3, CP2 `["3"]`. First use of `Pin.Name` and
-   `OwnerPartDisplayMode` on a harness pin: a script stop would show here.
-2. `rerender_views=["J1"]`: success, same split, `connection_point_pins_synced` 2, no new unrouted wire.
 3. `connectors=[{"designator": "J1", "view": "physical"}]` on a split connector without a view: same
    split after the project reload.
-4. `connection_points=[{"designator": "CP1", "objects": ["J1"]}]`: refused, file date unchanged.
-5. `"pins": {"J1": "all"}` on CP1: CP2 no longer lists J1.
-6. 1 and 2 on a two-part connector with equal designators ("1:1", "2:1").
+6. The split of one pin (`"pins": {"J1": ["3"]}` on CP2) and `rerender_views=["J1"]` on a two-part connector with equal designators ("1:1", "2:1").
 7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
 
 **P3, drawing items copied between drawings (Q4).** Two scratch copies of one drawing on the same
@@ -117,11 +105,8 @@ Closed-beta objects (150, 152) cannot be tested without a document that holds th
 **P10, switched-off checks.** Scratch `MCP_Test_ERC.PrjHar`: one wire with a free end, "Unterminated
 wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 1 before anything else.
 
-1. `get_erc_violations(project_path=<it>)`, twice: the violation in `altium_erc`, `checks_off` empty,
-   `project_unsaved` false both times.
 2. **User**: set "Unterminated wire" to No Report, OK, do not save. Repeat: violation gone,
    `project_unsaved` true, the note says that the file may differ.
-3. **User**: save the project. Repeat: `checks_off` has Type129, `project_unsaved` false.
 4. Focus a scratch .PrjMbd, call without a path: refused without a compile, names `get_multiboard_data`.
 5. **User**: on a scratch .PrjPcb set one pair of the connection matrix that is on by default to No
    Report, save. The pair is in `connections_off`, and a clean result has the note.
@@ -168,37 +153,12 @@ is `edit_outjob`, then `run_output_jobs`; **user**: compare with the OutJob open
    the result says so.
 8. `set_variant` "V1" for the file, then "" for one print: the others stay on V1.
 
-**P11, strip lengths and layout style (new Pascal, never run: do it before these options touch a real
-document).** Renamed scratch copies, one call at a time, read the file after each. Wiring sheet: P1.1 with
-crimp T-1, P1.2 empty, P1.3 seal only, P1.4 empty, no-connect NC1. All through `add_harness_wiring`:
+**P11, strip lengths and layout style.** Layout:
 
-1. `termination_lengths=[{"connector":"P1","pin":"1","strip_length":5},{"connector":"P1","pin":"2",
-   "pull_off_length":"0.2 in"},{"no_connect":"NC1","strip_length":"200 mil"}]`: 1968504 on the crimp only
-   (not its pin), 2000000 on pin 2 and on NC1. **User**: the panel shows 5 mm on the crimp.
-2. The same three with null: the parameters are gone, `success`.
-3. `[{"connector":"P1","pin":"3","strip_length":4}]`: 1574803 on the pin, warning "no crimp"; null: gone.
-4. `cavity_crimps=[{"connector":"P1","pin":"1","terminal":"T-1","strip_length":4}]`: 1574803 on the crimp;
-   again with null: none on crimp or pin.
-5. `no_connects=[{"x":3000,"y":2000,"name":"NC9","strip_length":4}]`: 1574803 on NC9; remove it with
-   `termination_lengths=[{"unique_id":"<NC9>","strip_length":null}]`.
-6. `designator_updates=[{"unique_id":"<NC1>","designator":"NC5"}]` with a length on NC5: set. Before the
-   rename, with a length on "NC1": refused, file date unchanged.
-7. `cavity_parts=[{"connector":"P1","pin":"1","part_number":""}]` with a strip length of 6 on P1.1:
-   2362205 on the pin. `clear_existing` with a length on NC5: refused, file date unchanged.
-
-Layout: COV1 on B1, label L1, B1 set by hand at least 5 mm off its drawn length. All through
-`edit_harness_layout`:
-
-8. COV1 `covering_type` "braiding", `fill_color` 192, `border_color` 255, `border` "medium", `transparent`
-   false, `component_kind` "standard_no_bom"; L1 `component_kind` "standard_no_bom": no problems, the braid
-   exactly RGB 192,0,0 with a bright red border, opaque, both gone from the BOM. `fill_color` 32768: green.
-9. Back: COV1 `border` "smallest", `transparent` true, both `component_kind` "standard": in the BOM again.
-10. New covering COV2 on B1 with `fill_color` 255: AreaColor=255.
-11. `length_unit` "in", `sheet_style` "A3": HarnessLengthUnit=3, SheetStyle=1, B1's length and manual flag
-    unchanged, lengths shown in inches. Then `length_unit` "mm" alone: key absent, sheet unchanged.
+8. Look of COV1 as `braiding`, `fill_color` 192, `border_color` 255, opaque: exactly RGB 192,0,0 with a bright
+   red border. **User**, wiring: the panel shows 5 mm on a crimp given `strip_length` 5.
 12. A custom sheet size (**user** sets it), then `sheet_style` "A3": UseCustomSheet absent, SheetStyle=1.
-13. B1 set 0.5 mm off its drawn length, `length_unit` "m": refused, B1 named, file date unchanged.
-    **User**, optional: metres in the GUI, move CP1, save: B1 takes the drawn length (proves D79).
+13. **User**, optional: metres in the GUI, move CP1, save: B1 takes the drawn length (proves D79).
 
 **P12, drawing edits (Q4).** Renamed scratch copy of a harness project whose `.HarDwf` has a connection
 table (CT), a wiring list (WL), a BOM table, two notes of 2 or more elements and a component view with a
