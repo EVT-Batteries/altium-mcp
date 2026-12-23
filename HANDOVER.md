@@ -30,7 +30,7 @@ anything.
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`), the only build on the current machine (26.7.1 is still in the registry, its folder gone); `ALTIUM_MCP_EXE` pins it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/`: 69 assemblies (clean copies of 12 in `src_clean/`, use them for the next diff); baseline `src/26.7.1/` holds five, 26.7 can no longer be decompiled here |
 | Coverage review | 2026-12-22, whole documentation and code: 427 capabilities examined, 90 covered; 15 defects found in the tools |
-| Feature plan | waves 1 (defects F1 - F15) and 2 (readers, out-of-date checks, multi-board trace, `get_kit_bom`, switched-off checks) and 3 (writers) merged, each package read by a second reader and **run live on scratch copies** (results: `docs/LIVE_TESTS_26_12.md`). In work: connection point parameters (L3), drawing sheets and layout-view callouts (D5), the defects the live tests found (FX1). Waiting: C5 and D6 (probe Q9 can crash Altium), D7 (needs a real `.MbDwf`), the second object of one name (W6). Branch `feat/harness-gaps`, State column in the plan |
+| Feature plan | waves 1 (defects F1 - F15) and 2 (readers, out-of-date checks, multi-board trace, `get_kit_bom`, switched-off checks) and 3 (writers) merged, each package read by a second reader and **run live on scratch copies** (results: `docs/LIVE_TESTS_26_12.md`). In work: P11d (cables edited without corners, a second object of one cable / shield / twist, length unit of a wiring diagram). Waiting: C5 and D6 (probe Q9 can crash Altium), D7 (needs a real `.MbDwf`), the second object of one name (W6). Branch `feat/harness-gaps`, State column in the plan |
 | Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (the tool now adds a default `.BomDoc` first, D21), the rest still fail or were not retried for a stated reason |
 | Branch | `feature/harness-support`, pushed 2026-12-22: contains the upstream v0.8.1 merge (accepted) and the feature plan. `sync/upstream-2026-12-21` is merged into it |
 | Upstream | v0.8.1 (`e4b2263`) merged: its 26.12 PcbLib fix, script host-access refusal, ERC suppression, `replace_component` and DbLib work taken as is; three conflicts merged by hand (D44, D45) |
@@ -43,7 +43,7 @@ anything.
 Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpers),
 `altium_install.py` (finding X2.EXE, its version), `harness_routing.py` (wire -> bundle routes), `bridge_transport.py` (launch / pump / auto),
 `harness_tools.py` (wiring + layout tools), `harness_drawing_tools.py` (Draftsman),
-`multiboard_tools.py`; readers and checks `harness_parser.py`, `harness_layout.py`,
+`multiboard_tools.py`; readers and checks `harness_parser.py`, `harness_layout.py`, `harness_layout_points.py` (connection points: parameters, shields), `harness_layout_keys.py` (keys a layout entry takes),
 `harness_flat_layout.py`, `harness_wire_side.py`, `harness_check.py`, `harness_drawing.py`, `draftsman_view.py`,
 `drawing_render.py`, `multiboard.py`, `multiboard_edit.py`, `csv_dblib.py`, `harness_connections.py`
 (which pins the wiring joins, parts of a connector), `harness_sync.py` (layout against wiring diagrams),

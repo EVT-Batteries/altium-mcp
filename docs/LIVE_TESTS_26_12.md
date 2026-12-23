@@ -34,10 +34,14 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | P6 steps 4, 5 (2026-12-23) | A gauge changed on one of two sheets: "Mismatched parameters in connected wire segments" with the wire on both sheets (after `relink`); strip length 1574803 read as 4.0 mm |
 | P9 step 1, P9b (2026-12-23) | `.PrjMbd` refused with the way to `get_multiboard_data`; kit BOM file written, not overwritten unless asked |
 | P13 (2026-12-23) | Original against edited scratch sheet: the wires, cable, no-connects and parameters changed since are listed, no other |
-| P11c (2026-12-23) | Parameters of a connection point set, changed, blanked, deleted, and kept through a move, a view render and an import; a new point with a parameter; a shield with a drain wire held by a point: in the file, routes equal to Altium's |
+| P11c (2026-12-23) | Parameters of a connection point set, changed, blanked, deleted, and kept through a move, a view render and an import; a new point with a parameter; a shield with a drain wire held by a point: in the file, routes equal to Altium's; not deleted while it holds the shield, released and taken again; an unknown key refused |
 | P10b (2026-12-23) | Violations with sheet, object and area; project, `.WirDoc` and `.LdrDoc` parameters added, changed (id kept) and removed, also the last one; check mode set and set back; withdrawn and wrong-group checks refused; parameter and mode of a `.PrjPcb`. Not run: a violation on a board schematic |
 | FX1 import and drawing checks (2026-12-23) | A stale wire description: `attempts` 2, `project_reloaded`, up to date; nothing to import: one attempt; unsaved project file: refused with the reason, the project stays open; drawing with a cable: no false difference, a wire taken out of the cable reported until the drawing is imported; a note moved to the exact place. Found and fixed: an explicit reload of an unsaved project hung on Altium's question |
 | P7 steps 2, 3 (2026-12-23) | Jumper 80 mm and back to the bundle length with its warning; a layout with a cable: `matches` true |
+| P2 steps 3, 7 (2026-12-23) | A connector without a view split over two points, then given its physical view: split kept after the reload. Two wires of a twist split over two points are reported as unrouted with that reason. One cable as two objects of one designator (placed by script): both linked, imported and routed, `matches` true |
+| P7 step 1 (2026-12-23) | Cable part, twist, crimp and a deleted connector: `out_of_date` lists exactly these and its three wires, the import does the same and removes its point, then up to date. A wired connector is not removed without its wires. Found: a cable named without corners went to 0, 0 (in work, P11d) |
+| P12b (2026-12-23) | Sheet added with its template, moved, removed; the last items guarded; callouts on a connector, bundle, covering, connection point and free point drawn on their objects, moved with the view, kept by an import; the callout of a deleted covering went with it; a BOM callout without line numbers refused |
+| Length unit of a wiring diagram | `SetState_LengthUnit(1)` on the wiring document: saved as `HarnessLengthUnit=1` |
 | P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. A two-part connector: one part turned and turned back with its 16 wires |
 | P3 (2026-12-23) | Callout, component view (`remapped_items`), connection table and a text in a new font copied from another drawing, rendered as in the source; a callout without its view refused |
 | P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. the same on a system of 5 PCB modules. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
@@ -51,13 +55,6 @@ RECORD 41 under the crimp, or under the pin (113).
 8. **User**: type a strip and a pull-off length in Altium on pin 2's crimp, on the empty pin 3 and on a
    no-connect; save. Expected in the file: integers (5 mm = 1968504). Then put T-2 into both pins:
    the same integers on the crimps.
-
-**P2, a split connector (Q2).** Layout with J1 (three wired pins or more, a physical view) on CP1, a
-second point CP2, bundles from both.
-
-3. `connectors=[{"designator": "J1", "view": "physical"}]` on a split connector without a view: same
-   split after the project reload.
-7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
 
 **P5, output jobs.** **User**: open the BOM of a folder container in Excel, run the container: refused,
 `locked_files` names it, Altium not called.
@@ -84,11 +81,6 @@ Closed-beta objects (150, 152) cannot be tested without a document that holds th
 
 **P7, layout drawing against its wiring diagrams.**
 
-1. On an up-to-date layout: change a cable part, a twist and one crimp in the .WirDoc, delete a
-   connector alone on its point, save. `get_harness_data(<LdrDoc>, fields=["out_of_date"])`:
-   `up_to_date` false, exactly these changes plus the wires of the deleted connector.
-   `import_harness_changes`: the same in `changes`, the point in `connection_points_removed`, then
-   `out_of_date.up_to_date` true.
 4. **User**: turn on `HarnessDesign.Embed3DModel`, save a layout with a physical view:
    `embedded_3d_models.count` above 0. Turn it off, then any `edit_harness_layout`: success, with the
    warning "dropped N of N".
