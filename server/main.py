@@ -3357,6 +3357,7 @@ async def build_schematic(ctx: Context, parts: list, wires: list = None,
 # its dict is returned under key.
 PRE_OUTPUT_JOB_HOOKS: list = []
 sys.modules.setdefault("main", sys.modules[__name__])
+import harness_compare  # noqa: F401
 import harness_drawing_tools  # noqa: F401
 import harness_tools  # noqa: F401
 import multiboard_tools  # noqa: F401

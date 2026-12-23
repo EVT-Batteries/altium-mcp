@@ -37,6 +37,7 @@ from harness_parser import (
     _text,
     _uid_list,
     component_kind,
+    document_parameters,
     extract_ole_records,
     sheet_graphics,
 )
@@ -1157,6 +1158,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         **{k: by_des(v) for k, v in synced_lists.items()},
         # Sheet graphics: notes, frames, pictures, texts and lines the sheet owns
         **graphics,
+        "document_parameters": document_parameters(records),
         "sheet": sheet_size(records),
         **document_settings(records),
     }

@@ -4184,7 +4184,9 @@ async def get_harness_data(
     colours (tcolor, tcolor_secondary, tcolor_tertiary, tcolor_border: Altium colour
     numbers). strip_length / pull_off_length ({raw, mm}; mm null when not a number) stand
     on a crimp, on the pin of an empty cavity or on a no-connect; unused_lengths are left
-    on the pin of a filled cavity. closed_beta_objects counts objects of Altium's
+    on the pin of a filled cavity. document_parameters (wiring diagram and layout
+    drawing) are the title block's (Title, Revision, DrawnBy, ...; those set); a
+    project gives project_parameters. closed_beta_objects counts objects of Altium's
     closed-beta features; those in lost_on_save disappear at any save (kept whatever
     fields asks for).
 

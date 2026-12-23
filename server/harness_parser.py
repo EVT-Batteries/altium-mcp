@@ -174,6 +174,19 @@ def component_kind(props: dict[str, str]) -> str:
     return COMPONENT_KIND_NAMES.get(kind, "standard")
 
 
+def document_parameters(records: list[dict[str, str]]) -> dict[str, str]:
+    """The document's parameters (title block: Title, Revision, DrawnBy, ...): the
+    parameter records without an owner. Those not set ("*") are left out."""
+    return {
+        props["Name"]: _text(props, "Text")
+        for props in records
+        if props.get("RECORD") in ("34", "41")
+        and "OwnerIndex" not in props
+        and props.get("Name")
+        and _text(props, "Text")
+    }
+
+
 def _uid_list(props: dict[str, str], count_key: str, item_key: str) -> list[str]:
     count = int(props.get(count_key, 0) or 0)
     return [
@@ -1203,6 +1216,7 @@ def parse_wirdoc_records(
         "pictures": graphics["pictures"],
         "lines": graphics["lines"],
         "net_labels": net_labels,
+        "document_parameters": document_parameters(records),
         "nets": [],
         "net_connections": {},
     }
@@ -1298,6 +1312,7 @@ def parse_prjhar(file_path: Path | str) -> dict[str, Any]:
 
     documents: list[dict[str, str]] = []
     parameters: dict[str, str] = {}
+    repeated: list[str] = []  # names listed twice (the last value is reported)
 
     for section in config.sections():
         if section.lower().startswith("document"):
@@ -1320,11 +1335,15 @@ def parse_prjhar(file_path: Path | str) -> dict[str, Any]:
             name = config.get(section, "Name", fallback="")
             val = config.get(section, "Value", fallback="")
             if name:
+                if name in parameters and name not in repeated:
+                    repeated.append(name)
                 parameters[name] = val
 
     return {
         "project_path": str(path.resolve()),
         "parameters": parameters,
+        "project_parameters": dict(parameters),
+        **({"repeated_project_parameters": repeated} if repeated else {}),
         "documents": documents,
         "document_count": len(documents),
     }

@@ -414,6 +414,10 @@
       "description": "Check that the wires each bundle of a harness layout drawing carries in get_harness_data are the wires Altium itself routes through it (read-only)"
     },
     {
+      "name": "compare_harness_versions",
+      "description": "Compare two versions of a harness (two files or a git revision): changed objects, connections made, broken and moved, parameters (read-only, saved files)"
+    },
+    {
       "name": "import_harness_changes",
       "description": "Run Altium's Import Changes for harness layout drawings (.LdrDoc) and Draftsman harness drawings (.HarDwf), or both from a .PrjHar"
     },
