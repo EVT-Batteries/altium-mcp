@@ -77,6 +77,7 @@ from harness_parser import (
     parse_wirdoc,
     sheet_template_file,
 )
+from harness_placement import PlacementPlan, existing_taps_need_reload, pin_shift, turns
 from harness_termination import PARAMETERS as LENGTH_KEYS
 from harness_termination import LengthPlan, SheetInCall
 from harness_units import harness_data_to_mils
@@ -673,12 +674,14 @@ def _dragged_wires(
     shift_by_pin, shift_by_hot = _pin_shifts(doc, moves)
     if not shift_by_pin:
         return [], []
-    names = [w["designator"] for w in doc.get("wires", [])]
+    # the script finds wires by name whatever the case
+    skip = {name.upper() for name in skip}
+    names = [w["designator"].upper() for w in doc.get("wires", [])]
     reroutes: list[dict] = []
     ambiguous: list[str] = []
     for w in doc.get("wires", []):
         pts = w.get("points") or []
-        if len(pts) < 4 or w["designator"] in skip:
+        if len(pts) < 4 or w["designator"].upper() in skip:
             continue
         ends = []
         for i, uid_key in ((0, "end_vertex1_conn_uid"), (len(pts) - 2, "end_vertex2_conn_uid")):
@@ -687,7 +690,7 @@ def _dragged_wires(
                 ends.append((i, shift))
         if not ends:
             continue
-        if names.count(w["designator"]) > 1:
+        if names.count(w["designator"].upper()) > 1:
             ambiguous.append(w["designator"])
             continue
         mils = [round(v * 10) for v in pts]
@@ -718,7 +721,7 @@ def _dragged_no_connects(doc: dict[str, Any], moves: list[dict]) -> list[tuple[s
 def _pin_shifts(
     doc: dict[str, Any], moves: list[dict]
 ) -> tuple[dict[str, tuple[float, float]], dict[tuple[float, float], tuple[float, float]]]:
-    """The (dx, dy) mils each pin of a moved connector moves by, keyed by the
+    """The (dx, dy) mils each pin of a moved or turned connector moves by, keyed by the
     pin's unique id and by its hot end (DXP units, as parse_wirdoc gives
     them). Entries with "drag_wires": False are left out."""
     shift_by_pin: dict[str, tuple[float, float]] = {}
@@ -734,11 +737,10 @@ def _pin_shifts(
         if not parts:
             continue
         part = parts[0]  # as the script: the first part found without "part"
-        dx = int(move.get("x", 0)) - part["location"]["x"] * 10
-        dy = int(move.get("y", 0)) - part["location"]["y"] * 10
-        if not dx and not dy:
-            continue
         for pin in part.get("pins", []):
+            dx, dy = pin_shift(part, move, pin["hot_end"])
+            if not dx and not dy:
+                continue
             shift_by_pin[pin["unique_id"]] = (dx, dy)
             shift_by_hot[(pin["hot_end"]["x"], pin["hot_end"]["y"])] = (dx, dy)
     return shift_by_pin, shift_by_hot
@@ -812,9 +814,10 @@ async def add_harness_wiring(
     move_objects: list | None = None,
     allow_closed_beta_loss: bool = False,
     termination_lengths: list | None = None,
+    taps: list | None = None,
 ) -> str:
     """
-    Add, update or remove connectors, wires, splices, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
+    Add, update or remove connectors, wires, splices, taps, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
 
     document_path is required: the target is always named explicitly, matched by full path,
     and saved to disk afterwards.
@@ -864,6 +867,17 @@ async def add_harness_wiring(
             [
                 {"designator": "SP1", "x": 7800, "y": 13300}
             ]
+        taps (list): Taps: a branch joined to a wire that runs on uncut, e.g.
+            [{"designator": "SP2", "on": [3200, 2000], "branch": "down"}]
+            on is the point on the through wire and branch the side the branch leaves on
+            (left, right, up, down). The tap stands beside the wire: the branch wire must
+            end 100 mils from on, on that side (here at 3200, 1900: "branch_end_mils" in the
+            result). Or give that end as x, y with orientation (0-3 or degrees: the
+            direction from it to the through wire). Refused, with nothing written, unless
+            exactly one wire of the sheet or the call passes on (not its end or a corner).
+            The sheet is reloaded, as Altium finds the through wire only then (and again
+            whenever a call changes wires on a sheet with taps); "taps" gives the through
+            and branch wires of the saved file.
         no_connects (list): List of no-connect dicts, e.g.:
             [
                 {"x": 16700, "y": 8100, "name": "NC1", "show_name": False}
@@ -932,6 +946,12 @@ async def add_harness_wiring(
             Altium links every wire the rectangle crosses or touches. A twist (or shield)
             with the designator of an existing one is moved / resized to the new rectangle;
             sending the rectangle of an existing one with a new designator re-annotates it.
+            Twists and shields take "parameters" (e.g. {"Twists per Unit Length": "33"}; one
+            that exists is updated), "part_number" and "source_library", shields also
+            "component_kind" (as wires). To change only these, leave the corners out and
+            name the designator, or the "unique_id" (get_harness_data) where several share
+            it: the mark then keeps its place. The saved values are compared ("twist_data",
+            "shield_data").
         shields (list): Shields, a rectangle across the shielded wires, e.g.
             [{"x1": 13800, "y1": 7700, "x2": 14300, "y2": 8700, "style": "with_connection",
               "rotation": 0, "designator": "SH1"}]
@@ -1062,6 +1082,13 @@ async def add_harness_wiring(
             removes that wire, or the entry has "drag_wires": False (the ends then stay
             off the pins). The result lists them under "wires_dragged". No-connects on
             its pins move with it the same way ("no_connects_dragged": their count).
+            "orientation" (0-3 or 0/90/180/270 degrees, counter-clockwise) and "mirror"
+            (True / False) turn a placed connector about its location; they are what it has
+            afterwards, not a step. x, y may then be left out. Pins keep their unique ids,
+            and wires and no-connects follow as above: end segments are likely to turn
+            diagonal, so re-route them ("connectors_turned" gives the new pin ends).
+            "off_pins" names each wire and no-connect that is no longer on its pin; success
+            is false when one should have followed.
         component_updates (list): Parameters to upsert on placed connectors/components, and
             names of parameters to delete from them, e.g.:
             [{"designator": "P1", "parameters": {"Max Operating Temperature": "105°C"},
@@ -1069,7 +1096,9 @@ async def add_harness_wiring(
             "show_comment" / "show_designator" (True / False) show or hide the placed
             connector's Comment / Designator text, on every part of a multi-part
             connector, e.g. [{"designator": "X1", "show_comment": False}]
-            ("texts_shown_or_hidden" counts them).
+            ("texts_shown_or_hidden" counts them). "component_kind" sets the connector's
+            type (as wires, e.g. "standard_no_bom" leaves it out of the BOM), on every
+            part; "component_kinds" gives the saved ones.
         clear_existing (bool, optional): If True, removes existing harness wires, splices,
             and harness no-connects (only those) before adding new ones. Defaults to False.
         sheet_style (str, optional): Change the sheet size, e.g. "D" or "A3". Left unchanged
@@ -1109,6 +1138,7 @@ async def add_harness_wiring(
     if refusal := _closed_beta_refusal(document_path, allow_closed_beta_loss):
         return refusal
 
+    placement = PlacementPlan(document_path, _component_kind, _part_id)
     lines = [_spec_line("DOCUMENT", Path(document_path).resolve())]
     if clear_existing:
         lines.append("CLEAR_EXISTING")
@@ -1159,8 +1189,15 @@ async def add_harness_wiring(
         lines.extend(_remove_object_lines(remove_objects, document_path))
         lines.extend(_copy_object_lines(copy_objects))
         lines.extend(_new_connector_lines(new_connectors, document_path))
-        for c in connectors or []:
+        rewired = {str(w.get("designator", "")).strip() for w in [*(wires or []), *(reroutes or [])]}
+        connectors = placement.connector_moves(
+            connectors or [], [_spec_fields(line) for line in lines], rewired
+        )
+        for c in connectors:
             part = c.get("part")
+            if turns(c):  # with its move
+                lines.append(_spec_line(*placement.turn_record(c)))
+                continue
             lines.append(
                 _spec_line(
                     "CONNECTOR",
@@ -1264,6 +1301,12 @@ async def add_harness_wiring(
                 *pts,
             )
         )
+
+    try:  # after every record that places, moves or removes a wire or splice
+        tap_records = placement.tap_records(taps or [], [_spec_fields(line) for line in lines])
+    except ValueError as e:
+        return json.dumps({"success": False, "error": str(e)})
+    lines.extend(_spec_line(*r) for r in tap_records)
 
     lengths = LengthPlan()
     for i, nc in enumerate(no_connects or []):
@@ -1413,15 +1456,24 @@ async def add_harness_wiring(
         else:
             lines.append(_spec_line("ASSOCPART", owner, *_part_fields(ap)))
 
-    for t in twists or []:
+    try:
+        so_far = [_spec_fields(line) for line in lines]
+        placed_twists, twist_data = placement.areas("twist", twists or [], so_far)
+        placed_shields, shield_data = placement.areas("shield", shields or [], so_far)
+    except ValueError as e:
+        return json.dumps({"success": False, "error": str(e)})
+    # from here on only those with a rectangle
+    twists, shields = [t for t, _ in placed_twists], [sh for sh, _ in placed_shields]
+    for t, records in placed_twists:
         lines.append(
             _spec_line(
                 "TWIST", *_rect(t), _rotation(t), str(t.get("designator", "")).strip()
             )
         )
         lines.extend(_keep_aspect_line(t))
+        lines.extend(_spec_line(*r) for r in records)
 
-    for sh in shields or []:
+    for sh, records in placed_shields:
         style = sh.get("style", 0)
         if not isinstance(style, int):
             style = SHIELD_STYLES.get(str(style).strip().lower())
@@ -1443,6 +1495,8 @@ async def add_harness_wiring(
             )
         )
         lines.extend(_keep_aspect_line(sh))
+        lines.extend(_spec_line(*r) for r in records)
+    lines.extend(_spec_line(*r) for r in twist_data + shield_data)
 
     for cb in cables or []:
         fields = [
@@ -1500,6 +1554,21 @@ async def add_harness_wiring(
     if relink:
         lines.append("RELINK")
 
+    if any(cu.get("component_kind") is not None for cu in component_updates or []):
+        try:
+            sheet = SheetInCall(
+                placement.sheet,
+                designator_updates or [],
+                [_spec_fields(line)[1:] for line in lines if line.startswith("REMOVE|")],
+                clear_existing,
+            )
+            names = {str(c.get("designator", "")).strip().upper() for c in new_connectors or []}
+            kind_records = placement.kind_records(
+                component_updates, sheet.connectors, names, bool(copy_objects)
+            )
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
+        lines.extend(_spec_line(*r) for r in kind_records)
     for cu in component_updates or []:
         c_des = str(cu.get("designator", "")).strip()
         for pk, pv in _param_pairs(cu.get("parameters")):
@@ -1513,6 +1582,12 @@ async def add_harness_wiring(
                 hide = "0" if cu[key] else "1"
                 lines.append(_spec_line("COMP_TEXTVIS", c_des, text, hide))
     lines.extend(_spec_line(*r) for r in lengths.records_after())
+    if "RELINK" not in lines and not taps:
+        try:
+            if existing_taps_need_reload(placement, [_spec_fields(line) for line in lines]):
+                lines.append("RELINK")
+        except ValueError as e:
+            logger.warning(f"taps of the sheet not checked: {e}")
 
     too_old = altium_too_old({line.split("|", 1)[0] for line in lines})
     if too_old:
@@ -1555,6 +1630,8 @@ async def add_harness_wiring(
         _check_sheet_template(result, document_path, template_path, sheet_style)
     if isinstance(result, dict) and result.get("saved") and lengths.asked():
         _check_termination_lengths(result, document_path, lengths)
+    if isinstance(result, dict) and result.get("saved") and placement.asked():
+        _check_placement(result, placement)
     if isinstance(result, dict) and dragged_ncs:
         result["no_connects_dragged"] = len(dragged_ncs)
     if isinstance(result, dict) and (dragged or not_dragged):
@@ -1576,6 +1653,22 @@ def _check_termination_lengths(result: dict, document_path: str, lengths: Length
         read, wrong = {}, ["termination_lengths"]
         warnings = [f"could not read the lengths back from the saved sheet: {e}"]
     result["termination_lengths"] = read
+    if wrong:
+        result["success"] = False
+        result.setdefault("not_found", []).extend(wrong)
+    if warnings:
+        result.setdefault("warnings", []).extend(warnings)
+
+
+def _check_placement(result: dict, placement: PlacementPlan) -> None:
+    """Report the taps, turned connectors, component types and twist / shield data
+    the saved sheet has; fail when one is not as asked."""
+    try:
+        read, wrong, warnings = placement.check()
+    except (OSError, ValueError, KeyError) as e:
+        read, wrong = {}, ["saved_sheet"]
+        warnings = [f"could not read the changes back from the saved sheet: {e}"]
+    result.update(read)
     if wrong:
         result["success"] = False
         result.setdefault("not_found", []).extend(wrong)
@@ -4175,6 +4268,8 @@ async def get_harness_data(
     rectangles x1/y1/x2/y2 with the wires they link; a shield with connection
     (style 1) also gives its pin and drain_wires. Wire breaks give the wire they sit on;
     wires with the same designator on other sheets of the project are one connection.
+    Connectors give their orientation (0-3, quarter turns counter-clockwise), mirrored and
+    component_kind; twists and shields their part_number, source_library and parameters.
     Each pin's connection is the same text on all pins the wiring joins; its net is a
     label: on a wire without a name the wire's designator (net_unnamed).
     A splice with style "tap" sits on through_wire and joins branch_wires to it: one net,

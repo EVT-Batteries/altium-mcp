@@ -882,6 +882,106 @@ begin
     Doc.SchIterator_Destroy(Iter);
 end;
 
+// Place the tap of P11TAP|<Designator>|<x>|<y>|<orientation 0-3>: a splice (83)
+// of style 1 whose location is the end of its branch; the wire through it passes
+// 100 mils from there in the direction of the orientation (0 +X, 1 +Y, 2 -X,
+// 3 -Y). Altium links that wire only when it loads the document.
+function P11PlaceTap(Doc: ISch_Document; Rec: String): Boolean;
+var
+    Obj  : ISch_GraphicalObject;
+    X, Y : Integer;
+begin
+    Result := False;
+    Obj := SchServer.SchObjectFactory(83, 1);
+    if (Obj = nil) then Exit;
+    X := StrToInt(SpecField(Rec, 2));
+    Y := StrToInt(SpecField(Rec, 3));
+    Obj.SetState_Style(1);
+    Obj.Orientation := StrToInt(SpecField(Rec, 4));
+    Obj.Location := Point(MilsToCoord(X), MilsToCoord(Y));
+    if (Obj.Designator <> nil) then
+    begin
+        Obj.Designator.Text := SpecField(Rec, 1);
+        Obj.Designator.Location := Point(MilsToCoord(X + 20), MilsToCoord(Y + 20));
+    end;
+    Doc.RegisterSchObjectInContainer(Obj);
+    SchServer.RobotManager.SendMessage(Doc.I_ObjectAddress, c_BroadCast,
+        SCHM_PrimitiveRegistration, Obj.I_ObjectAddress);
+    Result := True;
+end;
+
+// The harness connector (81, never a schematic part of the same name) with
+// UniqueId Uid, or for Uid '' the first one with designator Des; nil if none.
+function P11FindConnector(Doc: ISch_Document; Uid, Des: String): ISch_GraphicalObject;
+var
+    Iter : ISch_Iterator;
+    Obj  : ISch_GraphicalObject;
+begin
+    Result := nil;
+    if (Uid <> '') then
+    begin
+        Obj := FindHarnessObjectByUid(Doc, Uid);
+        if (Obj <> nil) then
+            if (Obj.ObjectId = 81) then
+                Result := Obj;
+        Exit;
+    end;
+    if (Des = '') then Exit;
+    Iter := Doc.SchIterator_Create;
+    Iter.AddFilter_ObjectSet(MkSet(81));
+    Obj := Iter.FirstSchObject;
+    while (Obj <> nil) do
+    begin
+        if (AnsiUpperCase(PlacedDesignator(Obj)) = AnsiUpperCase(Des)) then
+        begin
+            Result := Obj;
+            Break;
+        end;
+        Obj := Iter.NextSchObject;
+    end;
+    Doc.SchIterator_Destroy(Iter);
+end;
+
+// Turn Conn about its location to Orient (0-3) and mirror it or not (Flip '1' /
+// '0'); an empty text keeps what it has. Mirror is the editor's X key and moves
+// the pins; IsMirrored alone only changes the flag.
+procedure P11TurnConnector(Conn: ISch_Component; Orient, Flip: String);
+begin
+    SchServer.RobotManager.SendMessage(Conn.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+    if (Orient <> '') then
+        Conn.Orientation := StrToInt(Orient);
+    if (Flip <> '') then
+        if ((Flip = '1') <> Conn.IsMirrored) then
+            Conn.Mirror(Conn.Location);
+    SchServer.RobotManager.SendMessage(Conn.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+    Conn.GraphicallyInvalidate;
+end;
+
+// Component type (TComponentKind) of a placed connector part.
+procedure P11SetConnectorKind(Conn: ISch_Component; KindId: Integer);
+begin
+    SchServer.RobotManager.SendMessage(Conn.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+    Conn.ComponentKind := KindId;
+    SchServer.RobotManager.SendMessage(Conn.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+    Conn.GraphicallyInvalidate;
+end;
+
+// Component type (a shield's only), library part and parameters of a twist or
+// shield, from P11AREA|<type>|<part number>|<library>[|Name|Value...] ('' keeps).
+procedure P11SetAreaData(Area: ISch_GraphicalObject; Rec: String);
+begin
+    SchServer.RobotManager.SendMessage(Area.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+    if (SpecField(Rec, 2) <> '') then
+        Area.SetState_ComponentKind(StrToInt(SpecField(Rec, 2)));
+    if (SpecField(Rec, 3) <> '') then
+        Area.DesignItemId := SpecField(Rec, 3);
+    if (SpecField(Rec, 4) <> '') then
+        Area.SourceLibraryName := SpecField(Rec, 4);
+    SchServer.RobotManager.SendMessage(Area.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+    ApplySpecParameters(Area, Rec, 5);
+    Area.GraphicallyInvalidate;
+end;
+
 // A fresh UniqueId in the 8-letter form Altium gives new objects.
 function NewSchUniqueId: String;
 var
@@ -2882,6 +2982,77 @@ begin
                     else
                         P11SetLength(Obj, SpecField(Rec, 5), SpecField(Rec, 6));
                 end;
+            end
+            else if (Kind = 'P11TAP') then
+            begin
+                // P11TAP|<Designator>|<x>|<y>|<orientation 0-3>; the sheet is always
+                // reloaded after it, which links the wire through the tap
+                if P11PlaceTap(TargetDoc, Rec) then
+                begin
+                    GeoChanged := True;
+                    ForceReload := True;
+                end
+                else
+                    Misses.Add('tap:' + SpecField(Rec, 1));
+            end
+            else if (Kind = 'P11TURN') then
+            begin
+                // P11TURN|<unique id>|<orientation 0-3>|<mirrored 1/0>|<x_mils>|<y_mils>
+                // ('' leaves that as it is)
+                Obj := P11FindConnector(TargetDoc, SpecField(Rec, 1), '');
+                if (Obj = nil) then
+                    Misses.Add('connector:' + SpecField(Rec, 1))
+                else
+                begin
+                    if (SpecField(Rec, 4) <> '') then
+                    begin
+                        SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                        Obj.MoveByXY(MilsToCoord(StrToInt(SpecField(Rec, 4))) - Obj.Location.X, MilsToCoord(StrToInt(SpecField(Rec, 5))) - Obj.Location.Y);
+                        SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+                        MovedCount := MovedCount + 1;
+                    end;
+                    P11TurnConnector(Obj, SpecField(Rec, 2), SpecField(Rec, 3));
+                    GeoChanged := True;
+                end;
+            end
+            else if (Kind = 'P11CONNKIND') then
+            begin
+                // P11CONNKIND|<unique id>|<TComponentKind>: that part; or
+                // P11CONNKIND||<TComponentKind>|<Designator>: every part of a connector
+                // placed or copied by this call
+                ConnDes := SpecField(Rec, 3);
+                Obj := P11FindConnector(TargetDoc, SpecField(Rec, 1), ConnDes);
+                if (Obj = nil) then
+                    Misses.Add('connector:' + SpecField(Rec, 1) + ConnDes)
+                else
+                begin
+                    P11SetConnectorKind(Obj, StrToInt(SpecField(Rec, 2)));
+                    if (ConnDes <> '') then
+                    begin
+                        Sibs := SiblingParts(TargetDoc, Obj, ConnDes);
+                        for j := 0 to Sibs.Count - 1 do
+                        begin
+                            Prim := Sibs[j];
+                            P11SetConnectorKind(Prim, StrToInt(SpecField(Rec, 2)));
+                        end;
+                        Sibs.Free;
+                    end;
+                end;
+            end
+            else if (Kind = 'P11AREA') then
+            begin
+                // P11AREA|<unique id>|<TComponentKind>|<part number>|<library>[|Name|Value...]:
+                // data of a twist or shield; '' = the one of the record before
+                Obj := LastRectObj;
+                if (SpecField(Rec, 1) <> '') then
+                    Obj := FindSheetObjectByUid(TargetDoc, SpecField(Rec, 1));
+                if (Obj <> nil) then
+                    if (Obj.ObjectId <> 92) and (Obj.ObjectId <> 93) then
+                        Obj := nil;
+                if (Obj <> nil) then
+                    P11SetAreaData(Obj, Rec)
+                else
+                    Misses.Add('area_data:' + SpecField(Rec, 1));
             end;
         end;
 

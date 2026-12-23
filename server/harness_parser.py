@@ -606,19 +606,16 @@ def parse_wirdoc_records(
                 # "KeepAspect=T" in the file is an unlocked aspect ratio
                 "keep_aspect": str(props.get("KeepAspect", "")).upper() not in ("T", "TRUE"),
             }
+            obj["part_number"] = _text(props, "DesignItemId")
+            obj["source_library"] = _text(props, "SourceLibraryName")
             if rtype == "117":
                 obj["style"] = int(props.get("Style", 0) or 0)
-                obj["part_number"] = _text(props, "DesignItemId")
-                obj["source_library"] = _text(props, "SourceLibraryName")
                 obj["drain_wire_uids"] = _uid_list(
                     props, "ConnectedPinWiresUniqueIdsCount", "ConnectedPinWireUniqueId"
                 )
             if rtype in ("117", "123"):
                 obj["comment"] = ""
                 obj["component_kind"] = component_kind(props)
-            if rtype == "123":
-                obj["part_number"] = _text(props, "DesignItemId")
-                obj["source_library"] = _text(props, "SourceLibraryName")
             rect_objects[idx] = obj
         elif rtype == "130":  # Wire break (cross-sheet connector)
             wire_breaks.append(
@@ -648,13 +645,16 @@ def parse_wirdoc_records(
                     "x": _coord(props, "Location.X"),
                     "y": _coord(props, "Location.Y"),
                 },
+                # quarter turns counter-clockwise about the location, then flipped
+                # left to right when mirrored
+                "orientation": int(props.get("Orientation", 0) or 0),
+                "mirrored": props.get("IsMirrored") == "T",
                 "unique_id": props.get("UniqueID", ""),
                 # Each part of a multi-part connector is its own object with
                 # all pins; only those of its current part are drawn on it
                 "current_part_id": int(props.get("CurrentPartId", 1) or 1),
                 "part_count": max(1, int(props.get("PartCount", 2) or 2) - 1),
                 "design_item_id": _text(props, "DesignItemId"),
-                "source_library": _text(props, "SourceLibraryName"),
                 "source_table": _text(props, "DatabaseTableName"),
                 "component_kind": component_kind(props),
                 "pins": [],

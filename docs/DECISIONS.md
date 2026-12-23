@@ -776,6 +776,15 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D90 Altium's loader as a second reader (P14)**: `check_with_altium` and every
   `edit_multiboard_schematic` compare blocks, entries and connections with it; a difference is reported
   and never undoes an edit. An empty document in Altium means that it cannot load the file: do not save it.
+- **D91 A tap has exactly one through wire (P11b)**: the call is refused, nothing written, unless one wire
+  runs on past the point; with several Altium takes the first in the file. A sheet with taps is reloaded
+  whenever a call changes its wires (undo history lost): Altium links the through wire only on load.
+- **D92 Orientation and mirror of a placed connector are states, not steps (P11b)**: wires and no-connects
+  follow by default; `drag_wires: false` leaves them and names them in `off_pins`. Mirrored with
+  `Mirror(Location)`: setting `IsMirrored` turns only the flag, per the decompiled code.
+- **D93 Twists and shields without corners keep their place (P11b)**: only data is written, found by unique
+  id. A shared designator is refused unless `unique_id` is given. A repeated designator still moves the
+  existing mark, so a second object of one name is not placed (open: it needs an API decision).
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

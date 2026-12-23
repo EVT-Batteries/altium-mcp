@@ -26,6 +26,8 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
 | Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
 | P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
+| P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. Not run: a two-part connector |
+| P3 (2026-12-23) | Callout, component view (`remapped_items`), connection table and a text in a new font copied from another drawing, rendered as in the source; a callout without its view refused |
 | P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
 
 ## Wave 1
@@ -45,15 +47,6 @@ second point CP2, bundles from both.
    split after the project reload.
 6. The split of one pin (`"pins": {"J1": ["3"]}` on CP2) and `rerender_views=["J1"]` on a two-part connector with equal designators ("1:1", "2:1").
 7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
-
-**P3, drawing items copied between drawings (Q4).** Two scratch copies of one drawing on the same
-scratch layout: A (source), B (target).
-
-1. In B delete a callout, keep its view; `copy_item` it from A: `new_item_id`, `remapped_items` when
-   the view ids differ. `get_harness_drawing_data(B)`: right `target_item`, no new issue.
-2. Change a line and a font style in B, copy a connection table and a text from A:
-   `remapped_styles`; open B in Altium and render: same look as in A, no load error.
-3. The callout to a page without its view: refused, B unchanged.
 
 **P5, output jobs (Q12).** OutJob with container Reports (generated files, folder Rep, one BOM) and
 Docs (PDF, folder Rep2, file d.PDF).

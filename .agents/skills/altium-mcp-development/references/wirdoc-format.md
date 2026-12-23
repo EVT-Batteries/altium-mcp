@@ -20,7 +20,7 @@ the API. Read this before treating something odd in a file as a bug.
 | 34 / 41 | eParameter | designator / other parameter; `Name`, `Text`, `OwnerIndex` |
 | 106 | 81 | harness connector **or** a cavity component (see ownership) |
 | 107 | 82 | harness wire: `LocationCount`, `X1..Xn`/`Y1..Yn`, `EndVertex1/2ConnectedObjectUniqueID`, `DesignItemId`, `SourceLibraryName`, `Color` |
-| 108 | 83 | harness splice |
+| 108 | 83 | harness splice; `Style=1` = a tap: `Location` is the branch end, the through wire passes 100 mils away along `Orientation`, not at its end or a corner, and is linked only on load |
 | 113 | 88 | connector pin: `Location`, `PinLength`, `PinConglomerate & 3` = orientation |
 | 117 | 92 | harness shield (rectangle) |
 | 118 | 93 | harness twist (rectangle) |

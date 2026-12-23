@@ -45,9 +45,12 @@ def test_first_part_without_part_keeps_labels():
 def test_skipped_opted_out_and_ambiguous_wires():
     move = [{"designator": "P1", "x": 1000, "y": 1100}]
     assert _dragged_wires(_doc(), move, {"W1"}) == ([], [])
+    assert _dragged_wires(_doc(), move, {"w1"}) == ([], [])  # as the script finds them
     assert _dragged_wires(_doc(), [{**move[0], "drag_wires": False}], set()) == ([], [])
     doc = _doc()
     doc["wires"].append({"designator": "W1", "points": [0, 0, 5, 5]})
+    assert _dragged_wires(doc, move, set()) == ([], ["W1"])
+    doc["wires"][-1]["designator"] = "w1"
     assert _dragged_wires(doc, move, set()) == ([], ["W1"])
 
 

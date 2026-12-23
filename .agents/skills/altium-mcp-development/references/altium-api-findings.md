@@ -6,6 +6,8 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 `§7` the module map in `HANDOVER.md`. Add new findings under the matching heading.
 
 ## General
+- **Turning a placed harness connector** (live 2026-12-23): `Orientation :=` and `Mirror(Location)` between
+  `SCHM_BeginModify` / `EndModify`; pin ids stay, wires do not follow. `IsMirrored :=` sets only the flag.
 - **Multi-board schematic (26.12, live 2026-12-23).** `SystemDesignServer` is nil until a `.MbsDoc` was
   opened in the session; then `GetDocumentDataByPath` gives blocks, entries and connections. `ExportToPdf`
   and `ExportToSvg` act on the current view, without a dialog.

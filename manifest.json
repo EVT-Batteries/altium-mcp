@@ -383,7 +383,7 @@
     },
     {
       "name": "add_harness_wiring",
-      "description": "Add or update wires, splices, no-connects, text, cavity parts, associated parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc); moves existing wires in place"
+      "description": "Add or update wires, splices, no-connects, text, cavity parts, associated parts, taps, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc); moves existing wires in place, turns and mirrors placed connectors"
     },
     {
       "name": "check_harness_wiring",

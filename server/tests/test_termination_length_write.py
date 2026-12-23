@@ -344,12 +344,12 @@ class WithoutLengths(LengthTestCase):
         ])
 
     def test_the_script_runs_its_old_lines(self):
-        """The new record is the last branch of the chain, and nothing outside
-        it calls the new functions."""
+        """The new records are the last branches of the chain, and nothing outside
+        them calls the new functions."""
         code = UNIT_PAS.read_bytes().decode("latin-1")
         self.assertNotIn("\n", code.replace("\r\n", ""))
         kinds = re.findall(r"if \(Kind = '(\w+)'\)", code)
-        self.assertEqual(kinds[-1], "P11LENGTH")
+        self.assertEqual(kinds[-5:], ["P11LENGTH", "P11TAP", "P11TURN", "P11CONNKIND", "P11AREA"])
         self.assertEqual(kinds.count("P11LENGTH"), 1)
         main = code[code.index("function ExecuteAddHarnessWiring"):]
         branch = main.index("(Kind = 'P11LENGTH')")
