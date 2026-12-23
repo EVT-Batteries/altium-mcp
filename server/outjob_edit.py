@@ -463,8 +463,11 @@ class OutJob:
         if timestamp_folder is not None:
             self.set(GENERATED, f"TimestampFolder{m}", "1" if _bool("timestamp_folder", timestamp_folder) else "0")
         if name_files_by_output is not None:
-            self.set(GENERATED, f"UseOutputName{m}",
-                     "1" if _bool("name_files_by_output", name_files_by_output) else "0")
+            by_output = _bool("name_files_by_output", name_files_by_output)
+            self.set(GENERATED, f"UseOutputName{m}", "1" if by_output else "0")
+            # Altium takes a custom file name first, while this flag is off
+            if by_output and self.get(PUBLISH, f"OutputFileNameMulti{m}", ""):
+                self.set(PUBLISH, f"UseOutputNameForMulti{m}", "1")
         if subfolder is not None:
             value = SUBFOLDERS[_choice("subfolder", subfolder, SUBFOLDERS)]
             if pdf and self.get(PUBLISH, f"PublishMethod{m}") != "1":
@@ -474,12 +477,20 @@ class OutJob:
             self.set(PUBLISH, f"OutputPathOutputerValue{m}", "")
             self.set(PUBLISH, f"OutputFilePath{m}", "")
             self.set(GENERATED, f"RelativeOutputPath{m}", "")
+        was_managed = self.get(PUBLISH, f"ReleaseManaged{m}", "0") == "1"
         if release_managed is not None:
             managed = _bool("release_managed", release_managed)
             base = self.get(PUBLISH, f"OutputBasePath{m}", "")
             if managed and os.path.isabs(base):
                 raise OutJobError(f"{c['name']!r} writes to an absolute path: it cannot be release managed")
             self.set(PUBLISH, f"ReleaseManaged{m}", "1" if managed else "0")
+        if timestamp_folder and os.path.isabs(self.get(PUBLISH, f"OutputBasePath{m}", "")):
+            raise OutJobError(f"{c['name']!r} writes to an absolute path: Altium gives that no time stamp")
+        if files and (timestamp_folder or (release_managed and not was_managed)) \
+                and self.get(GENERATED, f"TimestampFolder{m}", "0") == "1" \
+                and self.get(PUBLISH, f"ReleaseManaged{m}", "0") == "1":
+            raise OutJobError(f"{c['name']!r} is release managed: Altium then ignores timestamp_folder. Give "
+                              "timestamp_folder true with release_managed false, or timestamp_folder false")
 
     def container_order(self, m: int) -> List[dict]:
         """The outputs in container m, in the order they run (the page order)."""

@@ -15,6 +15,9 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 - **Multi-board schematic (26.12, live 2026-12-23).** `SystemDesignServer` is nil until a `.MbsDoc` was
   opened in the session; then `GetDocumentDataByPath` gives blocks, entries and connections. `ExportToPdf`
   and `ExportToSvg` act on the current view, without a dialog.
+- **Folder container options** (decompiled and live 2026-12-23): `TimestampFolder` counts only while
+  `ReleaseManaged` is 0 (folder `<base path> <date> <time>`); the file name is `OutputFileNameMulti` while
+  `UseOutputNameForMulti` is 0 and it is not empty, else the output's name with `UseOutputName` 1.
 - **An `.OutJob` without a byte order mark is ANSI** (live 2026-12-23); its status report lists only the
   last output of a run.
 - **One Altium operation at a time.** Recovery is automatic; if a result still says

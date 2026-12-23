@@ -124,7 +124,9 @@ def _container_summary(job, m: int, kind: str) -> dict:
         out["pdf_a"] = next((k for k, v in outjob_edit.PDF_A.items() if v == compliance), compliance)
     else:
         out["timestamp_folder"] = get("TimestampFolder", outjob_edit.GENERATED) == "1"
-        out["name_files_by_output"] = get("UseOutputName", outjob_edit.GENERATED) == "1"
+        # an active custom file name goes first
+        custom = get("UseOutputNameForMulti") == "0" and get("OutputFileNameMulti")
+        out["name_files_by_output"] = get("UseOutputName", outjob_edit.GENERATED) == "1" and not custom
     return out
 
 

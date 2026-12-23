@@ -9486,8 +9486,12 @@ async def edit_outjob(ctx: Context, outjob_path: str, operations: list, dry_run:
                           Both ops also take, for PDF containers,
                           [one_file_per_output] and [pdf_a] ("off", "1b",
                           "1a", "2b", "2u", "2a", "3b", "3u", "3a"); for
-                          folder containers, [timestamp_folder] and
-                          [name_files_by_output]; for both, [release_managed]
+                          folder containers, [timestamp_folder] (only with
+                          release managed off and a relative path; folder and
+                          subfolder lie inside "<base path> <date> <time>")
+                          and [name_files_by_output] (true switches a custom
+                          file name off); for both,
+                          [release_managed]
                           and [subfolder] ("none", "output_name",
                           "output_type"; a PDF needs one_file_per_output).
       remove_container    name

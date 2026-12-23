@@ -144,7 +144,7 @@ continues from it.
 | 3 | P12 | write half of D2, D4; D5, D6, D7 | `harness_drawing*.py`, `draftsman_live.py` | Opus | Q4, Q9, Q12 | merged `7254295` (offline part), live open; D6, D5 sheets, D5 callouts on a layout view and D7 render, import and edit blocked on Q4, Q9, Q12 |
 | 3 | P13 | C3 - C6 | new small modules, `other_utils.pas` | Sonnet | Q8, Q9 | merged `d44c2ff` (C6, reading halves of C3 and C4), live open; C3 and C4 writing and C5 blocked on Q8, Q9 |
 | 3 | P14 | M5, M6 | `multiboard_tools.py`, `multiboard_document.pas` | Sonnet | Q10 | merged, live passed |
-| 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | merged `3536b14` (file part), live open; output from scratch (P15b) merged after it, live passed |
+| 3 | P15 | D8 | `outjob_edit.py` and its tools | Sonnet | Q12 | merged `3536b14`, output from scratch (P15b) `4c39184`; live passed, two options fixed after it (D97); with the user: Excel template, variant, BOM document source |
 
 A wave's packages run in parallel, P9b after P9. A wave starts when the one before is merged and
 its live tests are done or listed as blocked. A row marked *probe* is written only after its probe

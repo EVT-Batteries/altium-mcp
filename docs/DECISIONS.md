@@ -794,6 +794,11 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   outside the open project could raise a prompt).
 - **D96 Place of a violation (P10b)**: sheet, kind and object from Altium, the area from the saved sheet by
   unique id; by name only when Altium gives no id. An object that is not on the saved sheet has no place.
+- **D97 Folder options that Altium would ignore (P15c)**: `timestamp_folder` true on a release managed
+  container is refused (Altium stamps only manually managed folders), and so is turning release managed on
+  while it is set, and a time stamp on an absolute path; `name_files_by_output` true also switches a custom file name off (`UseOutputNameForMulti`),
+  since Altium takes that name first; false leaves it off. Not taken: turning release managed off without
+  being asked.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

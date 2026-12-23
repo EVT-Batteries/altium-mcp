@@ -26,6 +26,8 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
 | Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
 | P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
+| P5 steps 1, 3, 4 (2026-12-23) | Folder, files and `output_verified` right; a container without an output reported as failed; release managed: files under the project's output path |
+| P15 options (2026-12-23) | BOM columns, grouping, sorting and CSV as set; a BOM that follows the BOM document refused without `replace_bom_document_settings`; PDF pages in the order set; one PDF per output with the outputs' names; PDF/A-2b in the file; subfolder by output name; folder of a release managed PDF container counts. View "flat" is saved but gave the same harness BOM as "base". Found and fixed: `timestamp_folder` on a release managed container (Altium ignores it, now refused) and `name_files_by_output` beside a custom file name (D97) |
 | P10b (2026-12-23) | Violations with sheet, object and area; project, `.WirDoc` and `.LdrDoc` parameters added, changed (id kept) and removed, also the last one; check mode set and set back; withdrawn and wrong-group checks refused; parameter and mode of a `.PrjPcb`. Not run: a violation on a board schematic |
 | P7 steps 2, 3 (2026-12-23) | Jumper 80 mm and back to the bundle length with its warning; a layout with a cable: `matches` true |
 | P11b (2026-12-23) | Tap placed and linked, wrong tap refused, tap linked again after a reroute and in a copied region; connector turned, mirrored, moved and turned back with its wires; kind, twist and shield data in the file. Not run: a two-part connector |
@@ -50,15 +52,8 @@ second point CP2, bundles from both.
 6. The split of one pin (`"pins": {"J1": ["3"]}` on CP2) and `rerender_views=["J1"]` on a two-part connector with equal designators ("1:1", "2:1").
 7. A cable drawn as two objects with one designator, imported: `check_harness_bundles` `matches` true.
 
-**P5, output jobs (Q12).** OutJob with container Reports (generated files, folder Rep, one BOM) and
-Docs (PDF, folder Rep2, file d.PDF).
-
-1. Run both: Reports has `output_folder`, `files_written` with the BOM, `output_verified` true.
-2. **User**: open the BOM in Excel, run Reports: refused, `locked_files` names it, Altium not called.
-3. All outputs of Reports off, run: "No file was written or changed".
-4. Reports release managed: `files_written` under the project's output path.
-
-## Wave 2
+**P5, output jobs.** **User**: open the BOM of a folder container in Excel, run the container: refused,
+`locked_files` names it, Altium not called.
 
 **P9, multi-board.** Scratch copy of a multi-board project, `MCP_Test_...`.
 
@@ -124,27 +119,14 @@ wire" (Type129) on, saved. First run of the changed `GetERCViolations`: do step 
 
 ## Wave 3
 
-**P15, output job options (Q12).** Scratch copy of a project with a variant "V1"; OutJob with a BOM output
-(source: the project), two schematic prints, a PDF container Docs and a folder container Files. Each step
-is `edit_outjob`, then `run_output_jobs`; **user**: compare with the OutJob opened in Altium.
+**P15, output job options.** Scratch copy of a project with a variant "V1". Each step is `edit_outjob`, then
+`run_output_jobs`; **user**: compare with the OutJob opened in Altium.
 
-1. `set_bom_columns` ["Designator", "Comment", "Quantity"], `set_bom_grouping` ["Comment"],
-   `set_bom_sorting` [{"column": "Designator", "descending": true}], `set_bom_options` format "csv",
-   quantity 3: the CSV has these columns, order, grouping and sorting.
-2. A BOM output without a General item, source the project: `set_bom_columns`, the CSV has those columns.
-   The same on a .BomDoc source: refused; with `replace_bom_document_settings` true the report matches the
-   list in the reply, not the BOM document.
-3. `set_bom_options` view "flat", then `template` <an Excel template> with format "excel_automation",
+1. A BOM output on a .BomDoc source with `replace_bom_document_settings` true: the report matches the list
+   in the reply, not the BOM document.
+2. `set_bom_options` `template` <an Excel template> with format "excel_automation" (starts Excel),
    `not_fitted` true: as set.
-4. `set_output_order` Docs [print 2, print 1]: PDF pages in that order.
-5. `set_container` Docs `one_file_per_output` true: one PDF per output; note names and folder, all in
-   `files_written`. Then `pdf_a` "2b", `one_file_per_output` false: the PDF's properties show PDF/A-2b.
-6. `set_container` Files `timestamp_folder` true: a new stamped folder, not verified. Then false,
-   `name_files_by_output` true, `subfolder` "output_name": note where the files land.
-7. `set_container` Files `release_managed` true. On a release managed PDF container `add_container` with a
-   file name only stays managed; `set_container` folder "Out": the PDF lands in Out, managed is off, and
-   the result says so.
-8. `set_variant` "V1" for the file, then "" for one print: the others stay on V1.
+3. `set_variant` "V1" for the file, then "" for one print: the others stay on V1.
 
 **P11, strip lengths and layout style.** Layout:
 

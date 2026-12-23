@@ -1,6 +1,6 @@
 # Handover: altium-mcp harness support
 
-Snapshot of 2026-12-22, feature plan in work. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.1) that
+Snapshot of 2026-12-23, feature plan in work. A fork of coffeenmusic/altium-mcp (upstream merged up to v0.8.1) that
 creates, edits, syncs and verifies Altium Designer harness projects (`.PrjHar`, `.WirDoc`,
 `.LdrDoc`, `.HarDwf`) and multi-board schematics with a local CSV-backed DbLib, and stays
 generic: no design, workspace, company or user names, no machine paths (`AGENTS.md`).
@@ -10,9 +10,9 @@ anything.
 
 | Where | What |
 |---|---|
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31, D49, D50, D52, D53 the user's; D32-D43, D46, D47, D51 **unreviewed**; D44, D45 accepted with the merge; D54-D86 **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions in force (D1-D12 **unreviewed**, rechecked on 26.12 and against Altium's documentation in tables there; D13-D21 accepted; D22-D24, D26-D29 **unreviewed**; D25, D30, D31, D49, D50, D52, D53 the user's; D32-D43, D46, D47, D51 **unreviewed**; D44, D45 accepted with the merge; everything from D54 on **unreviewed**), approaches that failed, each tagged with the Altium build it was last tried on |
 | [`docs/PLAN_ALTIUM_26_12_FEATURES.md`](docs/PLAN_ALTIUM_26_12_FEATURES.md) | **The next work**: defects of today's tools, every harness and multi-board feature the tools lack, the packages for subagents, the serial live queue, what is impossible and why |
-| [`docs/LIVE_TESTS_26_12.md`](docs/LIVE_TESTS_26_12.md) | **Exact live tests of the merged packages, none run yet**, and why live work stopped |
+| [`docs/LIVE_TESTS_26_12.md`](docs/LIVE_TESTS_26_12.md) | Exact live tests of the merged packages, each with its result; the ones that need the user |
 | Skill [`altium-release-review`](.agents/skills/altium-release-review/SKILL.md) | How to review an Altium release: documentation snapshot, decompiling, feature options, script names, coverage review |
 | [`docs/PLAN_DRAFTSMAN_API.md`](docs/PLAN_DRAFTSMAN_API.md) | What Draftsman's script API can and cannot do, the tool-by-tool route, the steps; the other file readers worth an API cross-check |
 | [`references/altium-upgrade.md`](.agents/skills/altium-mcp-development/references/altium-upgrade.md) | Findings of the 26.7.1 -> 26.12.2 review, feature gates; every 26.7 workaround rechecked on 26.12; state of the local decompiled trees |
@@ -30,13 +30,13 @@ anything.
 | Altium | **26.12.2** (build 26.12.2.9, `.NET 10`), the only build on the current machine (26.7.1 is still in the registry, its folder gone); `ALTIUM_MCP_EXE` pins it. Review of 2026-12-14: no regression in the tools, one in the install discovery (fixed, D13) |
 | Decompiled | `~/.altium-mcp/decomp/src/26.12.2/`: 69 assemblies (clean copies of 12 in `src_clean/`, use them for the next diff); baseline `src/26.7.1/` holds five, 26.7 can no longer be decompiled here |
 | Coverage review | 2026-12-22, whole documentation and code: 427 capabilities examined, 90 covered; 15 defects found in the tools |
-| Feature plan | waves 1 (defects F1 - F15) and 2 (readers, out-of-date checks, multi-board trace, `get_kit_bom`, switched-off checks) merged with unit tests and a second reader for each package; **the new Pascal code has not run in Altium**: live work stopped on "not executed" (`docs/LIVE_TESTS_26_12.md`). Wave 3: every part that needs no probe is merged the same way (P11, P12, P13, P15); W6, W7, L3, the rest of L4, C1 and C3 / C4 writing, C2, C5, D6, M5, M6 and parts of D5, D7, D8 wait for their probe. Branch `feat/harness-gaps`, State column in the plan |
+| Feature plan | waves 1 (defects F1 - F15) and 2 (readers, out-of-date checks, multi-board trace, `get_kit_bom`, switched-off checks) and 3 (writers) merged, each package read by a second reader and **run live on scratch copies** (results: `docs/LIVE_TESTS_26_12.md`). In work: connection point parameters (L3), drawing sheets and layout-view callouts (D5), the defects the live tests found (FX1). Waiting: C5 and D6 (probe Q9 can crash Altium), D7 (needs a real `.MbDwf`), the second object of one name (W6). Branch `feat/harness-gaps`, State column in the plan |
 | Failed approaches | all retried on 26.12 (2026-12-14), each tagged with its result in `docs/DECISIONS.md`: two now work (`GetBundleContent(Bundle)`, `TList` items into typed parameters), the shown-view-without-picture crash is guarded in code (live check open), the Draftsman import without `.BomDoc` still wedges (the tool now adds a default `.BomDoc` first, D21), the rest still fail or were not retried for a stated reason |
 | Branch | `feature/harness-support`, pushed 2026-12-22: contains the upstream v0.8.1 merge (accepted) and the feature plan. `sync/upstream-2026-12-21` is merged into it |
 | Upstream | v0.8.1 (`e4b2263`) merged: its 26.12 PcbLib fix, script host-access refusal, ERC suppression, `replace_component` and DbLib work taken as is; three conflicts merged by hand (D44, D45) |
-| Running MCP server | restarted 2026-12-21 with D40 / D41; everything after that (D42-D86, upstream v0.8.1's Python) needs another restart (the Pascal side is already the merged code: it is read on every run) |
+| Running MCP server | restarted 2026-12-23 on `feature/harness-support`; what is only on `feat/harness-gaps` needs the fast-forward and another restart |
 | Routing | `harness_routing.py` (port of Altium's collector) matched Altium's own bundle content on all 8 real layouts (78 bundles); the old shortest-path mirror missed 14 wires in one bundle |
-| Unit tests | 1826 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
+| Unit tests | 2047 passed, 7 skipped (no Altium, no design files); set `TMP` / `TEMP` to an own folder when several runs share the machine |
 | Bridge transport | default `launch`; the pump is opt-in (`auto` / `pump`, config `bridge_transport` or env `ALTIUM_MCP_TRANSPORT`) |
 | Verified live | 2026-12-21 (upstream merge): a 27-step regression on renamed scratch copies, pre-merge against merged code, equal step for step (launch), 13 bridge steps through the pump; `get_footprint_primitives` dumps a footprint on 26.12 (`docs/UPSTREAM_SYNC_2026-12-21.md`). 2026-12-15: wire lengths against Altium on 8 real layouts (138 wires, D40) and wire end pins on 12 real wiring diagrams (166 wires, D41), all equal; Draftsman API read check, in-place edit, template refresh, a drawing in mil, table component / view border / note text (D35-D38), the SVG render fallback (D39: layout and component views drawn), stripe, segment view, dragged wires and no-connects, screenshots unlocked. Earlier: wiring diagrams (`add_harness_wiring`, `sync_harness_library`, `check_harness_wiring`, `get_harness_data`), layouts (`edit_harness_layout`, `import_harness_changes`), Draftsman (`get_harness_drawing_data`, `edit_harness_drawing`, `render_harness_drawing`), multi-board (`get_multiboard_data`, `edit_multiboard_schematic`), `open_project`. On 26.12.2 (2026-12-14): status, open documents, sandbox, `open_project`, a wiring write, a layout import, the new layout options, a PCB iterator probe |
 
@@ -51,25 +51,29 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 `erc_modes.py` (switched-off checks), `output_check.py`, `harness_termination.py` (strip lengths by name),
 `harness_length_unit.py` (what a layout's unit changes), `harness_drawing_tables.py`,
 `harness_drawing_document.py`, `harness_drawing_notes.py`, `harness_drawing_fields.py` (drawing edits),
-`harness_compare.py` (two versions of a harness); Pascal
+`harness_compare.py` (two versions of a harness), `harness_placement.py` (taps, turns, twist / shield data),
+`erc_locations.py` (place of a violation), `project_settings.py` and `parameter_sections.py`
+(`edit_project_settings`), `outjob_edit.py`, `outjob_create.py`, `multiboard_check.py` (our reader against
+Altium's), `multiboard_picture.py` (export of the block diagram); Pascal
 `AltiumScript/harness_wiring.pas`, `harness_layout.pas`, `multiboard_document.pas`,
 `Altium_API.pas` (dispatch), `other_utils.pas`; tests with the synthetic project
 `tests/harness_fixture.py`.
 
 ## Waiting on the user
 
-1. Review D1-D12, D22-D24, D26-D29, D32-D43, D46, D47, D51 and D54-D86 (`docs/DECISIONS.md`); D39
+1. Review D1-D12, D22-D24, D26-D29, D32-D43, D46, D47, D51 and all from D54 on (`docs/DECISIONS.md`); D39
    makes the SVG export `render_harness_drawing`'s fallback (the bitmap on request only); D40 /
    D41 add Altium cross-checks of wire lengths and wire end pins; D42 the layout connectors'
    wire-side check (`harness_wire_side.py`), D43 `set_layout_source`.
-2. Restart the MCP server for D42-D86 and upstream v0.8.1.
+2. Restart the MCP server after `feature/harness-support` moves to `feat/harness-gaps`.
 3. Close the scratch projects `MCP_Test_...` in Altium's Projects panel.
-4. With the user present: Next Steps 2, 3 and 5 (Q14 of the plan's live queue).
+4. The tests marked for the user in `docs/LIVE_TESTS_26_12.md`; with the user present also Next Steps 2, 3
+   and 5 (Q9 and Q14 of the plan's live queue).
 
 ## Next Steps
 
-0. **Live tests of what is merged** (`docs/LIVE_TESTS_26_12.md`), once Altium takes scripts again:
-   first P1 and P2, on scratch copies, before the wiring and layout tools touch a real document.
+0. **Finish the packages in work** (plan, State column), each with its steps in
+   `docs/LIVE_TESTS_26_12.md`, then fast-forward `feature/harness-support`.
 1. **Feature plan** (`docs/PLAN_ALTIUM_26_12_FEATURES.md`, approved 2026-12-22): wave 1 fixed the
    defects F1 - F15, wave 2 completed the readers and added the kit BOM, wave 3 the writers. The
    State column of its section 4 says what is done. Code and unit tests by subagents in
@@ -122,10 +126,10 @@ Module map (`server/`): `main.py` (upstream tools, bridge, `_tool`, shared helpe
 - **26.12-only setters** (`covering_type`, `closure_type`, `view_rotation`) are refused on older
   builds through `MIN_ALTIUM` (D19); register every new 26.12 member there (an unknown member
   pauses the script).
-- **New Pascal code, not run in Altium yet**: crimps with their lengths (`AddCavityPart`), pins per
-  connection point (`SyncConnectionPointPins`), the save result (`P1SaveDocument`,
-  `P2SaveDocument`), the project's modified flag in `GetERCViolations`. A mistake there would pause Altium's script debugger mid-edit. Run
-  `docs/LIVE_TESTS_26_12.md` on scratch copies first.
+- **Not covered by a live run**: the cases listed as open in `docs/LIVE_TESTS_26_12.md`. Run them on
+  scratch copies first: a mistake in Pascal pauses Altium's script debugger mid-edit.
+- **A layout import can use the wiring diagram Altium holds in memory**: after a change of the
+  `.WirDoc` reload it (`relink=True`), or read `attempts` and `project_reloaded` in the result.
 - **Multi-board schematic**: a net listed as `not_followed` goes on through a connection without
   stored pin pairs. Altium's own multi-board checks run only in Altium.
 - **Clean check results**: Altium reports nothing for a check set to No Report. `get_erc_violations`

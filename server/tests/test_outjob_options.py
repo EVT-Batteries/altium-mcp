@@ -4,7 +4,7 @@ import pytest
 
 import outjob_edit as oe
 import output_check
-from outjob_parser import parse_outjob
+from outjob_parser import _container_summary, parse_outjob
 
 GENERAL = ("OpenExported=False|AddToProject=False|NotFitted=False|TemplateFilename=|TemplateVaultGuid=|"
            "BatchMode=5|SupplierProdQty=1|ViewType=0|BomSetName=")
@@ -210,6 +210,57 @@ def test_folder_settings():
     assert j.get(oe.PUBLISH, "ReleaseManaged2") == "0"
     refused({"op": "set_container", "name": "Docs", "timestamp_folder": True}, "folder (generated")
     refused({"op": "set_container", "name": "Files", "folder": "a", "subfolder": "none"}, "one setting")
+
+
+def test_a_time_stamp_folder_of_a_release_managed_container_is_refused():
+    # Altium writes no stamped folder there, whatever the file says
+    j = job()
+    j.set(oe.PUBLISH, "ReleaseManaged2", "1")
+    for extra in ({}, {"release_managed": True}):
+        _, errors = oe.apply(j, [{"op": "set_container", "name": "Files", "timestamp_folder": True, **extra}])
+        assert len(errors) == 1 and "release managed" in errors[0], errors
+    run(j, {"op": "set_container", "name": "Files", "timestamp_folder": False})
+    run(j, {"op": "set_container", "name": "Files", "timestamp_folder": True, "release_managed": False})
+    assert j.get(oe.GENERATED, "TimestampFolder2") == "1"
+    # and the other way round, but only when this call turns it on
+    _, errors = oe.apply(j, [{"op": "set_container", "name": "Files", "release_managed": True}])
+    assert len(errors) == 1 and "timestamp_folder" in errors[0], errors
+    j.set(oe.PUBLISH, "ReleaseManaged2", "1")
+    run(j, {"op": "set_container", "name": "Files", "release_managed": True})
+    run(j, {"op": "add_container", "name": "Copied", "release_managed": True})
+
+
+def test_a_time_stamp_folder_on_an_absolute_path_is_refused():
+    j = job()
+    j.set(oe.PUBLISH, "ReleaseManaged2", "0")
+    j.set(oe.PUBLISH, "OutputBasePath2", "C:\\Fab")
+    _, errors = oe.apply(j, [{"op": "set_container", "name": "Files", "timestamp_folder": True}])
+    assert len(errors) == 1 and "absolute" in errors[0], errors
+    run(j, {"op": "set_container", "name": "Files", "timestamp_folder": False})
+
+
+def test_files_named_by_output_go_before_a_custom_file_name():
+    # A custom name wins over the output's name in Altium while it is switched on
+    j = job()
+    j.set(oe.PUBLISH, "OutputFileNameMulti2", "=ProjectName+_BOM")
+    j.set(oe.PUBLISH, "UseOutputNameForMulti2", "0")
+    done = run(j, {"op": "set_container", "name": "Files", "name_files_by_output": True})
+    assert j.get(oe.PUBLISH, "UseOutputNameForMulti2") == "1"
+    assert j.get(oe.GENERATED, "UseOutputName2") == "1"
+    assert "UseOutputNameForMulti" in str(done)
+    # false must not wake a custom name that was switched off
+    run(j, {"op": "set_container", "name": "Files", "name_files_by_output": False})
+    assert j.get(oe.PUBLISH, "UseOutputNameForMulti2") == "1"
+    assert j.get(oe.PUBLISH, "OutputFileNameMulti2") == "=ProjectName+_BOM"
+
+
+def test_the_reader_says_when_a_custom_name_goes_before_the_outputs_name():
+    j = job()
+    j.set(oe.GENERATED, "UseOutputName2", "1")
+    assert _container_summary(j, 2, "GeneratedFiles")["name_files_by_output"] is True
+    j.set(oe.PUBLISH, "OutputFileNameMulti2", "=ProjectName")
+    j.set(oe.PUBLISH, "UseOutputNameForMulti2", "0")
+    assert _container_summary(j, 2, "GeneratedFiles")["name_files_by_output"] is False
 
 
 def test_output_order():
