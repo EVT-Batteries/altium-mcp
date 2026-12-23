@@ -47,6 +47,7 @@ from harness_flat_layout import FlatLayoutError, plan_flat_layout
 from harness_wire_side import DEFAULT_COLUMN as WIRE_SIDE_COLUMN
 from harness_wire_side import check_wire_sides, wire_sides_for
 import harness_sync
+from harness_layout_keys import unknown_keys
 from harness_layout import (
     SHEET_STYLE_NAMES,
     SHEET_STYLES,
@@ -1842,7 +1843,8 @@ async def edit_harness_layout(
     objects share (unannotated "B?" bundles, "CP?" points) is refused: give "unique_id"
     (with or without the designator). Coordinates are true
     mils (as get_harness_data reports them), lengths mm, orientations degrees
-    (0, 90, 180, 270). Omitted fields keep their value.
+    (0, 90, 180, 270). Omitted fields keep their value. An entry with a key its list does
+    not take is refused before anything is written; the error lists the accepted keys.
 
     Altium connects bundle ends to the connection points under them when it loads a drawing,
     so after a geometry change the tool saves, closes, reopens and saves the drawing again
@@ -1908,7 +1910,14 @@ async def edit_harness_layout(
             get_harness_data lists them per point ("2:1" = pin 1 of part 2, where parts share
             a designator). A split connector in "objects" is refused unless its pins are named
             there too; a bundle to it names the point. Pins left on no point are a warning, a
-            wired one is a problem. Moving a
+            wired one is a problem. "shields" are shields with connection (style 1) to hold
+            here, taken from any other point, "release" removes one: without a point its drain
+            wire only follows a route shared by all the shield's wires, else it is unrouted.
+            "parameters" {name: value} adds or changes
+            parameters (new ones hidden), "blank_parameters" [names] empties, "delete_parameters"
+            [names] removes them, e.g. {"designator": "CP1", "parameters": {"Shrink Length":
+            "25 mm"}}. Comment and Description are refused: Altium drops them from a connection
+            point when it loads the drawing. Each is checked in the saved file. Moving a
             connection point moves the ends of its bundles (a straight end segment stays
             straight).
         bundles (list): New or existing bundles, e.g.
@@ -2003,7 +2012,7 @@ async def edit_harness_layout(
       delete also takes their unique ids (connectors and wires are never deleted).
     merge_bundles: [{"connection_point": "CP5"}] or [{"bundles": ["B3", "B4"]}] joins
     the two bundles at a connection point that holds nothing (a bend left by a
-    re-branch): the first stays (designator, comment, texts) and is drawn over both, the
+    re-branch; a warning names the parameters and parts that go with it): the first stays (designator, comment, texts) and is drawn over both, the
     second and the point are deleted; its length is the sum of both when either was set
     manually, else computed from the drawing; coverings on the second cover the first.
 
@@ -2094,6 +2103,20 @@ async def edit_harness_layout(
         return json.dumps(
             {"success": False, "error": f"not an existing .LdrDoc: {doc_path}"}
         )
+    if errors := unknown_keys({
+        "connectors": connectors,
+        "connection_points": connection_points,
+        "bundles": bundles,
+        "coverings": coverings,
+        "layout_labels": layout_labels,
+        "wires": wires,
+        "notes": notes,
+        "note_updates": note_updates,
+        "move_objects": move_objects,
+        "copy_region": copy_region,
+        "merge_bundles": merge_bundles,
+    }):
+        return json.dumps({"success": False, "errors": errors}, indent=2)
     if refusal := _closed_beta_refusal(str(doc_path), allow_closed_beta_loss):
         return refusal
     flat_report = None
@@ -4288,7 +4311,9 @@ async def get_harness_data(
     fields asks for).
 
     A layout drawing (.LdrDoc) gives connectors (location, orientation, views, connection
-    point), connection_points (objects held, bundles), bundles (points, length and drawn
+    point), connection_points (objects held, shields: those with connection among them,
+    parameters, associated_parts, views: its physical model with the associated_part it
+    shows; bundles), bundles (points, length and drawn
     length in mils and mm, end connection points, wires), coverings (with covering_type and
     closure_type, fill_color, border_color, border, transparent, component_kind), layout_labels
     (component_kind; snapped_to: the bundle a label follows, Altium 26.10+),
@@ -4298,7 +4323,8 @@ async def get_harness_data(
     shield partners, cables first, the shortest route, then document order; a wire whose
     ends sit in one connection point runs through one of its bundles; check_harness_bundles
     compares it with Altium itself; routed_length), bundles' wires and cables,
-    unrouted_wires, splices, twists, cables and no_connects. A connector view gives its
+    unrouted_wires, splices, twists, cables, no_connects and shields (style 1 = with
+    connection, drain_wires, connection_point). A connector view gives its
     rotation_angle (degrees, Altium 26.12's free Model Rotation; the quarter-turn rotation
     of older files). Every connector, connection point, bundle, covering and label lists its
     texts (designator, comment, a bundle's length; a connector's shown parameters) with

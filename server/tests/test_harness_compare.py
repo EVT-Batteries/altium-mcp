@@ -777,6 +777,19 @@ def test_a_moved_unnamed_connection_point(sheets) -> None:
     assert result["moved_only"] >= 1
 
 
+def test_a_moved_parameter_text_of_a_connection_point(sheets) -> None:
+    def layout(x: str, hidden: str = "F") -> list[dict]:
+        records = layout_records()
+        child(records, "CP1", "Zone", "A")
+        records[-1].update({"Location.X": x, "IsHidden": hidden})
+        return records
+
+    result = compare(*sheets(layout("40"), layout("90"), ".LdrDoc"))
+    assert (result["changed"], result["moved_only"]) == (False, 1), result
+    hidden = compare(*sheets(layout("40", "T"), layout("90", "T"), ".LdrDoc"))
+    assert hidden["moved_only"] == 0, hidden
+
+
 def test_several_alike_graphics_with_new_ids(sheets) -> None:
     old = main_sheet()
     for n in (1, 2):

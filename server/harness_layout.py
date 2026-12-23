@@ -32,7 +32,6 @@ from typing import Any
 import olefile
 import sheet_spec
 from harness_parser import (
-    COMPONENT_KIND_NAMES,
     _coord,
     _text,
     _uid_list,
@@ -43,6 +42,16 @@ from harness_parser import (
 )
 from harness_length_unit import bundles_after, changed_lengths, unit_risks
 from harness_layout_pins import PinPlan, check_pins, label_pins, pin_ids
+from harness_layout_points import (
+    ShieldPlan,
+    check_points,
+    connected_shields,
+    known_texts,
+    link_views,
+    lost_with,
+    merge_expected,
+    parameter_edits,
+)
 from harness_routing import ALNUM, route_wires
 
 # Internal Altium coordinate units per mil (lengths such as LengthLong)
@@ -104,6 +113,29 @@ COVERING_CLOSURE_VALUES = {v: k for k, v in COVERING_CLOSURES.items()}
 VIEW_QUARTER_TURNS = {"eRotate90": 1, "eRotate180": 2, "eRotate270": 3}
 
 
+def _physical_view(
+    props: dict[str, str], text: str
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """(a physical view as parse_ldrdoc reports it, the fields its text stores) from
+    its image parameter (LayoutDrawingSymbolModel<n>)."""
+    stored = dict(part.split("=", 1) for part in text.split("|") if "=" in part)
+    return {
+        "name": stored.get("ViewName", ""),
+        "type": stored.get("ViewType", ""),
+        "side": stored.get("ViewSide", ""),
+        "rotation": stored.get("Rotation", ""),
+        # the view's own rotation in degrees: RotationAngle (Altium 26.9+, any
+        # angle) or else the quarter turn of Rotation
+        "rotation_angle": _view_angle(stored),
+        "zoom": stored.get("Zoom", ""),
+        "main": stored.get("MainModel") == "True",
+        # hidden views = the connector shows its symbol
+        "hidden": props.get("IsHidden") == "T",
+        # the rendered picture (child image), None until Altium has rendered the view
+        "image": None,
+    }, stored
+
+
 def _view_angle(view: dict[str, str]) -> float:
     """A physical view's own rotation in degrees (0 <= angle < 360): its
     RotationAngle (Altium 26.9+, free angle), else its quarter-turn Rotation
@@ -146,11 +178,6 @@ def covering_style(props: dict[str, str]) -> dict[str, Any]:
         "transparent": props.get("Transparent") == "T",
         "component_kind": component_kind(props),
     }
-
-
-def component_kind(props: dict[str, str]) -> str:
-    kind = int(props.get("ComponentKind", 0) or 0)
-    return COMPONENT_KIND_NAMES.get(kind, str(kind))
 
 
 def document_settings(records: list[dict[str, str]]) -> dict[str, str | None]:
@@ -507,7 +534,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     A "jumper" (route within one connection point) has length_type "user", as
     Altium makes it; length_type_in_file is what the file stores. A cable's
     "length" is its longest wire's.
-    A connection point's "pins" are those it holds of each connector. Keys
+    A connection point's "pins" are those it holds of each connector, its "shields"
+    the shields with connection, its "views" its physical model. Keys
     starting with "_" are for build_layout_spec, not for a tool's answer.
     """
     raw = extract_ole_records(file_path, "FileHeader")
@@ -563,6 +591,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                     "description": _text(props, "ComponentDescription"),
                     "component_kind": component_kind(props),
                     "parameters": {},
+                    "_uid": props.get("UniqueID", ""),
                 }
                 cp_assoc_parts[idx] = part
                 cps[cp_assoc_containers[owner]]["associated_parts"].append(part)
@@ -595,6 +624,9 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                     props, "ConnectedBundlesUniqueIdsCount", "ConnectedBundleUniqueId"
                 ),
                 "associated_parts": [],
+                "parameters": {},
+                "_parameter_texts": {},
+                "views": [],
                 "texts": {},
             }
         elif rtype == "111" and not owned:
@@ -633,7 +665,6 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 # Altium 26.10+: a label snapped to a bundle follows it
                 # (UniqueID here, bundle designator after the read)
                 "snapped_to": props.get("CoveredItemId", "") or None,
-                "component_kind": component_kind(props),
                 "parameters": {},
                 "texts": {},
             }
@@ -717,6 +748,11 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                     "BundleToGoThroughUniqueId",
                 ),
             }
+            if rtype == "121":
+                synced[idx]["style"] = int(props.get("Style", 0) or 0)
+                synced[idx]["drain_wires"] = _uid_list(
+                    props, "ConnectedPinWiresUniqueIdsCount", "ConnectedPinWireUniqueId"
+                )
         elif rtype == "30" and owned and int(props["OwnerIndex"]) in image_views:
             image_views[int(props["OwnerIndex"])]["image"] = {
                 "x1": _coord(props, "Location.X"),
@@ -737,7 +773,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
             free_angle = (
                 image_views[int(props["OwnerIndex"])].get("rotation_angle", 0) % 90 != 0
             )
-            if ext and not free_angle:
+            # nor is how the picture of a connection point's view is turned
+            if ext and not free_angle and int(props["OwnerIndex"]) in view_turns:
                 # the visible part, about the box centre (DXP units): half width / height
                 # as drawn. Altium turns the stored picture with the connector (and the
                 # view's rotation); the image record's own Orientation does not follow
@@ -776,34 +813,25 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 if name == "Designator":
                     connectors[owner]["designator"] = val
                 elif is_view:
-                    view = dict(
-                        part.split("=", 1) for part in val.split("|") if "=" in part
-                    )
-                    # the view's own rotation in degrees: RotationAngle (Altium
-                    # 26.9+, any angle) or else the quarter turn of Rotation
-                    angle = _view_angle(view)
+                    image_views[idx], _ = _physical_view(props, val)
+                    angle = image_views[idx]["rotation_angle"]
                     # quarter turns the picture is drawn with: the connector's
                     # orientation plus the view's own rotation (a free angle
                     # rounds to the nearest quarter turn)
                     view_turns[idx] = int(connectors[owner].get("orientation", 0) or 0) // 90 + round(angle / 90)
-                    image_views[idx] = {
-                        "name": view.get("ViewName", ""),
-                        "type": view.get("ViewType", ""),
-                        "side": view.get("ViewSide", ""),
-                        "rotation": view.get("Rotation", ""),
-                        "rotation_angle": angle,
-                        "zoom": view.get("Zoom", ""),
-                        "main": view.get("MainModel") == "True",
-                        # hidden views = the connector shows its symbol
-                        "hidden": props.get("IsHidden") == "T",
-                        # the rendered picture (child image), None until
-                        # Altium has rendered the view
-                        "image": None,
-                    }
                     connectors[owner]["views"].append(image_views[idx])
             elif owner in cp_assoc_parts:
                 if rtype == "41" and name and name not in ("Designator", "Comment"):
                     cp_assoc_parts[owner]["parameters"][name] = val
+            elif owner in cps and is_view:
+                image_views[idx], stored = _physical_view(props, val)
+                image_views[idx]["_part_uid"] = stored.get("AssociatedPartUniqueId", "")
+                cps[owner]["views"].append(image_views[idx])
+            elif owner in cps and rtype == "41" and name not in ("", "Designator", "Comment"):
+                cps[owner]["parameters"][name] = val
+                cps[owner]["_parameter_texts"][name] = text
+                if not text["hidden"]:
+                    cps[owner]["texts"][name] = text
             else:
                 target = (
                     cps.get(owner)
@@ -832,6 +860,7 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     for cp in cps.values():
         if "Designator" in cp["texts"]:
             cp["show_name"] = not cp["texts"]["Designator"]["hidden"]
+        link_views(cp)
 
     # Which connection point holds each connector / splice / no-connect
     by_uid = {c["unique_id"]: c for c in connectors.values()}
@@ -845,8 +874,11 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
         c["_pins"] = [pins[u] for u in c["pin_uids"]]
         label_pins(c["_pins"])
     names = [c["designator"] for c in connectors.values()]
+    shield_names = connected_shields([s for s in synced.values() if s["kind"] == "shields"])
     for cp in cps.values():
         cp["objects"] = []
+        cp["shields"] = []
+        cp["_shields"] = []  # uids of the shields it holds, with connection or not
         cp["pins"] = {}
         cp["_connectors"] = {}  # connector uid -> held ids of pins that are gone
         for obj in cp_objects.get(cp["unique_id"], []):
@@ -855,6 +887,10 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
                 pin_holder[pin_uid] = cp["unique_id"]
             target = by_uid.get(obj["uid"]) or synced_by_uid.get(obj["uid"])
             cp["objects"].append(target["designator"] if target else obj["uid"])
+            if target and target.get("kind") == "shields":
+                cp["_shields"].append(obj["uid"])
+                if obj["uid"] in shield_names:
+                    cp["shields"].append(shield_names[obj["uid"]])
             conn = by_uid.get(obj["uid"])
             if conn is None:
                 continue
@@ -1119,6 +1155,8 @@ def parse_ldrdoc(file_path: Path | str) -> dict[str, Any]:
     for s in synced.values():
         wire_des = {w["unique_id"]: w["designator"] for w in wires.values()}
         s["wires"] = [wire_des.get(u, u) for u in s.pop("wire_uids")]
+        if "drain_wires" in s:
+            s["drain_wires"] = [wire_des.get(u, u) for u in s["drain_wires"]]
         s["connection_point"] = (
             cp_by_uid.get(holder.get(s["unique_id"], "")) or {}
         ).get("designator")
@@ -1637,6 +1675,11 @@ def _merge_bundle_edits(
             edit["length_mm"] = round(first["length"]["mm"] + second["length"]["mm"], 3)
         out["bundles"].append(edit)
         out["delete"] += [second["unique_id"], cp["unique_id"]]
+        if lost := lost_with(cp):
+            out["warnings"].append(
+                f"connection point {label}, which the merge deletes, carries {lost}: gone "
+                "with it unless set on another point"
+            )
         merged = {second["unique_id"], second["designator"], cp["unique_id"], cp["designator"]} - {""}
         for cov in layout.get("coverings", []):
             items = cov.get("items", [])
@@ -1765,6 +1808,8 @@ def build_layout_spec(
         obj: cp for cp in layout["connection_points"] for obj in cp.get("objects", [])
     }
     pin_plan = PinPlan(layout)
+    shield_plan = ShieldPlan(layout)
+    expect_parameters: dict[str, dict[str, Any]] = {}  # point -> parameters set / gone
 
     existing_bundles = keyed(layout["bundles"])
     existing_coverings = keyed(layout["coverings"])
@@ -1817,6 +1862,7 @@ def build_layout_spec(
             continue
         if ref in cps:
             live_objs = [o for o in cps[ref].get("objects", []) if o in held]
+            live_objs += shield_plan.on(cps[ref]["unique_id"])
             if live_objs:
                 errors.append(
                     f"delete: connection point '{ref}' holds {live_objs}; "
@@ -2024,8 +2070,19 @@ def build_layout_spec(
             item.get("texts"),
             f"connection point '{des}'",
             errors,
-            None if cp is None else cp.get("texts"),
+            None if cp is None else known_texts(cp, item),
         )
+        recs, wanted_params, bad_params, param_notes = parameter_edits(
+            item, ref, cp, f"connection point '{des}'"
+        )
+        param_records += recs
+        if wanted_params:
+            before = expect_parameters.get(ref)
+            expect_parameters[ref] = (
+                merge_expected(before, wanted_params) if before else wanted_params
+            )
+        errors += bad_params
+        warnings += param_notes
         point_pins: dict[str, Any] = {}  # connector uid -> pins named for this point
         named_pins = item.get("pins") or {}
         if not isinstance(named_pins, dict):
@@ -2041,6 +2098,14 @@ def build_layout_spec(
                 point_pins[conn_uid] = wanted
         for obj_des in item.get("objects") or []:
             obj = held.get(obj_des)
+            shield_uid = None if obj is not None else shield_plan.find(obj_des)[0]
+            if shield_uid is not None:
+                if ref not in shield_plan.points[shield_uid]:
+                    errors.append(
+                        f"connection point '{des}': '{obj_des}' is a shield; name it in "
+                        '"shields"'
+                    )
+                continue
             if obj is None:
                 errors.append(
                     f"connection point '{des}': no connector, splice or no-connect "
@@ -2088,6 +2153,8 @@ def build_layout_spec(
                     errors.append(f"connection point '{des}': {why}")
         for obj_des in item.get("release") or []:
             obj = held.get(obj_des)
+            if obj is None and shield_plan.release(obj_des, ref):
+                continue
             old = holder.get(obj_des)
             if obj is not None and ref in pin_plan.points.get(obj["unique_id"], {}):
                 old = cp or {"unique_id": ref}  # one of the points of a split connector
@@ -2099,6 +2166,14 @@ def build_layout_spec(
             assign_records.append(["CPUNASSIGN", old["unique_id"], obj_uid])
             if (holder.get(obj_des) or {}).get("unique_id") == old["unique_id"]:
                 holder.pop(obj_des)
+        named_shields = item.get("shields") or []
+        if not isinstance(named_shields, (list, tuple)):
+            errors.append(f"connection point '{des}': shields must be a list")
+            named_shields = []
+        for name in named_shields:
+            why = shield_plan.assign(name, ref)
+            if why:
+                errors.append(f"connection point '{des}': {why}")
         for conn_uid, wanted in point_pins.items():
             why = pin_plan.assign(conn_uid, ref, wanted)
             if why:
@@ -2132,7 +2207,7 @@ def build_layout_spec(
                             rec.extend([str(pk), str(pv)])
                     cp_assoc_records.append(rec)
 
-    assign_records = pin_plan.assign_records(assign_records)
+    assign_records = pin_plan.assign_records(assign_records) + shield_plan.records()
     warnings.extend(pin_plan.dropped())
 
     # Connector connection points moved above but not listed explicitly
@@ -2581,6 +2656,7 @@ def build_layout_spec(
                 "label along with it"
             )
 
+    moved_shields = shield_plan.expected()
     unit = settings.get("length_unit")
     lengths = {}
     if unit:
@@ -2626,6 +2702,8 @@ def build_layout_spec(
             "segment_views": expect_segment_views,
             "pins": pin_plan.expected(),
             **({"styles": expect_styles} if expect_styles else {}),
+            **({"point_parameters": expect_parameters} if expect_parameters else {}),
+            **({"shields": moved_shields} if moved_shields else {}),
             **({"document": settings} if settings else {}),
             **({"bundle_lengths": lengths} if lengths else {}),
         },
@@ -2807,6 +2885,9 @@ def check_layout(
                 )
             )
     problems += check_pins(layout, expect.get("pins") or {})
+    problems += check_points(
+        layout, expect.get("point_parameters") or {}, expect.get("shields") or {}
+    )
     if before is not None:
         twice = {
             c["unique_id"]: c.get("pins_on_several_points", []) for c in before["connectors"]

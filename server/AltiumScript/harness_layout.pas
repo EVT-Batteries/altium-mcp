@@ -584,6 +584,8 @@ end;
 //   CONNECTOR|uid|x|y|orientation 0-3|mirrored 1/0
 //   CPOINT|uid or ''|designator|x|y|style|show_name|orientation|des_x|des_y
 //   CPASSIGN|cp ref|object uid       CPUNASSIGN|cp uid|object uid
+//                                     (connector, splice, no-connect or shield
+//                                      with connection: its record's UniqueId)
 //   CPPINCLEAR|connector uid          (take its pins off every connection point)
 //   CPPIN|cp ref|connector uid|part|display mode|designator|'' or =name
 //                                     (this pin on that point, which holds it)
@@ -593,6 +595,7 @@ end;
 //   COVERING|uid or ''|designator|part|library|thickness|start|end|item ref|...
 //   LABEL|uid or ''|designator|text|x|y|orientation|alignment|first_line|part|library
 //   OBJPARAM|owner ref|name|value     OBJDELPARAM|owner ref|name
+//                                     (connection point, covering or label)
 //   CPASSOC|cp ref|part|library|table|description[|name|value...]
 //   VIEW|connector uid|physical or symbol|render 1/0
 //   VIEWANGLE|connector uid|degrees   (free rotation of its views, Altium 26.12+)

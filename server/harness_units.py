@@ -64,6 +64,7 @@ COORDINATE_KEYS: dict[str, Any] = {
         "location": XY,
         "designator_location": XY,
         "texts": NAMED_TEXTS,
+        "views": {"image": RECT},
     },
     "bundles": {"points": LIST, "texts": NAMED_TEXTS, "segment_view": XY},
     "coverings": {"texts": NAMED_TEXTS},

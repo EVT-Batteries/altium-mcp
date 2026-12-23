@@ -144,6 +144,8 @@ untouched); `import_harness_changes` runs it and saves through standalone script
 | 109 | 84 | layout label | `Location`, `Text`, `Alignment`, `Orientation`, `ShowOnlyFirstLine`, `DesignItemId`; child 34 |
 | 41 + `IsImageParameter=T` | 100 | connector view (image parameter) | child of the connector, `IsHidden=T` when hidden; child 30 = the rendered picture (bitmap in `Storage`); no model path stored (found from the connector's PCBLIB implementation at render time) |
 | 115 | 90 | wire data (no geometry) | `Name`, `Comment`, `EndVertex1/2ConnectedObjectUniqueID` (layout pin / splice uids); when not default `LengthType` (0 calculated = routed + `LengthOffset`, 1 user = `UserLength`, 2 MCAD = `LengthLong`), `BundleToGoThroughUniqueId<n>` (manual path) |
+| 41 under 110 | - | parameter of a connection point | its own `UniqueID`; an image parameter `LayoutDrawingSymbolModel<n>` with `AssociatedPartUniqueId` is the point's physical model. Altium drops Comment, Description, DefaultNet, HiddenNetName, PinSelectionMemory and PinUniqueId of a point when it loads the drawing |
+| 121 | 96 | shield data | `Designator`, `Style` (1 = with connection), `ConnectedWireUniqueId<n>`, `ConnectedPinWireUniqueId<n>` (drain wires); held by a connection point under its own id with 0 pins (`AddConnector`), never assigned by an import |
 | 116 / 120 / 122 | - | splice / no-connect / twist | `Designator`, `WiringDiagramOriginUniqueId`, `ConnectedWireUniqueId<n>` (no location) |
 
 Lengths (`LengthLong`, `Physical*`) are internal coords: mm = coord / 10000 x 0.0254. Which objects

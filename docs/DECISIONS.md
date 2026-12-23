@@ -817,6 +817,13 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D104 Callouts on a layout view (P12b, `harness_drawing_layout_view.py`)**: tied to a real snap point of the
   object, or to a free point that follows no object; a source that would print "[N/A]" is refused; one target
   for all sources.
+- **D100 Parameters of a connection point (P11c)**: read under `parameters`, shown ones also in `texts` with
+  their place, as for coverings; its physical model under `views`. Names Altium drops on load are refused.
+- **D101 Shields on a connection point (P11c)**: `shields` holds one, `release` takes it off; `objects` refuses
+  a shield, and a point that holds one is not deleted. A drain wire whose shield is on no point follows only a
+  route shared by all the shield's wires.
+- **D102 `edit_harness_layout` refuses unknown keys (P11c)**: a wrong key in an entry was ignored and the call
+  reported success.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
