@@ -7,6 +7,10 @@
   the document before the write and to open it again afterwards.
 - get_kit_bom lists what one system is made of, from the saved files
   (kit_bom.py); it works without Altium and writes only the CSV asked for.
+- export_multiboard_schematic has Altium draw the schematic into a PDF, SVG or
+  PNG file.
+- _check_with_altium compares the reading of the file with what Altium's own
+  loader finds in it (multiboard_check.py): after an edit, and on request.
 - _multiboard_document is that hold on a document the server edits on disk
   (bridge command multiboard_document, AltiumScript/multiboard_document.pas);
   the Draftsman and import tools use it too.
@@ -15,10 +19,13 @@ main.py imports this module, which registers its tools on main's server with
 main's _tool() (see the note where main.py imports it).
 
 Tests (synthetic data, bridge mocked): tests/test_multiboard.py,
-tests/test_multiboard_edit.py, tests/test_kit_bom.py.
+tests/test_multiboard_edit.py, tests/test_multiboard_export.py,
+tests/test_kit_bom.py.
 """
 
 import json
+import os
+import uuid
 from pathlib import Path
 
 from altium_files import read_altium_text
@@ -35,10 +42,12 @@ async def get_multiboard_data(
     entry_map: dict | None = None,
     include_pins: bool = True,
     include_geometry: bool = False,
+    check_with_altium: bool = False,
 ) -> str:
     """
     Read and review an Altium multi-board schematic (.MbsDoc) against its harness
-    projects; read-only, works without Altium on the SAVED files.
+    projects; read-only, works without Altium on the SAVED files
+    (check_with_altium excepted).
 
     It lists the blocks (Custom Parts, child-project modules, custom_connection
     placed components) with their entries (gender, system, parameters), linked
@@ -95,6 +104,12 @@ async def get_multiboard_data(
             points with their connect positions and directions, junctions, line
             segments; y up, grid_size units), to plan edit_multiboard_schematic
             routes.
+        check_with_altium: also have Altium's own loader read the document and
+            compare its blocks, the entries of each block and the number of
+            connections with this reading (altium_check: {ran, matches,
+            differences, altium, note} or {ran: false, reason}). Needs a running
+            Altium. A document it does not hold is opened and closed again only for
+            the first check of an Altium session; the focus is then given back.
 
     Returns:
         JSON with summary, project, parameters, child_projects, library, blocks,
@@ -127,6 +142,14 @@ async def get_multiboard_data(
         logger.error(f"Error reviewing multi-board schematic: {e}")
         return json.dumps({"success": False, "error": f"Could not read {p}: {e!s}"})
     data.update(_disk_source(Path(data["file_path"])))
+    if check_with_altium:
+        # the path as given finds a document Altium holds under a mapped drive
+        document = (
+            Path(os.path.abspath(p)) if p.suffix.lower() == ".mbsdoc" else None
+        )
+        data["altium_check"] = await _check_with_altium(
+            document or Path(data["file_path"])
+        )
     return json.dumps({"success": True, **data}, indent=2, ensure_ascii=False)
 
 
@@ -246,13 +269,14 @@ async def get_kit_bom(
     return json.dumps(result, ensure_ascii=False)
 
 
-async def _multiboard_document(action: str, path: Path) -> dict | None:
+async def _multiboard_document(action: str, path: Path, **params) -> dict | None:
     """Altium's hold on a document the server edits on disk (.MbsDoc, .HarDwf):
     {open, modified} after the action (status / close / open), or None when
     Altium could not be asked."""
     try:
         response = await altium_bridge.execute_command(
-            "multiboard_document", {"action": action, "document_path": str(path)}
+            "multiboard_document",
+            {"action": action, "document_path": str(path), **params},
         )
     except Exception as e:
         logger.warning(f"multiboard_document {action} failed: {e}")
@@ -269,6 +293,197 @@ async def _multiboard_document(action: str, path: Path) -> dict | None:
                 "error": f"unexpected Altium reply: {result[:200]!r}",
             }
     return result
+
+
+async def _check_with_altium(path: Path) -> dict:
+    """Altium's loader against the reading of the saved .MbsDoc:
+    {ran: True, matches, differences, altium[, note]} or {ran: False, reason}."""
+    from multiboard import parse_mbsdoc
+    from multiboard_check import altium_counts, differences
+
+    reply = await _multiboard_document("loaded", path)
+    if reply is None:
+        return {"ran": False, "reason": "Altium could not be asked"}
+    if not reply.get("success"):
+        return {"ran": False, "reason": reply.get("error", "unknown error")}
+    try:
+        found = differences(parse_mbsdoc(path), reply)
+        counts = altium_counts(reply)
+    except Exception as e:
+        logger.warning(f"check with Altium failed: {e}")
+        return {"ran": False, "reason": str(e)}
+    check = {"ran": True, "matches": not found, "differences": found, "altium": counts}
+    if found and not any(counts.values()):
+        # Altium shows a file it cannot load as an empty document
+        check["warning"] = (
+            "Altium loads the document as EMPTY: it cannot load the file. Do not "
+            "save it in Altium, which would overwrite the file with the empty one"
+        )
+    if reply.get("left_open"):
+        check["opened_and_left_open"] = True
+    if reply.get("modified"):
+        check["note"] = (
+            "Altium holds the document with unsaved changes: it was compared as "
+            "Altium holds it, not as saved"
+        )
+    return check
+
+
+EXPORT_SUFFIXES = {".pdf": "pdf", ".svg": "svg", ".png": "png"}
+# Longest path Windows programs without long path support can write
+MAX_PATH_LENGTH = 259
+
+
+def _export_refusal(source: Path | None, output: str, overwrite: bool) -> str | None:
+    """Why this export must not be asked of Altium, or None."""
+    if not source or source.suffix.lower() != ".mbsdoc" or not source.is_file():
+        return "file_path to an existing .MbsDoc is required"
+    if not output:
+        return "output_path is required"
+    out = Path(output)
+    if not out.is_absolute():
+        return f"output_path must be a full path: {output}"
+    if out.suffix.lower() not in EXPORT_SUFFIXES:
+        return "output_path must end in .pdf, .svg or .png"
+    # Altium's process parameters are Name=Value pairs separated by '|'
+    if "|" in output or "=" in output:
+        return f"output_path must contain neither '|' nor '=': {output}"
+    if not out.parent.is_dir():
+        return f"the folder of output_path does not exist: {out.parent}"
+    if out.is_dir():
+        return f"output_path is a folder: {output}"
+    if out.exists() and not overwrite:
+        return f"{output} exists: pass overwrite=True to replace it"
+    return None
+
+
+def _draft_for(out: Path, suffix: str) -> Path:
+    """The file Altium writes first, beside out. It is created and removed here:
+    Altium answers a file it cannot write with a modal box. Raises OSError."""
+    draft = out.with_name(f"amcp_{uuid.uuid4().hex[:8]}{suffix}")
+    if max(len(str(out)), len(str(draft))) > MAX_PATH_LENGTH:
+        raise OSError(f"the path is too long (over {MAX_PATH_LENGTH} characters)")
+    with draft.open("xb"):
+        pass
+    draft.unlink()
+    return draft
+
+
+@_tool()
+async def export_multiboard_schematic(
+    ctx: Context,
+    file_path: str,
+    output_path: str,
+    overwrite: bool = False,
+    max_width: int = 0,
+    max_height: int = 0,
+    page: int = 1,
+) -> str:
+    """
+    Export an Altium multi-board schematic (.MbsDoc), the system's block diagram,
+    as a PDF, SVG or PNG drawing, through Altium (no dialog; the .MbsDoc is not
+    changed). Altium draws the document it holds, so unsaved changes show. A
+    document Altium does not hold is opened for the export and stays open
+    (opened_and_left_open; closing right after an export has crashed Altium). The
+    document that had the focus is shown again.
+
+    PDF has one page per sheet. PNG is one sheet (page), rendered here from
+    Altium's PDF export (Altium's own bitmap export leaves the blocks out). SVG
+    takes the first sheet's size and draws every sheet into that one picture: use
+    PDF or PNG for a schematic of several sheets.
+
+    Args:
+        file_path: The .MbsDoc.
+        output_path: Full path of the file to write; .pdf, .svg or .png picks the
+            format. Its folder must exist; it must contain neither '|' nor '='.
+        overwrite: Replace output_path if it exists (only after a good export).
+        max_width, max_height: PNG only: the picture is scaled, keeping its
+            shape, to fit into these pixels (at most 20000 each, 50 million in
+            all). 0 = no limit; both 0 = longest side 4000 pixels.
+        page: PNG only: the sheet to draw, 1-based.
+
+    Returns:
+        JSON with success, output_path, bytes, sheets, opened_and_left_open and
+        warnings; for a PNG also page and px [width, height].
+    """
+    from multiboard import read_mbsdoc_parts
+    from multiboard_picture import MAX_PIXELS, page_to_png
+
+    def failed(error: str) -> str:
+        return json.dumps({"success": False, "error": error})
+
+    # abspath, not resolve(): a mapped or subst drive resolved to its target
+    # would miss the document Altium holds and export the saved file instead
+    source = Path(os.path.abspath(file_path.strip())) if file_path.strip() else None
+    output = output_path.strip()
+    error = _export_refusal(source, output, overwrite)
+    if error:
+        return failed(error)
+    out = Path(output)
+    kind = EXPORT_SUFFIXES[out.suffix.lower()]
+    if (max_width or max_height) and (kind != "png" or min(max_width, max_height) < 0):
+        return failed("max_width and max_height are pixel limits of a .png export")
+    if max(max_width, max_height) > MAX_PIXELS:
+        return failed(f"max_width and max_height are at most {MAX_PIXELS}")
+    try:
+        sheets = sum(
+            name.lower().startswith("pages/") for name in read_mbsdoc_parts(source)
+        )
+    except Exception as e:
+        return failed(f"Could not read {source}: {e!s}")
+    if page != 1 and kind != "png":
+        return failed("page chooses the sheet of a .png export")
+    if not 1 <= page <= max(sheets, 1):
+        return failed(f"page {page}: the schematic has {sheets} sheets")
+
+    # Altium writes a file of its own name first: the result is known to be new,
+    # and an existing file stays until there is one to replace it with
+    asked = "pdf" if kind == "png" else kind
+    try:
+        draft = _draft_for(out, ".pdf" if kind == "png" else out.suffix)
+    except OSError as e:
+        return failed(f"cannot write {out}: {e!s}")
+    picture = draft.with_suffix(".png") if kind == "png" else None
+    params = {"output_path": str(draft), "export_format": asked}
+    error, size, reply, pixels = None, 0, None, None
+    try:
+        reply = await _multiboard_document("export", source, **params)
+        if reply is None or not reply.get("success"):
+            reason = (reply or {}).get("error", "Altium could not be asked")
+            error = f"{reason} (if Altium still runs the export, it writes {draft})"
+        elif not (draft.is_file() and draft.stat().st_size):
+            error = "Altium wrote no file (in view-only mode the export is disabled)"
+        else:
+            if picture:
+                pixels = page_to_png(draft, picture, page, max_width, max_height)
+            done = picture or draft
+            size = done.stat().st_size
+            os.replace(done, out)
+    except Exception as e:  # the PDF renderer raises its own kinds
+        error = f"Could not write {out}: {e!s}"
+    for made in filter(None, (draft, picture)):
+        try:
+            made.unlink(missing_ok=True)
+        except OSError as e:
+            error = f"{error or 'Export done'}; could not remove {made}: {e!s}"
+    if error:
+        return failed(error)
+    result = {"success": True, "output_path": str(out), "bytes": size, "sheets": sheets}
+    if reply.get("left_open"):
+        result["opened_and_left_open"] = True
+    if pixels:
+        result.update(page=page, px=pixels)
+    warnings = []
+    if reply.get("modified"):
+        warnings.append("Altium holds unsaved changes: the export shows them")
+    if sheets > 1 and kind == "svg":
+        warnings.append(
+            f"{sheets} sheets are drawn into one picture of the first sheet's size, "
+            "probably overlaid: use a .pdf or .png output_path"
+        )
+    if warnings:
+        result["warnings"] = warnings
+    return json.dumps(result, indent=2, ensure_ascii=False)
 
 
 PROJECT_SUFFIXES = (".prjhar", ".prjpcb", ".prjmbd")
@@ -417,9 +632,15 @@ async def edit_multiboard_schematic(
         dry_run: Apply in memory and report, write nothing.
 
     Returns:
-        JSON with success, results per operation, saved, backup, reopened and the
+        JSON with success, results per operation, saved, backup, reopened, the
         review summary and issues of the saved document (get_multiboard_data,
-        without pins).
+        without pins) and altium_check: Altium's own loader's blocks, entries per
+        block and number of connections compared with the saved file as read here
+        ({ran, matches, differences, altium[, warning]}). The edit stands whatever
+        it says; ran false (with reason) means nothing was compared. The first check
+        of an Altium session may open and close the .MbsDoc (the focus is given
+        back). A warning means Altium loads the file as empty: do not save it
+        there.
     """
     import shutil
     from datetime import datetime
@@ -594,6 +815,12 @@ async def edit_multiboard_schematic(
         opened = await _multiboard_document("open", p)
         reopened = bool(opened and opened.get("success") and opened.get("open"))
     review = review_multiboard(p, include_pins=False)
+    # Altium that could not be asked a moment ago is not asked again
+    if status and status.get("success"):
+        check = await _check_with_altium(p)
+    else:
+        reason = (status or {}).get("error", "Altium could not be asked")
+        check = {"ran": False, "reason": reason}
     return json.dumps(
         {
             "success": True,
@@ -603,6 +830,7 @@ async def edit_multiboard_schematic(
             "backup": str(backup),
             "was_open": was_open,
             "reopened": reopened,
+            "altium_check": check,
             "summary": review["summary"],
             "issues": review["issues"],
         },

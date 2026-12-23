@@ -26,6 +26,7 @@ document. Stop on "not executed", `executor_wedged` or an unknown dialog.
 | Q10 multi-board | `SystemDesignServer` is nil until a .MbsDoc was opened; then `GetDocumentDataByPath`: 12 virtual modules with equal entry counts, 4 connections, as our reader. `ExportToSvg`, `ExportToPdf`: written, no dialog, document unmodified |
 | Q12, output from scratch | `CreateOutputer('Report', 'BOM_PartType', name)` adds the output; an unknown type gives nil. Altium moves `[OutputGroup1]` to the end and renews `TargetPrinter` |
 | P15b `create_output` (2026-12-23) | Created with and without a document path, both run from their container; accented name and folder right in Altium; unknown type, equal name and a character outside the code page refused, file unchanged. The status report lists only the last output of a run, and two BOM outputs with one file name overwrite each other |
+| P14 (2026-12-23) | Loader check equal (12 blocks, 4 connections), also after `edit_multiboard_schematic`; PDF, SVG and PNG (from the PDF) complete, refusals right, the document unchanged. Not run: the first check of an Altium session, a multi-sheet schematic, unsaved changes |
 
 ## Wave 1
 

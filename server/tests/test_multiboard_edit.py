@@ -604,7 +604,7 @@ class EditToolTest(unittest.IsolatedAsyncioTestCase):
             [{"op": "set_title", "block": "MOD_1", "title": "New"}]
         )
         self.assertTrue(result["saved"], result)
-        self.assertEqual(self.actions, ["status", "close", "open"])
+        self.assertEqual(self.actions, ["status", "close", "open", "loaded"])
         self.assertTrue(result["reopened"])
         self.assertTrue(Path(result["backup"]).exists())
         self.assertEqual(Path(result["backup"]).read_bytes(), self.original)

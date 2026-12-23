@@ -6,6 +6,11 @@ holds the file formats in full. `§5` below is "Approaches that failed" in `docs
 `§7` the module map in `HANDOVER.md`. Add new findings under the matching heading.
 
 ## General
+- **Multi-board schematic (26.12, live 2026-12-23).** `SystemDesignServer` is nil until a `.MbsDoc` was
+  opened in the session; then `GetDocumentDataByPath` gives blocks, entries and connections. `ExportToPdf`
+  and `ExportToSvg` act on the current view, without a dialog.
+- **An `.OutJob` without a byte order mark is ANSI** (live 2026-12-23); its status report lists only the
+  last output of a run.
 - **One Altium operation at a time.** Recovery is automatic; if a result still says
   `executor_wedged: true`, stop and ask the user.
 - **The bridge runs one merged script file** (since session 17, upstream's

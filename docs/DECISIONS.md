@@ -770,6 +770,12 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
 - **D88 An OutJob without a byte order mark is ANSI (P15b)**: Altium reads it so; writing UTF-8 garbled
   accented names. A character outside the code page is refused. A file an older version of the tool wrote in
   UTF-8 is read as Altium reads it: rename the output by its number (not taken: guessing per line).
+- **D89 Multi-board export (P14)**: PDF and SVG by Altium's own processes, PNG rendered here from its PDF.
+  A document opened for the export stays open (Altium has crashed when one was closed right after an
+  export), the focus is given back. SVG of several sheets only warns.
+- **D90 Altium's loader as a second reader (P14)**: `check_with_altium` and every
+  `edit_multiboard_schematic` compare blocks, entries and connections with it; a difference is reported
+  and never undoes an edit. An empty document in Altium means that it cannot load the file: do not save it.
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.
@@ -803,6 +809,9 @@ and no fix since 26.7 retires a workaround. An entry that now works says so and 
 for its history. Before trying a new member, check that the script engine knows it:
 `altium_script_names.py check` (skill `altium-release-review`).
 
+- [26.12: live] **PNG of a multi-board schematic by Altium** (`SystemDesigner:ExportToBitmap`,
+  2026-12-23): only the sheet frame and the grid are drawn, no blocks, connections or texts, and nothing
+  is written unless both `MaxWidth` and `MaxHeight` are passed. Render the PDF export instead.
 - [26.12: static, not run] **Annotation commands without a dialog** (`AnnotateQuiet`, Annotate
   All, Reset Duplicate; 2026-12-22): called with `showDialog: false` they still end in a Yes/No,
   information or error box (`AnnotationUtils`), and nothing is applied without a Yes. Over the
