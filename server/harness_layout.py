@@ -32,6 +32,7 @@ from typing import Any
 import olefile
 import sheet_spec
 from harness_parser import (
+    LENGTH_UNITS,
     _coord,
     _text,
     _uid_list,
@@ -79,8 +80,6 @@ WEAVE_COLORS = {1: 0x222222, 2: 0x48B6D9, 3: 0x0000C0}
 BORDER_SIZES = {0: "smallest", 1: "small", 2: "medium", 3: "large"}
 # Component kinds the Properties panel offers for a covering or layout label
 LAYOUT_KINDS = {"standard": 0, "standard_no_bom": 5}
-# THarnessLengthUnit of the document
-LENGTH_UNITS = {0: "mm", 1: "cm", 2: "m", 3: "in", 4: "ft"}
 # TSheetStyle ordinals accepted by ISch_Document.SheetStyle
 SHEET_STYLES = {
     "A4": 0,

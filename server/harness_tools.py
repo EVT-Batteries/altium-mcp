@@ -78,7 +78,7 @@ from harness_parser import (
     parse_wirdoc,
     sheet_template_file,
 )
-from harness_placement import PlacementPlan, existing_taps_need_reload, pin_shift, turns
+from harness_placement import PlacementPlan, existing_taps_need_reload, pin_shift, saved_area, turns
 from harness_termination import PARAMETERS as LENGTH_KEYS
 from harness_termination import LengthPlan, SheetInCall
 from harness_units import harness_data_to_mils
@@ -817,6 +817,7 @@ async def add_harness_wiring(
     allow_closed_beta_loss: bool = False,
     termination_lengths: list | None = None,
     taps: list | None = None,
+    length_unit: str | None = None,
 ) -> str:
     """
     Add, update or remove connectors, wires, splices, taps, no-connects, text, cavity parts, twists, shields, cables, wire breaks and parameters on a Harness Wiring Diagram (.WirDoc) or Schematic.
@@ -945,15 +946,21 @@ async def add_harness_wiring(
             [{"x1": 13300, "y1": 7900, "x2": 13800, "y2": 8400, "designator": "TW1"}]
             for wires at y 8000 and 8300 (100 mils beyond each wire puts the mark's hook
             tips on them; rotation 1 for a vertical pair).
-            Altium links every wire the rectangle crosses or touches. A twist (or shield)
+            Altium links every wire the rectangle crosses or touches. A twist, shield or cable
             with the designator of an existing one is moved / resized to the new rectangle;
-            sending the rectangle of an existing one with a new designator re-annotates it.
-            Twists and shields take "parameters" (e.g. {"Twists per Unit Length": "33"}; one
-            that exists is updated), "part_number" and "source_library", shields also
-            "component_kind" (as wires). To change only these, leave the corners out and
-            name the designator, or the "unique_id" (get_harness_data) where several share
-            it: the mark then keeps its place. The saved values are compared ("twist_data",
-            "shield_data").
+            sending the rectangle of an existing one with a new designator re-annotates it
+            (or places a new one there, when another entry of the call means the existing one).
+            They take "parameters" (e.g. {"Twists per Unit Length": "33"}; one that exists is
+            updated), "part_number" and "source_library", shields and cables also
+            "component_kind" (as wires). To change only these (and a cable's comment and
+            description), leave the corners out: the object then keeps its place. The saved
+            values are compared ("twist_data", "shield_data", "cable_data").
+            One twist, shield or cable may be drawn in several places (Altium 24.2+): give
+            the designator again with the new corners and "another": True. The new object
+            takes over the part and parameters of the first (one BOM line; another part is
+            refused); the same call again updates it (compared with the saved file: marks
+            not saved in Altium yet are not seen). Where several share a designator, name
+            one by its "unique_id" (get_harness_data), with corners to move it.
         shields (list): Shields, a rectangle across the shielded wires, e.g.
             [{"x1": 13800, "y1": 7700, "x2": 14300, "y2": 8700, "style": "with_connection",
               "rotation": 0, "designator": "SH1"}]
@@ -964,7 +971,8 @@ async def add_harness_wiring(
             [{"designator": "C1", "x1": ..., "y1": ..., "x2": ..., "y2": ...,
               "comment": "BELDEN 8771", "part_number": "8771", "source_library": "my.DbLib",
               "parameters": {"Manufacturer": "Belden"}}]
-            A cable with the same designator is moved/updated instead of placed again.
+            A cable with the same designator is moved/updated instead of placed again; data
+            alone, or one more object of it: see twists.
         Twists, shields and cables take "keep_aspect" (Altium 26.12+, refused on older
             builds): false unlocks the aspect ratio so a later resize in Altium keeps a free
             width and height; true locks it (Altium's default for new ones) and Altium
@@ -994,7 +1002,7 @@ async def add_harness_wiring(
         label_updates (list): Change existing sheet texts (eLabel), e.g.
             [{"x": 7400, "y": 8200, "text": "OLD", "new_text": "NEW"}]; x/y in mils, the
             label's location; "text" (optional) must match the current text.
-        designator_updates (list): Rename existing connectors, wires, splices (Designator)
+        designator_updates (list): Rename existing connectors, wires, splices, cables (Designator)
             or no-connects (name) in place, found by the unique_id get_harness_data reports,
             e.g. [{"unique_id": "QOWDFIRS", "designator": "P3"},
                   {"unique_id": "HDWLTHQJ", "designator": "NC1", "show_name": False}].
@@ -1123,6 +1131,9 @@ async def add_harness_wiring(
             values are read back from the saved file ("termination_lengths"). With
             designator_updates, connectors and no-connects go by their new names; one the
             call removes is refused.
+        length_unit (str): The unit Altium shows the wiring diagram's lengths in, and takes for
+            one typed without a unit: "mm", "cm", "m", "in" or "ft". Display only: stored strip
+            and pull-off lengths stay the same (they are in internal units). Read back.
 
     Returns:
         str: JSON string reporting counts, saved state ("view_only" when that is why) and not_found items.
@@ -1171,6 +1182,11 @@ async def add_harness_wiring(
                 {"success": False, "error": f"no such template: {str(template_path)!r}"}
             )
         lines.append(_spec_line("SHEET_TEMPLATE", template_path))
+    if length_unit is not None:
+        try:
+            lines.append(_spec_line(*placement.length_unit_record(length_unit)))
+        except ValueError as e:
+            return json.dumps({"success": False, "error": str(e)})
 
     for du in designator_updates or []:
         show = du.get("show_name")
@@ -1462,24 +1478,28 @@ async def add_harness_wiring(
         so_far = [_spec_fields(line) for line in lines]
         placed_twists, twist_data = placement.areas("twist", twists or [], so_far)
         placed_shields, shield_data = placement.areas("shield", shields or [], so_far)
+        placed_cables, cable_data = placement.areas("cable", cables or [], so_far)
     except ValueError as e:
         return json.dumps({"success": False, "error": str(e)})
     # from here on only those with a rectangle
-    twists, shields = [t for t, _ in placed_twists], [sh for sh, _ in placed_shields]
-    for t, records in placed_twists:
+    twists, shields, cables = (
+        [entry for entry, _, _ in placed] for placed in (placed_twists, placed_shields, placed_cables)
+    )
+    for t, before, after in placed_twists:
+        lines.extend(_spec_line(*r) for r in before)
         lines.append(
             _spec_line(
                 "TWIST", *_rect(t), _rotation(t), str(t.get("designator", "")).strip()
             )
         )
         lines.extend(_keep_aspect_line(t))
-        lines.extend(_spec_line(*r) for r in records)
+        lines.extend(_spec_line(*r) for r in after)
 
-    for sh, records in placed_shields:
-        style = sh.get("style", 0)
-        if not isinstance(style, int):
+    for sh, before, after in placed_shields:
+        style = sh.get("style", 0)  # "": as it is
+        if style != "" and not isinstance(style, int):
             style = SHIELD_STYLES.get(str(style).strip().lower())
-        if style not in (0, 1):
+        if style not in (0, 1, ""):
             return json.dumps(
                 {
                     "success": False,
@@ -1487,6 +1507,7 @@ async def add_harness_wiring(
                     f"use one of {sorted(SHIELD_STYLES)}",
                 }
             )
+        lines.extend(_spec_line(*r) for r in before)
         lines.append(
             _spec_line(
                 "SHIELD",
@@ -1497,10 +1518,10 @@ async def add_harness_wiring(
             )
         )
         lines.extend(_keep_aspect_line(sh))
-        lines.extend(_spec_line(*r) for r in records)
-    lines.extend(_spec_line(*r) for r in twist_data + shield_data)
+        lines.extend(_spec_line(*r) for r in after)
 
-    for cb in cables or []:
+    for cb, before, after in placed_cables:
+        lines.extend(_spec_line(*r) for r in before)
         fields = [
             "CABLE",
             *_rect(cb),
@@ -1510,13 +1531,12 @@ async def add_harness_wiring(
             str(cb.get("part_number", "")).strip(),
             str(cb.get("source_library", "")).strip(),
         ]
-        params = dict(cb.get("parameters") or {})
-        if cb.get("description"):
-            params["Description"] = cb["description"]
-        for pk, pv in _param_pairs(params):
+        for pk, pv in _param_pairs(cb["parameters"]):
             fields.extend([pk, pv])
         lines.append(_spec_line(*fields))
         lines.extend(_keep_aspect_line(cb))
+        lines.extend(_spec_line(*r) for r in after)
+    lines.extend(_spec_line(*r) for r in twist_data + shield_data + cable_data)
 
     for wb in wire_breaks or []:
         x, y = int(wb.get("x", 0)), int(wb.get("y", 0))
@@ -1663,8 +1683,8 @@ def _check_termination_lengths(result: dict, document_path: str, lengths: Length
 
 
 def _check_placement(result: dict, placement: PlacementPlan) -> None:
-    """Report the taps, turned connectors, component types and twist / shield data
-    the saved sheet has; fail when one is not as asked."""
+    """Report the taps, turned connectors, component types, twist / shield / cable data
+    and length unit the saved sheet has; fail when one is not as asked."""
     try:
         read, wrong, warnings = placement.check()
     except (OSError, ValueError, KeyError) as e:
@@ -1765,18 +1785,9 @@ def _check_harness_links(
     misses = result.setdefault("not_found", [])
     links: dict[str, list] = {}
 
-    def rect_key(item: dict) -> tuple:
-        x1, y1, x2, y2 = _rect(item)
-        return (min(x1, x2) / 10, min(y1, y2) / 10, max(x1, x2) / 10, max(y1, y2) / 10)
-
     for kind, items in (("twist", twists), ("shield", shields), ("cable", cables)):
-        placed = {
-            (o["x1"], o["y1"], o["x2"], o["y2"]): o for o in data.get(f"{kind}s", [])
-        }
-        by_des = {o.get("designator"): o for o in data.get(f"{kind}s", [])}
         for item in items or []:
-            obj = by_des.get(item.get("designator")) if kind == "cable" else None
-            obj = obj or placed.get(rect_key(item))
+            obj = saved_area(data.get(f"{kind}s", []), item, by_name=kind == "cable")
             label = f"{kind}@{','.join(str(v) for v in _rect(item))}"
             if obj is None or not obj["wires"]:
                 misses.append(f"{label} (links no wire)")
@@ -1789,6 +1800,8 @@ def _check_harness_links(
                 entry["pin_mils"] = [pin["x"] * 10, pin["y"] * 10] if pin else None
             if kind == "cable":
                 entry["designator"] = item.get("designator", "")
+            if item.get("another") and obj:
+                entry["unique_id"] = obj["unique_id"]
             links.setdefault(f"{kind}s", []).append(entry)
 
     breaks = {(b["x"], b["y"]): b for b in data.get("wire_breaks", [])}
@@ -3452,14 +3465,25 @@ async def _sync_harness_from_library(
                     }
                 )
                 continue
+            if not cb["unique_id"]:
+                unresolved.append(
+                    {
+                        "designator": cb.get("designator") or "cable",
+                        "reason": "it has no unique id to find it by",
+                    }
+                )
+                continue
             table, row = found
             cable_updates.append(
                 {
-                    "designator": cb.get("designator", ""),
-                    **{k: round(cb[k] * 10) for k in ("x1", "y1", "x2", "y2")},
+                    "unique_id": cb["unique_id"],  # names and corners need not be exact
                     "part_number": cb["part_number"],
                     "source_library": src_lib,
-                    "parameters": with_aliases(table.parameters(row)),
+                    "parameters": {
+                        k: v
+                        for k, v in with_aliases(table.parameters(row)).items()
+                        if k.strip().upper() != "DESIGNATOR"
+                    },
                 }
             )
 
@@ -4294,7 +4318,8 @@ async def get_harness_data(
     (style 1) also gives its pin and drain_wires. Wire breaks give the wire they sit on;
     wires with the same designator on other sheets of the project are one connection.
     Connectors give their orientation (0-3, quarter turns counter-clockwise), mirrored and
-    component_kind; twists and shields their part_number, source_library and parameters.
+    component_kind; twists, shields and cables their part_number, source_library and
+    parameters (several of one designator are one object drawn in several places).
     Each pin's connection is the same text on all pins the wiring joins; its net is a
     label: on a wire without a name the wire's designator (net_unnamed).
     A splice with style "tap" sits on through_wire and joins branch_wires to it: one net,
@@ -4305,7 +4330,8 @@ async def get_harness_data(
     numbers). strip_length / pull_off_length ({raw, mm}; mm null when not a number) stand
     on a crimp, on the pin of an empty cavity or on a no-connect; unused_lengths are left
     on the pin of a filled cavity. document_parameters (wiring diagram and layout
-    drawing) are the title block's (Title, Revision, DrawnBy, ...; those set); a
+    drawing) are the title block's (Title, Revision, DrawnBy, ...; those set), length_unit
+    (both) the unit Altium shows lengths in (mm, cm, m, in, ft); a
     project gives project_parameters. closed_beta_objects counts objects of Altium's
     closed-beta features; those in lost_on_save disappear at any save (kept whatever
     fields asks for).
@@ -4357,7 +4383,7 @@ async def get_harness_data(
     {name, size, bold, italic}, orientation and justification; font_from in
     add_harness_wiring copies them) and lines (lines and polylines, e.g. arrows: points,
     width, colour, start_shape / end_shape). A layout drawing also gives its sheet (style,
-    width / height and border margin, mils), sheet_style, sheet_orientation, length_unit and, per view
+    width / height and border margin, mils), sheet_style, sheet_orientation and, per view
     picture,
     image.content_half: the half size of the part the picture shows (its plain background
     left out), and image.empty: True when the stored picture shows no part (Altium drew

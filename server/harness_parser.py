@@ -174,6 +174,18 @@ def component_kind(props: dict[str, str]) -> str:
     return COMPONENT_KIND_NAMES.get(kind, "standard")
 
 
+# Altium's THarnessLengthUnit
+LENGTH_UNITS = {0: "mm", 1: "cm", 2: "m", 3: "in", 4: "ft"}
+
+
+def _length_unit(records: list[dict[str, str]]) -> str:
+    """The unit a wiring diagram shows its lengths in, from its sheet record; Altium
+    leaves mm out."""
+    sheet = next((r for r in records if r.get("RECORD") == "104"), {})
+    unit = int(sheet.get("HarnessLengthUnit", 0) or 0)
+    return LENGTH_UNITS.get(unit, str(unit))
+
+
 def document_parameters(records: list[dict[str, str]]) -> dict[str, str]:
     """The document's parameters (title block: Title, Revision, DrawnBy, ...): the
     parameter records without an owner. Those not set ("*") are left out."""
@@ -1217,6 +1229,7 @@ def parse_wirdoc_records(
         "lines": graphics["lines"],
         "net_labels": net_labels,
         "document_parameters": document_parameters(records),
+        **({"length_unit": _length_unit(records)} if Path(file_path).suffix.lower() == ".wirdoc" else {}),
         "nets": [],
         "net_connections": {},
     }

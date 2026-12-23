@@ -1,5 +1,6 @@
 """What add_harness_wiring checks and reads back for taps, turned connectors, the
-component type of connectors, and the parameters and part of twists and shields.
+component type of connectors, twists, shields and cables (which object an entry means,
+their parameters and part), and the length unit.
 
 PlacementPlan refuses (ValueError) what cannot work before anything is sent, gives
 the spec records (P11...) and compares the saved sheet with what was asked. Points
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from harness_parser import COMPONENT_KIND_NAMES, parse_wirdoc
+from harness_parser import COMPONENT_KIND_NAMES, LENGTH_UNITS, parse_wirdoc
 
 Point = tuple[float, float]
 Record = list[str]  # the fields of one spec record
@@ -23,9 +24,11 @@ TAP_LENGTH = 100
 DIRECTIONS = ((1, 0), (0, 1), (-1, 0), (0, -1))
 # side of the through wire the branch leaves on -> orientation of the tap
 BRANCH_SIDES = {"left": 0, "down": 1, "right": 2, "up": 3}
-AREA_KEYS = {"parameters", "part_number", "source_library", "component_kind"}
+AREA_TEXTS = ("comment", "part_number", "source_library", "component_kind")  # and the parameters
+AREA_IDS = {"twist": "93", "shield": "92", "cable": "98"}  # ObjectId
 CORNERS = ("x1", "y1", "x2", "y2")
 _EXACT = 0.01  # mils; on an imperial sheet Altium joins only what meets exactly
+_AT = 1.01  # mils; corners are sent as whole mils, a mark off the grid has others
 
 
 def _mils(x: float, y: float) -> Point:
@@ -189,6 +192,108 @@ def _tap(item: Any) -> dict[str, Any]:
     return {"designator": name, "at": at, "orientation": side, "on": on}
 
 
+def _area_name(kind: str, entry: dict[str, Any]) -> str:
+    return f"{kind} {' '.join(filter(None, (entry['designator'], entry['unique_id']))) or '?'}"
+
+
+def _area_entry(kind: str, item: Any) -> dict[str, Any]:
+    """A twists / shields / cables entry without what is None, its texts stripped, its
+    corners as integers, and a cable's description among its parameters."""
+    if not isinstance(item, dict):
+        raise ValueError(f"{kind}s entries must be objects: {item!r}")  # noqa: TRY004
+    entry = {k: v for k, v in item.items() if v is not None}
+    for key in ("designator", "unique_id"):
+        entry[key] = str(entry.get(key, "")).strip()
+    for key in ("comment", "part_number", "source_library"):
+        if key in entry:
+            entry[key] = str(entry[key]).strip()
+    where = _area_name(kind, entry)
+    corners = [c for c in CORNERS if c in entry]
+    if corners and len(corners) < 4:
+        raise ValueError(f"{where}: give all of x1, y1, x2, y2 (mils), or none of them to change only its data")
+    for c in corners:
+        try:
+            entry[c] = round(float(entry[c]))
+        except (TypeError, ValueError, OverflowError):  # nan, inf
+            raise ValueError(f"{where}: {c} must be mils, not {entry[c]!r}") from None
+    if kind != "cable" and entry.get("comment"):
+        raise ValueError(f"{where}: Altium's scripts cannot set the comment of a {kind}: leave comment out")
+    another = entry.setdefault("another", False)
+    if not isinstance(another, bool):
+        raise ValueError(f"{where}: another is true or false, not {another!r}")  # noqa: TRY004
+    if another and (not corners or not entry["designator"] or entry["unique_id"]):
+        raise ValueError(
+            f"{where}: another places one more object of a designator: give the designator and x1, y1, x2, y2 "
+            "(mils), and no unique_id"
+        )
+    entry["parameters"] = _area_parameters(kind, entry, where)
+    return entry
+
+
+def _area_parameters(kind: str, entry: dict[str, Any], where: str) -> dict[str, str]:
+    """The parameters an entry sets. A cable's Comment is taken as its comment."""
+    given = entry.get("parameters") or {}
+    if not isinstance(given, dict):
+        raise ValueError(f"{where}: parameters must be an object of names and values")  # noqa: TRY004
+    values = {str(k).strip(): str(v) for k, v in given.items() if v is not None and str(v).strip()}
+    if "" in values:
+        raise ValueError(f"{where}: a parameter without a name")
+    if len({k.upper() for k in values}) < len(values):
+        raise ValueError(f"{where}: a parameter is given twice (names ignore case)")
+    if kind == "cable":
+        for name in [k for k in values if _is(k, "Comment")]:
+            comment = values.pop(name).strip()
+            entry["comment"] = entry.get("comment") or comment
+        description = str(entry.get("description", ""))
+        if description.strip():
+            values = {k: v for k, v in values.items() if not _is(k, "Description")} | {"Description": description}
+    for reserved in ("Designator", "Comment"):
+        if any(_is(k, reserved) for k in values):
+            raise ValueError(f"{where}: {reserved} is no parameter to set here")
+    return values
+
+
+def _with_data(base: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
+    """The data of base with what an entry gives."""
+    data = {k: base.get(k, "") if entry.get(k, "") == "" else entry[k] for k in AREA_TEXTS}
+    parameters = {k: v for k, v in base.get("parameters", {}).items() if v}
+    for name, value in entry["parameters"].items():
+        parameters = {k: v for k, v in parameters.items() if not _is(k, name)} | {name: value}
+    return {**data, "parameters": parameters}
+
+
+def _rectangle(entry: dict[str, Any]) -> tuple[int, int, int, int]:
+    x1, y1, x2, y2 = (entry[c] for c in CORNERS)
+    return (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+
+
+def _one_place(a: tuple[float, ...], b: tuple[float, ...], any_height: bool = False) -> bool:
+    """Whether two rectangles are the same one, to 1 mil."""
+    return all(abs(p - q) < _AT for p, q in zip(a[:3] if any_height else a, b))
+
+
+def _at(objects: list[dict[str, Any]], entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The objects of a parsed sheet with the rectangle of an entry. Altium changes the
+    height of one whose aspect ratio is locked: without one those of the entry's name
+    (or without a name, as the entry) that differ in height only."""
+    asked = _rectangle(entry)
+    corners = [((*_mils(o["x1"], o["y1"]), *_mils(o["x2"], o["y2"])), o) for o in objects]
+    return [o for has, o in corners if _one_place(has, asked)] or [
+        o for has, o in corners if entry.get("keep_aspect") and _one_place(has, asked, any_height=True)
+        and _is(o.get("designator") or "", entry.get("designator") or "")]
+
+
+def saved_area(objects: list[dict[str, Any]], entry: dict[str, Any], by_name: bool = False) -> dict[str, Any] | None:
+    """The object of a parsed sheet at the rectangle of a placed entry, the one with
+    its designator first; with by_name else the only one of that designator, unless the
+    entry names one of several."""
+    by_name = by_name and not (entry.get("another") or entry.get("unique_id"))
+    name = str(entry.get("designator") or "").strip()
+    named = [o for o in objects if _is(o.get("designator") or "", name)]
+    found = _at(named, entry) or _at(objects, entry) or (named if by_name and name and len(named) == 1 else [])
+    return found[0] if found else None
+
+
 class PlacementPlan:
     """What one call asks for, collected while its records are built. The two
     readers turn a component type and a part (letter or number) into numbers."""
@@ -204,6 +309,8 @@ class PlacementPlan:
         self._turns: list[dict[str, Any]] = []
         self._kinds: dict[str, int] = {}
         self._areas: list[dict[str, Any]] = []
+        self._shared: set[tuple[str, str]] = set()  # kind, designator of several objects
+        self._unit = ""
 
     @property
     def sheet(self) -> dict[str, Any]:
@@ -216,7 +323,7 @@ class PlacementPlan:
         return self._sheet
 
     def asked(self) -> bool:
-        return bool(self._taps or self._turns or self._kinds or self._areas)
+        return bool(self._taps or self._turns or self._kinds or self._areas or self._shared or self._unit)
 
     def _kind(self, value: Any, where: str) -> int:
         kind = self._component_kind(value)
@@ -400,103 +507,258 @@ class PlacementPlan:
             )
         return through[0]["name"]
 
-    # --- Twists and shields -------------------------------------------------------
+    # --- Twists, shields and cables -----------------------------------------------
 
     def areas(
-        self, kind: str, items: list[dict[str, Any]], records: list[Record]
-    ) -> tuple[list[tuple[dict[str, Any], list[list[Any]]]], list[list[Any]]]:
-        """The twists / shields entries that place or move a rectangle, each with the
-        records of its data, and the records of the entries that only give data for
-        one of the saved sheet, which keeps its place. records: the call's so far."""
-        removed = {f[1] for name, *f in records if name == "REMOVE"}
-        placed, data = [], []
-        for item in items:
-            if all(c in item for c in CORNERS) or not item.keys() & {*AREA_KEYS, "unique_id"}:
-                placed.append((item, self._placed_area(kind, item)))
-            else:
-                data.append(self._area_on_sheet(kind, item, removed))
+        self, kind: str, items: list[Any], records: list[Record]
+    ) -> tuple[list[tuple[dict[str, Any], list[list[Any]], list[list[Any]]]], list[list[Any]]]:
+        """The twists / shields / cables entries that place or move a rectangle, each
+        with the records before and after its own, and the records of those that only
+        give data for one of the saved sheet, which keeps its place. records: the
+        call's so far. The script finds an object of the saved sheet by its unique id:
+        names need not be unique, and corners off the grid cannot be sent."""
+        placed: list[tuple[dict[str, Any], list[list[Any]], list[list[Any]]]] = []
+        data: list[list[Any]] = []
+        if not items:
+            return placed, data
+        there, gone = self._areas_left(kind, records)
+        # another one comes last: it takes over the data the call gives the first
+        entries = sorted((_area_entry(kind, i) for i in items), key=lambda e: e["another"])
+        known: dict[str, dict[str, Any]] = {}  # the data a name has after the entries so far
+        taken: set[Any] = set()  # what they place or move
+        copied = any(r[0] == "COPYFROM" and _copies(r, AREA_IDS[kind]) for r in records)
+        for entry, target, new in self._meant(kind, entries, there, gone, copied):
+            by_id = bool(entry["unique_id"])
+            if target and (not entry["designator"] or _is(entry["designator"], target["designator"])):
+                entry["designator"] = target["designator"]  # else the one at its place is renamed
+            name, key = entry["designator"], entry["designator"].upper()
+            same = [o for o in there if name and _is(o["designator"], name)]
+            if name:
+                base = known.get(key) or next(iter(same), target or {})
+                if entry["another"]:
+                    target = self._another(kind, entry, base, [o for o in same if o["unique_id"] not in taken])
+                known[key] = _with_data(base, entry)
+                if entry["another"] or len(same) > 1:
+                    self._shared.add((kind, key))
+            if "x1" not in entry:
+                data += self._data_alone(kind, entry, target)
+                continue
+            uid = target["unique_id"] if target else ""
+            alone = key and not (entry["another"] or by_id or len(same) > 1)  # the only entry of its name
+            for once in (uid, alone and key, name and (key, *_rectangle(entry))):
+                if once and once in taken:
+                    raise ValueError(
+                        f"{kind} {name or uid} is listed twice: give each its own designator, or its own place "
+                        'and "another": true for a second object of the same one'
+                    )
+                taken.add(once)
+            if target:
+                entry.setdefault("style", "")  # a moved shield keeps its style
+            pick = [["P11PICK", "UID", uid]] if uid else [["P11PICK", "NEW"]] if new else []
+            placed.append((entry, pick, self._area_records(kind, entry, "", uid)))
         return placed, data
 
-    def _placed_area(self, kind: str, item: dict[str, Any]) -> list[list[Any]]:
-        """The records of the data of an entry with corners."""
-        name = str(item.get("designator") or "").strip()
-        if "unique_id" in item:
-            raise ValueError(
-                f"{kind} {name or '?'}: unique_id names one that keeps its place; leave it or the corners out"
-            )
-        if not item.keys() & AREA_KEYS:
-            return []
-        if name:
-            self._one_of(kind, name, [o for o in self.sheet[f"{kind}s"] if _is(o["designator"], name)])
-        return self._area_records(kind, item, "")
+    def _meant(
+        self, kind: str, entries: list[dict[str, Any]], there: list[dict[str, Any]], gone: list[dict[str, Any]],
+        copied: bool,
+    ) -> list[tuple[dict[str, Any], dict[str, Any] | None, bool]]:
+        """Each entry with the object of the saved sheet it means, or None, and whether
+        it places a new one then (else the script looks for its name and rectangle: it
+        may be copied in the same call). Whatever the order of the entries: first the
+        unique id, then the designator (of several the one at the corners), then the
+        object at the corners, unless another entry means that one. Refused when it is
+        not clear. copied: the call copies objects of the kind. The one an entry with
+        another means is found with the data of its name (_another)."""
+        targets: list[dict[str, Any] | None] = []
+        kept: list[dict[str, Any]] = []  # objects no other entry may take for being at its place
+        for entry in entries:
+            named = [o for o in there if entry["designator"] and _is(o["designator"], entry["designator"])]
+            target = None
+            if entry["another"]:
+                kept += named
+            elif entry["unique_id"] or "x1" not in entry:
+                target = self._area_named(kind, entry, there, gone)
+            elif named:
+                at = _at(named, entry)
+                if len(at) == 1 and at[0]["unique_id"]:
+                    named = at
+                self._one_of(kind, entry["designator"], named)
+                target = named[0]
+            targets.append(target)
+            kept += [target] if target else []
+        out = []
+        for i, (entry, target) in enumerate(zip(entries, targets)):
+            new = entry["another"]
+            if target is None and not new:
+                name = entry["designator"]
+                at = _at(there, entry)
+                free = [o for o in at if not any(o is k for k in kept) and not (name and o["renamed"])]
+                here = [j for j, e in enumerate(entries)
+                        if j != i and "x1" in e and _one_place(
+                            _rectangle(e), _rectangle(entry), bool(e.get("keep_aspect") or entry.get("keep_aspect")))]
+                if free and any(targets[j] is None and not entries[j]["another"] for j in here):
+                    raise ValueError(
+                        f"{kind}s {', '.join(entries[j]['designator'] or '?' for j in sorted([i, *here]))}: several "
+                        f"entries at the place of {free[0]['designator'] or kind} ({free[0]['unique_id']}): name the "
+                        "one that is there with unique_id"
+                    )
+                if copied and (at or here) and (name or not free):
+                    raise ValueError(
+                        f"{_area_name(kind, entry)}: it is not on the saved sheet, may be copied by copy_objects, and "
+                        f"its place is that of another {kind}: place or change it in a second call, after the copy"
+                    )
+                if not name and not free:
+                    self._own_place(kind, at, [entries[j] for j in here], entries, targets)
+                target = next(iter(free), None)
+                new = target is None and bool(at or here)
+            out.append((entry, target, new))
+        return out
 
-    def _area_on_sheet(self, kind: str, item: dict[str, Any], removed: set[str]) -> list[Any]:
-        """The record of an entry without corners. The script finds the object by its
-        unique id: names need not be unique, and corners off the grid cannot be sent."""
-        name, uid = (str(item.get(k) or "").strip() for k in ("designator", "unique_id"))
-        where = f"{kind} {' '.join(filter(None, (name, uid))) or '?'}"
-        found = [
-            o for o in self.sheet[f"{kind}s"]
-            if (name or uid) and (not name or _is(o["designator"], name)) and (not uid or o["unique_id"] == uid)
-        ]
-        if not found or item.keys() & set(CORNERS):
+    @staticmethod
+    def _own_place(
+        kind: str, at: list[dict[str, Any]], here: list[dict[str, Any]], entries: list[dict[str, Any]],
+        targets: list[dict[str, Any] | None],
+    ) -> None:
+        """Refuse an entry without a name for a new object where another one stays or is
+        placed. at: the objects at its place; here: the other entries for that place."""
+        moved = [t for e, t in zip(entries, targets) if t and "x1" in e]
+        stay = [o["designator"] or o["unique_id"] for o in at if not any(o is m for m in moved)]
+        names = list(dict.fromkeys([*stay, *(e["designator"] or e["unique_id"] or "?" for e in here)]))
+        if names:
             raise ValueError(
-                f"{where}: give x1, y1, x2, y2 (mils), or none of them and the designator or unique_id "
-                f"of a {kind} on the saved sheet"
+                f"{kind} without a designator: its place is listed twice, or is that of a {kind} another entry "
+                f"means ({', '.join(names)}): give all of one {kind} in one entry, with its designator, or each "
+                "its own place"
+            )
+
+    def _areas_left(
+        self, kind: str, records: list[Record]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The objects of a kind on the saved sheet as the records so far leave them,
+        renamed (and marked so), and those they remove."""
+        if not self._path.is_file():
+            return [], []
+        names = {f[0]: f[1] for record, *f in records if record == "DESIGNATOR" and f[0]}
+        removed = {f[1] for record, *f in records if record == "REMOVE"}
+        there: list[dict[str, Any]] = []
+        gone: list[dict[str, Any]] = []
+        for o in self.sheet[f"{kind}s"]:
+            name = names.get(o["unique_id"], o["designator"] or "")
+            (gone if o["unique_id"] in removed else there).append(
+                {**o, "designator": name, "renamed": o["unique_id"] in names})
+        return there, gone
+
+    def _area_named(
+        self, kind: str, entry: dict[str, Any], there: list[dict[str, Any]], gone: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """The one object of the saved sheet an entry names that has a unique_id or no
+        corners."""
+        name, uid = entry["designator"], entry["unique_id"]
+        where = _area_name(kind, entry)
+
+        def named(objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return [o for o in objects if (name or uid) and (not name or _is(o["designator"], name))
+                    and (not uid or o["unique_id"] == uid)]
+
+        found = named(there)
+        if not found and named(gone):
+            raise ValueError(f"{where}: the call removes it")
+        if not found:
+            raise ValueError(
+                f"{where}: no such {kind} on the saved sheet. Without x1, y1, x2, y2 (mils) an entry needs the "
+                f"designator or unique_id of one that is there; a new {kind} needs the corners and no unique_id"
             )
         self._one_of(kind, name, found)
-        shape = [k for k in ("rotation", "style", "keep_aspect") if item.get(k) is not None]
-        if shape:
-            raise ValueError(f"{where}: {', '.join(shape)} needs its corners x1, y1, x2, y2 too")
-        if found[0]["unique_id"] in removed:
-            raise ValueError(f"{where}: the call removes it")
-        if not found[0]["unique_id"]:
-            raise ValueError(f"{where}: it has no unique id to find it by; give its corners x1, y1, x2, y2 too")
-        records = self._area_records(kind, {**item, "designator": found[0]["designator"]}, found[0]["unique_id"])
-        if not records:
-            raise ValueError(f"{where}: nothing to set")
-        return records[0]
+        return found[0]
 
     @staticmethod
     def _one_of(kind: str, name: str, found: list[dict[str, Any]]) -> None:
         if len(found) > 1:
             raise ValueError(
                 f"{kind} {name}: {len(found)} have that designator on the saved sheet "
-                f"({', '.join(o['unique_id'] for o in found)}): name the one with unique_id, without corners"
+                f"({', '.join(o['unique_id'] for o in found)}): name the one with unique_id (with corners to move "
+                'it, without to change its data), or place one more with corners and "another": true'
             )
 
-    def _area_records(self, kind: str, item: dict[str, Any], uid: str) -> list[list[Any]]:
-        """P11AREA|unique id|component type|part number|library[|name|value...] ('' as
-        unique id: the twist or shield of the record before; elsewhere: left as it is),
-        or none when the entry gives no data."""
-        name = str(item.get("designator") or "").strip()
-        where = f"{kind} {name or uid or '?'}"
+    @staticmethod
+    def _another(
+        kind: str, entry: dict[str, Any], base: dict[str, Any], same: list[dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """The object an entry with another means when it is there already, at its
+        rectangle. A new one takes over base, the data of the others of its name:
+        Altium's BOM has one line for them, with the part of whichever it sorts first."""
+        where, part = _area_name(kind, entry), entry.get("part_number")
+        if base and part and part != base.get("part_number"):
+            raise ValueError(
+                f"{where}: the {kind} of that name has the part {base.get('part_number') or '(none)'}, not {part}. "
+                "They are one BOM line and need the same part: leave part_number out to take it over, or give "
+                "the new part to every one of them in this call"
+            )
+        target = next(iter(_at(same, entry)), None)
+        if target is None:
+            entry.update({k: v for k, v in _with_data(base, entry).items() if v not in ("", "standard")})
+            if kind != "cable":
+                entry.pop("comment", None)  # a script cannot set it
+        elif not target["unique_id"]:
+            raise ValueError(f"{where}: it is there already, without a unique id to find it by")
+        return target
+
+    def _data_alone(self, kind: str, entry: dict[str, Any], target: dict[str, Any]) -> list[list[Any]]:
+        """The records of an entry without corners."""
+        where, uid = _area_name(kind, {**entry, "unique_id": ""}), target["unique_id"]
+        shape = [k for k in ("rotation", "style", "keep_aspect") if k in entry]
+        if shape:
+            raise ValueError(f"{where}: {', '.join(shape)} needs its corners x1, y1, x2, y2 too")
+        if not uid:
+            raise ValueError(f"{where}: it has no unique id to find it by; give its corners x1, y1, x2, y2 too")
+        records = self._area_records(kind, entry, uid, uid)
+        if not records:
+            raise ValueError(f"{where}: nothing to set; to move it give x1, y1, x2, y2")
+        return records
+
+    def _area_records(self, kind: str, entry: dict[str, Any], ref: str, uid: str) -> list[list[Any]]:
+        """P11AREA|ref|component type|part number|library[|name|value...] and, for a
+        cable, P11COMMENT|ref|comment, for the data an entry gives. ref: a unique id, ''
+        for the object of the record before ('' elsewhere: left as it is). The record of
+        a placed cable has all but the component type itself. uid: of the object, '' for
+        a new one."""
         component_kind: int | str = ""
-        if item.get("component_kind") is not None:
-            if kind != "shield":
-                raise ValueError(f"{where}: a {kind} has no component_kind")
-            component_kind = self._kind(item["component_kind"], where)
-        parameters = item.get("parameters") or {}
-        if not isinstance(parameters, dict):
-            raise ValueError(f"{where}: parameters must be an object of names and values")  # noqa: TRY004
-        values = {str(k).strip(): str(v) for k, v in parameters.items() if v is not None and str(v).strip()}
-        if "" in values:
-            raise ValueError(f"{where}: a parameter without a name")
-        for reserved in ("Designator", "Comment"):
-            if any(_is(k, reserved) for k in values):
-                raise ValueError(f"{where}: {reserved} is no parameter to set here")
-        if len({k.upper() for k in values}) < len(values):
-            raise ValueError(f"{where}: a parameter is given twice (names ignore case)")
-        part, library = (str(item.get(k) or "").strip() for k in ("part_number", "source_library"))
-        if not values and not part and not library and component_kind == "":
+        if "component_kind" in entry:
+            if kind == "twist":
+                raise ValueError(f"{_area_name(kind, entry)}: a twist has no component_kind")
+            component_kind = self._kind(entry["component_kind"], _area_name(kind, entry))
+        comment, part, library = (entry.get(k, "") for k in ("comment", "part_number", "source_library"))
+        parameters = entry["parameters"]
+        if not (comment or part or library or parameters) and component_kind == "":
             return []
         self._areas.append({
-            "kind": kind, "designator": name, "uid": uid,
-            "corners": None if uid else [int(item[c]) for c in CORNERS],
+            "kind": kind, "designator": entry["designator"], "uid": uid, "entry": entry,
             "component_kind": component_kind, "part_number": part, "source_library": library,
-            "parameters": values,
+            "comment": comment, "parameters": parameters,
         })
-        return [["P11AREA", uid, component_kind, part, library, *(v for pair in values.items() for v in pair)]]
+        if kind == "cable" and not ref:
+            return [["P11AREA", "", component_kind, "", ""]] if component_kind != "" else []
+        records: list[list[Any]] = []
+        if part or library or parameters or component_kind != "":
+            pairs = [v for pair in parameters.items() for v in pair]
+            records.append(["P11AREA", ref, component_kind, part, library, *pairs])
+        if comment:
+            records.append(["P11COMMENT", ref, comment])
+        return records
+
+    # --- The document -------------------------------------------------------------
+
+    def length_unit_record(self, value: Any) -> list[Any]:
+        """P11DOC|<length unit>. Altium only shows lengths in it: what a wiring diagram
+        stores (StripLength, PullOffLength) is in internal units whatever it is."""
+        numbers = {name: number for number, name in LENGTH_UNITS.items()}
+        unit = str(value).strip().lower()
+        if unit not in numbers:
+            raise ValueError(f"length_unit must be one of {list(numbers)}, not {value!r}")
+        if self._path.suffix.lower() != ".wirdoc":
+            raise ValueError("length_unit: only a wiring diagram (.WirDoc) has one here")
+        self._unit = unit
+        return ["P11DOC", numbers[unit]]
 
     # --- The saved sheet ----------------------------------------------------------
 
@@ -511,6 +773,11 @@ class PlacementPlan:
         self._check_turns(saved, report, wrong, warnings)
         self._check_kinds(saved, report, wrong)
         self._check_areas(saved, report, wrong)
+        self._check_shared(saved, warnings)
+        if self._unit:
+            report["length_unit"] = saved["length_unit"]
+            if saved["length_unit"] != self._unit:
+                wrong.append(f"length_unit ({saved['length_unit']}, asked {self._unit})")
         return report, wrong, warnings
 
     def _check_taps(
@@ -594,19 +861,16 @@ class PlacementPlan:
 
     def _check_areas(self, saved: dict[str, Any], report: dict[str, Any], wrong: list[str]) -> None:
         for area in self._areas:
-            kind, name = area["kind"], area["designator"]
+            kind, name, uid = area["kind"], area["designator"], area["uid"]
             objects = saved[f"{kind}s"]
-            if area["uid"]:
-                label = f"{kind}:{name or area['uid']}"
-                found = next((o for o in objects if o["unique_id"] == area["uid"]), None)
-            elif name:
-                label = f"{kind}:{name}"
-                found = next((o for o in objects if _is(o["designator"], name)), None)
+            if uid:
+                found = next((o for o in objects if o["unique_id"] == uid), None)
             else:
-                x1, y1, x2, y2 = area["corners"]
-                corners = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
-                label = f"{kind}:{','.join(map(str, corners))}"
-                found = next((o for o in objects if [round(o[c] * 10) for c in CORNERS] == corners), None)
+                found = saved_area(objects, area["entry"], by_name=True)
+            key = name or uid or f"{kind}:{','.join(map(str, _rectangle(area['entry'])))}"
+            if name and sum(_is(o["designator"], name) for o in objects) > 1:
+                key = f"{name} ({found['unique_id'] if found else uid or 'new'})"
+            label = f"{kind}:{key}" if name or uid else key
             if found is None:
                 wrong.append(f"{label} (not in the saved sheet)")
                 continue
@@ -616,33 +880,56 @@ class PlacementPlan:
                 "part_number": found["part_number"],
                 "source_library": found["source_library"],
             }
+            if area["comment"]:
+                read["comment"] = found["comment"]
             wanted = {k: area[k] for k in read if area[k]}
             if area["component_kind"] != "":
                 read["component_kind"] = found["component_kind"]
                 wanted["component_kind"] = COMPONENT_KIND_NAMES[area["component_kind"]]
-            for key, value in wanted.pop("parameters", {}).items():
-                if read["parameters"][key] != value:
-                    wrong.append(f"{label} ({key} {read['parameters'][key]!r}, asked {value!r})")
-            for key, value in wanted.items():
-                if read[key] != value:
-                    wrong.append(f"{label} ({key} {read[key]!r}, asked {value!r})")
-            report.setdefault(f"{kind}_data", {})[name or label] = read
+            for name_, value in wanted.pop("parameters", {}).items():
+                if not _saved_as(read["parameters"][name_], value):
+                    wrong.append(f"{label} ({name_} {read['parameters'][name_]!r}, asked {value!r})")
+            for name_, value in wanted.items():
+                if not _saved_as(read[name_], value):
+                    wrong.append(f"{label} ({name_} {read[name_]!r}, asked {value!r})")
+            report.setdefault(f"{kind}_data", {})[key] = read
+
+    def _check_shared(self, saved: dict[str, Any], warnings: list[str]) -> None:
+        """Warn of objects of one designator whose data differ."""
+        for kind, name in sorted(self._shared):
+            objects = [o for o in saved[f"{kind}s"] if _is(o["designator"], name)]
+            data = [
+                {**{k: o.get(k, "") for k in AREA_TEXTS}, **{k.upper(): v for k, v in o["parameters"].items() if v}}
+                for o in objects
+            ]
+            differ = sorted({k for d in data for k in d if any(d[k] != other.get(k) for other in data)})
+            if differ:
+                warnings.append(
+                    f"{kind} {objects[0]['designator']}: its {len(objects)} objects differ in {', '.join(differ)}. "
+                    "Altium's BOM has one line for them, with the values of one or the other: give them the same "
+                    f"({', '.join(o['unique_id'] for o in objects)})"
+                )
+
+
+def _saved_as(read: Any, value: str) -> bool:
+    """Whether a value reads back as asked; Altium's "*" is read as empty."""
+    return read is not None and str(read).strip() == ("" if value.strip() == "*" else value.strip())
 
 
 def existing_taps_need_reload(plan: PlacementPlan, records: list[Record]) -> bool:
     """Whether a call changes or copies wires where there are taps: Altium finds the
     wire through a tap only when it loads the document."""
-    copied = [r for r in records if r[0] == "COPYFROM" and _copies_wiring(r)]
+    copied = [r for r in records if r[0] == "COPYFROM" and _copies(r, "82", "83")]
     if not copied and not any(r[0] in ("WIRE", "REROUTE", "REMOVE") for r in records):
         return False
     return _has_taps(plan.sheet) or any(_source_has_taps(r[1]) for r in copied)
 
 
-def _copies_wiring(record: Record) -> bool:
+def _copies(record: Record, *kinds: str) -> bool:
     """Whether a COPYFROM record (its fields 8 and 9: the object types left out, and
-    the only ones copied) takes wires or splices along."""
+    the only ones copied) takes objects of one of the kinds (ObjectIds) along."""
     out, only = ((record[i] if len(record) > i else "").split(",") for i in (8, 9))
-    return any(t in only if only != [""] else t not in out for t in ("82", "83"))
+    return any(t in only if only != [""] else t not in out for t in kinds)
 
 
 def _has_taps(sheet: dict[str, Any]) -> bool:

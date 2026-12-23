@@ -1661,10 +1661,11 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             ],
             "splices": [{"designator": "SP1", "associated_parts": [{"part_number": "B-1"}]}],
             "cables": [{"designator": "C1", "x1": 100, "y1": 200, "x2": 110, "y2": 250,
-                        "part_number": "CB-1"}],
+                        "unique_id": "C1UID", "part_number": "CB-1"}],
         }
         self.mock_bridge.return_value = {"success": True, "result": {"success": True}}
-        with patch("harness_tools.parse_wirdoc", return_value=fake):
+        with patch("harness_tools.parse_wirdoc", return_value=fake), \
+                patch("harness_placement.parse_wirdoc", return_value=fake):
             res = json.loads(await harness_tools.sync_harness_library(
                 None, document_path=str(doc),
                 cavity_map={"P1": {"1": "T-1", "3": {"plug": []}}},
@@ -1684,9 +1685,9 @@ class TestHarnessMCPFallbacks(unittest.IsolatedAsyncioTestCase):
             "ASSOCPART|P1|B-1|lib.DbLib|parts.csv|Boot|PartNumber|B-1|Manufacturer 1|Acme",
             "ASSOCPART|SP1|B-1|lib.DbLib|parts.csv|Boot|PartNumber|B-1|Manufacturer 1|Acme",
         ])
-        # Cables keep a Description parameter; the rectangle comes back in mils
+        # Cables keep a Description parameter and their place
         self.assertIn(
-            "CABLE|1000|2000|1100|2500||C1||CB-1|lib.DbLib|PartNumber|CB-1|Description|Cable 2C"
+            "P11AREA|C1UID||CB-1|lib.DbLib|PartNumber|CB-1|Description|Cable 2C"
             "|Manufacturer 1|Acme",
             lines,
         )

@@ -345,15 +345,19 @@ class WithoutLengths(LengthTestCase):
 
     def test_the_script_runs_its_old_lines(self):
         """The new records are the last branches of the chain, and nothing outside
-        them calls the new functions."""
+        them calls the new functions, but for the object a P11PICK names."""
         code = UNIT_PAS.read_bytes().decode("latin-1")
         self.assertNotIn("\n", code.replace("\r\n", ""))
         kinds = re.findall(r"if \(Kind = '(\w+)'\)", code)
-        self.assertEqual(kinds[-5:], ["P11LENGTH", "P11TAP", "P11TURN", "P11CONNKIND", "P11AREA"])
+        self.assertEqual(kinds[-8:], ["P11LENGTH", "P11TAP", "P11TURN", "P11CONNKIND", "P11AREA",
+                                      "P11PICK", "P11COMMENT", "P11DOC"])
         self.assertEqual(kinds.count("P11LENGTH"), 1)
         main = code[code.index("function ExecuteAddHarnessWiring"):]
         branch = main.index("(Kind = 'P11LENGTH')")
-        self.assertNotIn("P11", main[:branch])
+        picked = """if (PickMode = 'UID') then\r\n                    Obj := P11FindArea("""
+        old = re.sub(r"//.*", "", main[:branch])
+        self.assertEqual(old.count(picked), 1)
+        self.assertNotIn("P11", old.replace(picked, ""))
         self.assertNotIn("P11", main[main.index("PostProcess(TargetDoc"):])
 
 

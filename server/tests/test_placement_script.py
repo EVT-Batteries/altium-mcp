@@ -1,5 +1,5 @@
-"""The script side of taps, turned connectors, component types and twist / shield data,
-read as text: it runs in Altium only (see test_termination_style_script)."""
+"""The script side of taps, turned connectors, component types, twists, shields and
+cables, and the length unit, read as text: it runs in Altium only (see test_termination_style_script)."""
 
 import re
 import unittest
@@ -13,17 +13,22 @@ PLACEMENT = {
     "SetState_Style", "Orientation", "RegisterSchObjectInContainer", "SchObjectFactory",
     # ISch_Component
     "IsMirrored", "Mirror", "ComponentKind", "MoveByXY",
-    # ISch_LibraryComponent, which a twist and a shield are as a cable is
+    # ISch_LibraryComponent, which a twist, a shield and a cable are
     "DesignItemId", "SourceLibraryName",
-    # ISch_HarnessShield
+    # ISch_HarnessShield, ISch_HarnessCable (not ISch_HarnessTwist)
     "SetState_ComponentKind",
+    "Comment",  # ISch_HarnessCable (not ISch_HarnessShield, ISch_HarnessTwist)
+    "Corner",  # ISch_Rectangle, which the three are
+    "Style",  # ISch_HarnessShield
     "Count", "Free",  # TList
 }
-NAMES = {"point", "milstocoord", "schm_primitiveregistration", "isch_component", "ansiuppercase"}
+NAMES = {"ecreate_default", "lowercase", "point", "milstocoord", "schm_primitiveregistration", "isch_component", "ansiuppercase"}
 
 ROUTINES = {n: routine(WIRING, n)
-            for n in ("P11FindConnector", "P11PlaceTap", "P11TurnConnector", "P11SetConnectorKind", "P11SetAreaData")}
-BRANCHES = {k: branch(WIRING, k) for k in ("P11TAP", "P11TURN", "P11CONNKIND", "P11AREA")}
+            for n in ("P11FindConnector", "P11PlaceTap", "P11TurnConnector", "P11SetConnectorKind", "P11SetAreaData",
+                      "P11FindArea")}
+BRANCHES = {k: branch(WIRING, k) for k in ("P11TAP", "P11TURN", "P11CONNKIND", "P11AREA", "P11PICK", "P11COMMENT",
+                                           "P11DOC", "CABLE")}
 BEGIN = "SchServer.RobotManager.SendMessage({0}.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);"
 END = BEGIN.replace("SCHM_BeginModify", "SCHM_EndModify")
 
@@ -128,11 +133,43 @@ class Steps(unittest.TestCase):
         text = flat(BRANCHES["P11AREA"])
         self.assertIn("Obj := LastRectObj; if (SpecField(Rec, 1) <> '') then "
                       "Obj := FindSheetObjectByUid(TargetDoc, SpecField(Rec, 1)); if (Obj <> nil) then "
-                      "if (Obj.ObjectId <> 92) and (Obj.ObjectId <> 93) then Obj := nil; if (Obj <> nil) then "
+                      "if (Obj.ObjectId <> 92) and (Obj.ObjectId <> 93) and (Obj.ObjectId <> 98) then Obj := nil; "
+                      "if (Obj <> nil) then "
                       "P11SetAreaData(Obj, Rec) else Misses.Add(", text)
         self.assertNotIn("LastRectObj :=", text)  # still the one a KEEPASPECT after it means
         self.assertNotIn("GeoChanged", text)
         self.assertIn("UpsertSchParameter(Owner,", routine(WIRING, "ApplySpecParameters"))  # never a second one
+        for member in ("Location", "Corner", "Orientation", "Designator"):
+            self.assertNotIn(member, ROUTINES["P11SetAreaData"])
+
+    def test_which_object_a_rectangle_goes_to(self):
+        self.assertIn("PickMode := SpecField(Rec, 1); PickUid := SpecField(Rec, 2);", flat(BRANCHES["P11PICK"]))
+        text = flat(BRANCHES["CABLE"])
+        steps = [
+            "Obj := nil; LastRectObj := nil; if (PickMode = 'UID') then Obj := P11FindArea(TargetDoc, j, PickUid) "
+            "else if (PickMode = '') then begin",
+            "Obj := FindHarnessRect(TargetDoc, j, RX1, RY1, RX2, RY2); end; FoundOnSheet := (Obj <> nil);",
+            "else if (PickMode = 'UID') then Misses.Add(LowerCase(Kind) + ':' + PickUid) "
+            "else Obj := SchServer.SchObjectFactory(j, eCreate_Default); PickMode := ''; if (Obj <> nil) then begin",
+            "LastRectObj := Obj;",
+        ]
+        self.assertEqual(sorted(steps, key=text.index), steps)
+        self.assertIn("Obj := FindSheetObjectByUid(Doc, Uid); if (Obj <> nil) then if (Obj.ObjectId <> ObjId) then "
+                      "Obj := nil; Result := Obj;", flat(ROUTINES["P11FindArea"]))
+
+    def test_the_comment_of_a_cable(self):
+        self.assertIn("Obj := P11FindArea(TargetDoc, 98, SpecField(Rec, 1)); if (Obj = nil) then Misses.Add(",
+                      flat(BRANCHES["P11COMMENT"]))
+        self.assertIn(BEGIN.format("Obj") + " Obj.Comment.Text := SpecField(Rec, 2); " + END.format("Obj"),
+                      flat(BRANCHES["P11COMMENT"]))
+
+    def test_the_length_unit(self):
+        self.assertIn(BEGIN.format("TargetDoc") + " TargetDoc.SetState_LengthUnit(StrToInt(SpecField(Rec, 1))); "
+                      + END.format("TargetDoc"), flat(BRANCHES["P11DOC"]))
+
+    def test_a_cable_is_renamed_by_its_designator_property(self):
+        """Twists and shields have none: reading it stops the script."""
+        self.assertIn("MkSet(81, 82, 83, 94, 98)", routine(WIRING, "FindHarnessObjectByUid"))
 
 
 if __name__ == "__main__":

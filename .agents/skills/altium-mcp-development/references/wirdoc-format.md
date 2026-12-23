@@ -26,6 +26,7 @@ the API. Read this before treating something odd in a file as a bug.
 | 118 | 93 | harness twist (rectangle) |
 | 119 | 94 | harness no-connect (`Style=1` thick cross) |
 | 123 | 98 | harness cable (rectangle) |
+| 104 | 79 | the wiring diagram itself (105 / 80: layout drawing); `HarnessLengthUnit` 0 mm (not stored), 1 cm, 2 m, 3 in, 4 ft: display only here, stored lengths are internal units |
 | 125 | 101 | associated-parts container owned by a connector, splice or pin |
 | 130 | 106 | wire break (cross-sheet connector) |
 | 131 | 107 | cavity container owned by a pin (`AssociatedObjectType` = slot) |
@@ -371,6 +372,12 @@ Gotchas found:
   crashes); their designator is a child object (ObjectId 25, RECORD 34) found with
   `Obj.SchIterator_Create` + `AddFilter_ObjectSet(MkSet(25))`, and setting its `Text` persists.
   Cables do have the property.
+- One cable, twist or shield can be drawn as several objects of the same designator (24.2+,
+  `another`; only these three kinds may share one, `DuplicateDesignatorCheck`). Altium joins them by
+  that name: one BOM line, with part, comment and component type of one object (of a shield the lowest
+  UniqueID) and the parameters of all, one value each. Nothing checks that they agree. A script finds
+  one by its UniqueID.
+- Twists and shields have no `Comment` property either, twists no component type.
 - Twists copied/pasted in the GUI keep the copied twist's links (`ConnectedWireUniqueId<n>` of the
   source) until the sheet is reloaded - another reason to relink after edits.
 - A cavity part replaced by a script loses the parameters the database does not supply; the sync

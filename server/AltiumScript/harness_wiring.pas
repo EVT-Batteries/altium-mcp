@@ -417,8 +417,8 @@ begin
     Doc.SchIterator_Destroy(Iter);
 end;
 
-// Harness connector (81), wire (82), splice (83) or no-connect (94) on Doc
-// with the given UniqueId, or nil.
+// Harness connector (81), wire (82), splice (83), no-connect (94) or cable (98)
+// on Doc with the given UniqueId, or nil.
 function FindHarnessObjectByUid(Doc: ISch_Document; Uid: String): ISch_GraphicalObject;
 var
     Iter : ISch_Iterator;
@@ -426,7 +426,7 @@ var
 begin
     Result := nil;
     Iter := Doc.SchIterator_Create;
-    Iter.AddFilter_ObjectSet(MkSet(81, 82, 83, 94));
+    Iter.AddFilter_ObjectSet(MkSet(81, 82, 83, 94, 98));
     Obj := Iter.FirstSchObject;
     while (Obj <> nil) do
     begin
@@ -966,8 +966,9 @@ begin
     Conn.GraphicallyInvalidate;
 end;
 
-// Component type (a shield's only), library part and parameters of a twist or
-// shield, from P11AREA|<type>|<part number>|<library>[|Name|Value...] ('' keeps).
+// Component type (not of a twist), library part and parameters of a twist, shield or
+// cable, from P11AREA|<unique id>|<type>|<part number>|<library>[|Name|Value...]
+// ('' keeps). Its place is not touched.
 procedure P11SetAreaData(Area: ISch_GraphicalObject; Rec: String);
 begin
     SchServer.RobotManager.SendMessage(Area.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
@@ -1240,6 +1241,18 @@ begin
         Obj := Iter.NextSchObject;
     end;
     Doc.SchIterator_Destroy(Iter);
+end;
+
+// The twist (93), shield (92) or cable (98) of the sheet with UniqueId Uid, or nil.
+function P11FindArea(Doc: ISch_Document; ObjId: Integer; Uid: String): ISch_GraphicalObject;
+var
+    Obj : ISch_GraphicalObject;
+begin
+    Obj := FindSheetObjectByUid(Doc, Uid);
+    if (Obj <> nil) then
+        if (Obj.ObjectId <> ObjId) then
+            Obj := nil;
+    Result := Obj;
 end;
 
 // ':<part letter>' of a part id field ('2' -> ':B'), '' when none given.
@@ -1685,8 +1698,12 @@ var
     NotesUpdated  : Integer;
     ObjectsMoved  : Integer;
     LengthsKept   : Integer;
+    PickMode      : String;
+    PickUid       : String;
 begin
     Result := '{"success": false, "error": "wiring did not run"}';
+    PickMode := '';
+    PickUid := '';
     LengthsKept := 0;
 
     if not FileExists(SpecPath) then
@@ -2654,8 +2671,10 @@ begin
                 // SHIELD|x1|y1|x2|y2|<rotation 0-3>|<style: 0 shield, 1 shield with connection>[|<Designator>]
                 // CABLE|x1|y1|x2|y2|<rotation 0-3>|<Designator>|<Comment>|<PartNumber>|<SourceLibraryName>[|Name|Value...]
                 // A rectangle across the wires; Altium links every wire it
-                // touches. An identical rectangle or the same designator is
-                // updated (moved / resized) instead of placed again.
+                // touches. The records after it go to this object, to none if it
+                // failed. Without a P11PICK before it, an identical rectangle or
+                // the same designator is updated (moved / resized) instead of
+                // placed again.
                 RX1 := MinInt(StrToInt(SpecField(Rec, 1)), StrToInt(SpecField(Rec, 3)));
                 RY1 := MinInt(StrToInt(SpecField(Rec, 2)), StrToInt(SpecField(Rec, 4)));
                 RX2 := MaxInt(StrToInt(SpecField(Rec, 1)), StrToInt(SpecField(Rec, 3)));
@@ -2664,22 +2683,31 @@ begin
                 else if (Kind = 'SHIELD') then j := 92
                 else j := 98;
                 Obj := nil;
-                if (j = 98) and (SpecField(Rec, 6) <> '') then
-                    Obj := FindHarnessCable(TargetDoc, SpecField(Rec, 6));
-                if (j = 93) and (SpecField(Rec, 6) <> '') then
-                    Obj := FindHarnessByChildDesignator(TargetDoc, j, SpecField(Rec, 6));
-                if (j = 92) and (SpecField(Rec, 7) <> '') then
-                    Obj := FindHarnessByChildDesignator(TargetDoc, j, SpecField(Rec, 7));
-                if (Obj = nil) then
-                    Obj := FindHarnessRect(TargetDoc, j, RX1, RY1, RX2, RY2);
+                LastRectObj := nil;
+                if (PickMode = 'UID') then
+                    Obj := P11FindArea(TargetDoc, j, PickUid)
+                else if (PickMode = '') then
+                begin
+                    if (j = 98) and (SpecField(Rec, 6) <> '') then
+                        Obj := FindHarnessCable(TargetDoc, SpecField(Rec, 6));
+                    if (j = 93) and (SpecField(Rec, 6) <> '') then
+                        Obj := FindHarnessByChildDesignator(TargetDoc, j, SpecField(Rec, 6));
+                    if (j = 92) and (SpecField(Rec, 7) <> '') then
+                        Obj := FindHarnessByChildDesignator(TargetDoc, j, SpecField(Rec, 7));
+                    if (Obj = nil) then
+                        Obj := FindHarnessRect(TargetDoc, j, RX1, RY1, RX2, RY2);
+                end;
                 FoundOnSheet := (Obj <> nil);
                 if FoundOnSheet then
                 begin
                     SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
                     UnchangedCount := UnchangedCount + 1;
                 end
+                else if (PickMode = 'UID') then
+                    Misses.Add(LowerCase(Kind) + ':' + PickUid)
                 else
                     Obj := SchServer.SchObjectFactory(j, eCreate_Default);
+                PickMode := '';
                 if (Obj <> nil) then
                 begin
                     // Only a new object or a changed rectangle, rotation or
@@ -2782,7 +2810,7 @@ begin
             else if (Kind = 'DESIGNATOR') then
             begin
                 // DESIGNATOR|<UniqueId>|<new designator>|<show name: '', 0 or 1>|<part only: '', 1>
-                // Renames a connector, wire or splice (its Designator) or a
+                // Renames a connector, wire, splice or cable (its Designator) or a
                 // no-connect (its name) in place, found by UniqueId. The
                 // other parts of a multi-part connector are renamed with it
                 // (they are one component) unless part only is 1.
@@ -3042,17 +3070,46 @@ begin
             else if (Kind = 'P11AREA') then
             begin
                 // P11AREA|<unique id>|<TComponentKind>|<part number>|<library>[|Name|Value...]:
-                // data of a twist or shield; '' = the one of the record before
+                // data of a twist, shield or cable; '' = the one of the record before
                 Obj := LastRectObj;
                 if (SpecField(Rec, 1) <> '') then
                     Obj := FindSheetObjectByUid(TargetDoc, SpecField(Rec, 1));
                 if (Obj <> nil) then
-                    if (Obj.ObjectId <> 92) and (Obj.ObjectId <> 93) then
+                    if (Obj.ObjectId <> 92) and (Obj.ObjectId <> 93) and (Obj.ObjectId <> 98) then
                         Obj := nil;
                 if (Obj <> nil) then
                     P11SetAreaData(Obj, Rec)
                 else
                     Misses.Add('area_data:' + SpecField(Rec, 1));
+            end
+            else if (Kind = 'P11PICK') then
+            begin
+                // P11PICK|UID|<unique id>: the next TWIST, SHIELD or CABLE changes that
+                // object; P11PICK|NEW: it places a new one, whatever is there already
+                PickMode := SpecField(Rec, 1);
+                PickUid := SpecField(Rec, 2);
+            end
+            else if (Kind = 'P11COMMENT') then
+            begin
+                // P11COMMENT|<unique id>|<text>: comment of a cable (a twist or shield
+                // has none a script can reach)
+                Obj := P11FindArea(TargetDoc, 98, SpecField(Rec, 1));
+                if (Obj = nil) then
+                    Misses.Add('cable:' + SpecField(Rec, 1))
+                else
+                begin
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                    Obj.Comment.Text := SpecField(Rec, 2);
+                    SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
+                    Obj.GraphicallyInvalidate;
+                end;
+            end
+            else if (Kind = 'P11DOC') then
+            begin
+                // P11DOC|<THarnessLengthUnit>: the unit the wiring diagram shows lengths in
+                SchServer.RobotManager.SendMessage(TargetDoc.I_ObjectAddress, c_BroadCast, SCHM_BeginModify, c_NoEventData);
+                TargetDoc.SetState_LengthUnit(StrToInt(SpecField(Rec, 1)));
+                SchServer.RobotManager.SendMessage(TargetDoc.I_ObjectAddress, c_BroadCast, SCHM_EndModify, c_NoEventData);
             end;
         end;
 

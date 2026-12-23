@@ -784,8 +784,8 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   follow by default; `drag_wires: false` leaves them and names them in `off_pins`. Mirrored with
   `Mirror(Location)`: setting `IsMirrored` turns only the flag, per the decompiled code.
 - **D93 Twists and shields without corners keep their place (P11b)**: only data is written, found by unique
-  id. A shared designator is refused unless `unique_id` is given. A repeated designator still moves the
-  existing mark, so a second object of one name is not placed (open: it needs an API decision).
+  id. A shared designator is refused unless `unique_id` is given. A repeated designator moves the
+  existing mark; a second object of one name: D106.
 - **D94 `edit_project_settings` changes one open project or document per call (P10b)**: parameters and check
   modes by name, saved and read back; refused while it has unsaved changes. Setting a check to No Report is
   allowed and warned about. Other changes a save brings are named, not undone.
@@ -824,6 +824,19 @@ One entry per package of [`PLAN_ALTIUM_26_12_FEATURES.md`](PLAN_ALTIUM_26_12_FEA
   route shared by all the shield's wires.
 - **D102 `edit_harness_layout` refuses unknown keys (P11c)**: a wrong key in an entry was ignored and the call
   reported success.
+- **D105 Cable data without corners (P11d)**: a `cables` entry without corners changes only its data, never
+  its place. The object is found by unique id, also by the library sync. Not taken: sending the saved corners
+  back by name, which moved or stacked the wrong cable (names repeat, corners lie off the grid).
+- **D106 Several objects of one designator (P11d)**: cables, twists and shields only, as Altium allows.
+  `another: true` places one, `unique_id` names it afterwards; a shared name alone is refused. The BOM has one
+  line per designator, so a new object takes over the data of the first, another part is refused, and data
+  that differ give a warning.
+- **D107 Length unit of a wiring diagram (P11d)**: display only, stored lengths are internal units; no guard,
+  unlike the layout drawing (D79).
+- **D108 Marks are changed by unique id (P11d)**: also a named one with corners. The tool decides from the saved
+  sheet which object an entry means, whatever the order of the entries; a call in which two entries could mean
+  one object is refused, never guessed. A moved shield keeps its style
+  unless one is given (it was reset to the plain style).
 - **D55 Live regression driver in the skill** (`scripts/regression.py`): `setup`, `run`,
   `compare`; stops at the first wedge, dialog or "not executed". Not taken: keeping it as a
   session script.

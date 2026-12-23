@@ -1,10 +1,13 @@
 """add_harness_wiring: taps, turned and mirrored connectors, the component type of
-connectors, and the parameters and part of twists and shields."""
+connectors, the parameters and part of twists, shields and cables, a second object of
+one, and the length unit."""
 
 import copy
+import json
 import unittest
 from unittest.mock import patch
 
+import harness_tools
 from harness_fixture import ConnectedSheet, write_wirdoc
 from harness_parser import parse_wirdoc
 from test_wiring_library_sync import DONE, WiringTestCase
@@ -539,7 +542,7 @@ class Areas(PlacementTestCase):
                 shields=[{"designator": "SH1", "part_number": "BRAID-6"},
                          {"designator": "SH2", **at, "keep_aspect": False, "part_number": "BRAID-7"}])
         self.assertEqual(self.sent(), [
-            "TWIST|2000|3900|2400|4100||TW1", "KEEPASPECT|1", f"P11AREA|||||{LAY}|33",
+            "P11PICK|UID|TW1UID", "TWIST|2000|3900|2400|4100||TW1", "KEEPASPECT|1", f"P11AREA|||||{LAY}|33",
             "TWIST|2000|3900|2500|4100||TW2", "KEEPASPECT|0", f"P11AREA|||||{LAY}|40",
             "SHIELD|2000|3900|2400|4100||0|SH2", "KEEPASPECT|0", "P11AREA|||BRAID-7|",
             "P11AREA|SH1UID||BRAID-6|"])
@@ -558,21 +561,27 @@ class Areas(PlacementTestCase):
         self.assertTrue(res["success"], res)
         self.assertNotIn("links", res)
 
+    async def test_marks_without_corners_and_data_are_refused(self):
+        """They went to 0, 0 with no size, off their wires."""
+        for kind, name in (("twists", "TW1"), ("shields", "SH1")):
+            for entry in ({"designator": name}, {"designator": name, "rotation": 1}, {"designator": name, "x1": 5},
+                          {"designator": "NEW"}):
+                with self.subTest(entry=entry):
+                    await self.refused(entry["designator"], "x1", **{kind: [entry]})
+
     async def test_two_of_one_name(self):
-        def second(sheet):
-            sheet.records[sheet.area("TW1", 118, 250)]["UniqueID"] = "OTHERUID"
-        self.before(second)
+        self.before(second("TW1", 118))
         data = {"designator": "TW1", "parameters": {LAY: "33"}}
         await self.refused("TW1", "TW1UID", "OTHERUID", "unique_id", twists=[data])
         await self.refused("TW1", "unique_id", twists=[{**data, "x1": 1, "y1": 2, "x2": 3, "y2": 4}])
         sheet = Sheet()
-        second(sheet)
+        second("TW1", 118)(sheet)
         sheet.records[sheet.twist + 2]["Text"] = "33"  # not the one asked for
         self.altium_saves(sheet)
         res = await self.wire(twists=[{**data, "unique_id": "OTHERUID"}])
         self.assertEqual(self.sent(), [f"P11AREA|OTHERUID||||{LAY}|33"])
         self.assertFalse(res["success"])
-        self.assertEqual(res["not_found"], [f"twist:TW1 ({LAY} '10', asked '33')"])
+        self.assertEqual(res["not_found"], [f"twist:TW1 (OTHERUID) ({LAY} '10', asked '33')"])
 
     async def test_one_without_a_unique_id(self):
         """An empty one would mean the record before."""
@@ -600,8 +609,6 @@ class Areas(PlacementTestCase):
             (("TW1", "keep_aspect", "x1"), {"designator": "TW1", "keep_aspect": True, **data}),
             (("SH1UID", "x1"), {"unique_id": "SH1UID", **data}),
             (("SH1UID", "x1"), {"unique_id": "SH1UID", "designator": "TW1", **data}),
-            (("TW1", "unique_id"), {"unique_id": "TW1UID", "designator": "TW1",
-                                    "x1": 1, "y1": 2, "x2": 3, "y2": 4, **data}),
         ):
             with self.subTest(entry=entry):
                 await self.refused(*words, twists=[entry])
@@ -613,7 +620,24 @@ class Areas(PlacementTestCase):
     async def test_without_data_as_before(self):
         await self.wire(twists=[{"designator": "TW1", "x1": 1, "y1": 2, "x2": 3, "y2": 4}],
                         shields=[{"designator": "SH1", "x1": 1, "y1": 2, "x2": 3, "y2": 4}])
-        self.assertEqual(self.sent(), ["TWIST|1|2|3|4||TW1", "SHIELD|1|2|3|4||0|SH1"])
+        self.assertEqual(self.sent(), [
+            "P11PICK|UID|TW1UID", "TWIST|1|2|3|4||TW1", "P11PICK|UID|SH1UID", "SHIELD|1|2|3|4|||SH1"])
+
+    async def test_a_twist_or_shield_has_no_comment(self):
+        """Altium's script cannot set it; a twist read back without one raised KeyError."""
+        at = {"x1": 1, "y1": 2, "x2": 3, "y2": 4}
+        for kind, name in (("twists", "TW1"), ("shields", "SH1")):
+            for entry in ({"designator": name, "comment": "A"}, {"designator": name, **at, "comment": "A"},
+                          {"designator": "NEW", **at, "comment": "A"}):
+                with self.subTest(entry=entry):
+                    await self.refused(entry["designator"], "comment", **{kind: [entry]})
+        await self.wire(twists=[{"designator": "TW1", **at, "comment": " "}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|TW1UID", "TWIST|1|2|3|4||TW1"])
+
+    async def test_moved_by_unique_id(self):
+        self.before(second("SH1", 117))
+        await self.wire(shields=[{"unique_id": "OTHERUID", "x1": 1, "y1": 2, "x2": 3, "y2": 4, "part_number": "B"}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|OTHERUID", "SHIELD|1|2|3|4|||SH1", "P11AREA|||B|"])
 
 
 class Reading(PlacementTestCase):
@@ -633,6 +657,521 @@ class Reading(PlacementTestCase):
         res = await self.wire(taps=[TAP])
         self.assertFalse(res["success"])
         self.assertNotIn("taps", res)
+
+
+AT = {"x1": 2000, "y1": 3900, "x2": 2400, "y2": 4100}  # across W1, on nothing else
+
+
+def second(name, record, x=350):
+    """A second object of name, OTHERUID."""
+    def change(sheet):
+        sheet.records[sheet.area(name, record, x)]["UniqueID"] = "OTHERUID"
+    return change
+
+
+class CableSheet(PlacementTestCase):
+    """With the cable C1 across W1, at 3000, 3900 to 3400, 4100."""
+
+    PART = {"DesignItemId": "P-1", "SourceLibraryName": "my.DbLib"}
+
+    def cable_sheet(self, *changes, **fields):
+        sheet = Sheet()
+        sheet.cable = sheet.area("C1", 123, 300, **{**self.PART, **fields})
+        for change in changes:
+            change(sheet)
+        return sheet
+
+    def setUp(self):
+        super().setUp()
+        self.saved()
+
+    def saved(self, *changes, **fields):
+        write_wirdoc(self.doc, self.cable_sheet(*changes, **fields).finish())
+
+
+class CableData(CableSheet):
+    async def test_a_cable_without_corners_keeps_its_place(self):
+        self.altium_saves(self.cable_sheet(DesignItemId="P-2"))
+        res = await self.wire(cables=[{"designator": "c1", "part_number": "P-2", "source_library": "my.DbLib"}])
+        self.assertEqual(self.sent(), ["P11AREA|C1UID||P-2|my.DbLib"])
+        self.assertTrue(res["success"], res)
+        self.assertNotIn("links", res)
+        self.assertEqual(res["cable_data"], {"C1": {
+            "parameters": {}, "part_number": "P-2", "source_library": "my.DbLib"}})
+
+    async def test_comment_description_and_parameters(self):
+        def texts(sheet):
+            for name, text in (("Comment", "NEW"), ("Description", "Jacket"), ("Maker", "Acme")):
+                sheet.add(RECORD=41, OwnerIndex=sheet.cable, Name=name, Text=text)
+        entry = {"designator": "C1", "comment": "NEW", "description": "Jacket", "parameters": {"Maker": "Acme"}}
+        self.altium_saves(self.cable_sheet(texts))
+        res = await self.wire(cables=[entry])
+        self.assertEqual(self.sent(), ["P11AREA|C1UID||||Maker|Acme|Description|Jacket", "P11COMMENT|C1UID|NEW"])
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["cable_data"]["C1"]["comment"], "NEW")
+        self.saved()
+        self.altium_saves(self.cable_sheet())
+        res = await self.wire(cables=[entry])
+        self.assertFalse(res["success"])
+        self.assertEqual(len(res["not_found"]), 3, res)
+
+    async def test_the_comment_alone_by_unique_id(self):
+        await self.wire(cables=[{"unique_id": "C1UID", "comment": "NEW"}])
+        self.assertEqual(self.sent(), ["P11COMMENT|C1UID|NEW"])
+
+    async def test_a_comment_among_the_parameters_is_the_comment(self):
+        await self.wire(cables=[{"designator": "C1", "parameters": {"comment": "NEW"}}])
+        self.assertEqual(self.sent(), ["P11COMMENT|C1UID|NEW"])
+
+    async def test_corners_still_move_it(self):
+        await self.wire(cables=[{"designator": "C1", **AT}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|C1UID", "CABLE|2000|3900|2400|4100||C1|||"])
+
+    async def test_a_move_and_data_of_one_cable_in_one_call(self):
+        """The entry without corners sent the old ones and undid the move."""
+        data = {"designator": "C1", "part_number": "P-2"}
+        for cables in ([{"designator": "C1", **AT}, data], [data, {"designator": "C1", **AT}]):
+            await self.wire(cables=cables)
+            self.assertEqual(self.sent(), [
+                "P11PICK|UID|C1UID", "CABLE|2000|3900|2400|4100||C1|||", "P11AREA|C1UID||P-2|"])
+
+    async def test_an_unnamed_cable_off_the_grid(self):
+        """Corners found nothing: a second cable was placed."""
+        def unnamed(sheet):
+            sheet.records[sheet.cable].update({"Location.X_Frac": "37000", "Corner.X_Frac": "37000"})
+            sheet.records[sheet.cable + 1]["Text"] = ""
+        self.saved(unnamed)
+        await self.wire(cables=[{"unique_id": "C1UID", "part_number": "P-2"}])
+        self.assertEqual(self.sent(), ["P11AREA|C1UID||P-2|"])
+        await self.wire(cables=[{"unique_id": "C1UID", **AT}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|C1UID", "CABLE|2000|3900|2400|4100|||||"])
+
+    async def test_none_is_not_given(self):
+        """None raised a TypeError as a corner and was written as text elsewhere."""
+        nothing = dict.fromkeys(("x1", "y1", "x2", "y2", "comment", "source_library", "rotation", "another"))
+        await self.wire(cables=[{**nothing, "designator": "C1", "part_number": "P-2"}])
+        self.assertEqual(self.sent(), ["P11AREA|C1UID||P-2|"])
+        await self.wire(cables=[{**AT, "designator": None, "comment": None, "part_number": None}])
+        self.assertEqual(self.sent(), ["CABLE|2000|3900|2400|4100|||||"])
+        await self.wire(twists=[{**AT, "designator": None}], shields=[{**AT, "style": None, "designator": None}])
+        self.assertEqual(self.sent(), [
+            "P11PICK|UID|TW1UID", "TWIST|2000|3900|2400|4100||TW1", "SHIELD|2000|3900|2400|4100||0|"])
+        for corner in (None, "left", float("inf"), float("nan"), "-inf"):
+            await self.refused("C1", "x1", cables=[{"designator": "C1", **AT, "x1": corner}])
+
+    async def refused(self, *words, **kwargs):
+        self.spec.unlink(missing_ok=True)
+        self.bridge.reset_mock()
+        await super().refused(*words, **kwargs)
+
+    async def test_refusals(self):
+        for words, entry in (
+            (("C9", "x1"), {"designator": "C9", "part_number": "P-2"}),
+            (("x1",), {"part_number": "P-2"}),
+            (("C1", "x1"), {"designator": "C1", "x1": 5, "part_number": "P-2"}),
+            (("C1", "nothing"), {"designator": "C1"}),
+            (("C1", "rotation", "x1"), {"designator": "C1", "rotation": 1}),
+            (("C1", "keep_aspect", "x1"), {"designator": "C1", "keep_aspect": True}),
+            (("C2", "C1UID"), {"designator": "C2", "unique_id": "C1UID", "part_number": "P-2"}),
+            (("NOUID",), {"unique_id": "NOUID", **AT}),
+            (("C1", "Designator"), {"designator": "C1", "parameters": {"designator": "C2"}}),
+        ):
+            with self.subTest(entry=entry):
+                await self.refused(*words, cables=[entry])
+        for entry in ({"part_number": "P-2"}, {"unique_id": "C1UID", **AT}):
+            await self.refused("C1", "removes", cables=[{"designator": "C1", **entry}],
+                               remove_objects=[{"unique_id": "C1UID"}])
+
+    async def test_two_of_one_name(self):
+        """By name the first one was changed or moved, whichever was meant."""
+        self.saved(second("C1", 123))
+        for entry in ({"part_number": "P-2"}, AT):
+            await self.refused("C1", "C1UID", "OTHERUID", "unique_id", "another", cables=[{"designator": "C1", **entry}])
+        await self.wire(cables=[{"unique_id": "OTHERUID", "part_number": "P-2"}])
+        self.assertEqual(self.sent(), ["P11AREA|OTHERUID||P-2|"])
+        await self.wire(cables=[{"unique_id": "OTHERUID", **AT}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|OTHERUID", "CABLE|2000|3900|2400|4100||C1|||"])
+
+    async def test_two_of_one_name_that_end_up_different_warn(self):
+        self.saved(second("C1", 123))
+        sheet = self.cable_sheet(second("C1", 123))
+        sheet.record("OTHERUID")["DesignItemId"] = "P-2"
+        self.altium_saves(sheet)
+        res = await self.wire(cables=[{"unique_id": "OTHERUID", "part_number": "P-2"}])
+        self.assertTrue(res["success"], res)
+        self.assertIn("part_number", res["warnings"][0])
+        self.assertIn("BOM", res["warnings"][0])
+
+    async def test_each_of_two_is_reported(self):
+        self.saved(second("C1", 123))
+        res = await self.wire(cables=[{"unique_id": u, "part_number": "P-1"} for u in ("C1UID", "OTHERUID")])
+        self.assertEqual(list(res["cable_data"]), ["C1 (C1UID)", "C1 (OTHERUID)"])
+
+    async def test_listed_twice_with_corners(self):
+        """The second entry moved the first one's cable again."""
+        for name in ("C1", "C5"):
+            await self.refused(name, "twice", "another", cables=[
+                {"designator": name, **AT}, {"designator": name, **AT, "x1": 2100}])
+
+    async def test_under_its_new_name(self):
+        rename = {"designator_updates": [{"unique_id": "OTHERUID", "designator": "C2"}]}
+        self.saved(second("C1", 123))
+        await self.wire(cables=[{"designator": "C2", "part_number": "P-2"}, {"designator": "C1", **AT}], **rename)
+        self.assertEqual(self.sent()[1:], [
+            "P11PICK|UID|C1UID", "CABLE|2000|3900|2400|4100||C1|||", "P11AREA|OTHERUID||P-2|"])
+
+    async def test_a_removed_one_does_not_count(self):
+        self.saved(second("C1", 123))
+        await self.wire(cables=[{"designator": "C1", **AT}], remove_objects=[{"unique_id": "C1UID"}])
+        self.assertEqual(self.sent()[1:], ["P11PICK|UID|OTHERUID", "CABLE|2000|3900|2400|4100||C1|||"])
+
+    async def test_component_kind(self):
+        self.altium_saves(self.cable_sheet(ComponentKind="5"))
+        res = await self.wire(cables=[{"designator": "C1", "component_kind": "standard_no_bom"}])
+        self.assertEqual(self.sent(), ["P11AREA|C1UID|5||"])
+        self.assertTrue(res["success"], res)
+
+
+class WhichObject(CableSheet):
+    """The object an entry goes to does not depend on the order of the entries."""
+
+    HERE = {"x1": 3000, "y1": 3900, "x2": 3400, "y2": 4100}  # C1's rectangle
+    MOVED = ["P11PICK|UID|C1UID", "CABLE|2000|3900|2400|4100||C1|||"]
+
+    async def either_way(self, entries, kind="cables", **kwargs):
+        """The records of a call and of the same with its entries the other way round,
+        each a pick with what follows it, sorted."""
+        sent = []
+        for items in (entries, entries[::-1]):
+            self.assertNotIn("error", await self.wire(**{kind: items}, **kwargs))
+            groups: list[list[str]] = []
+            for line in self.sent():
+                if not groups or line.startswith("P11PICK") or not groups[-1][-1].startswith("P11PICK"):
+                    groups.append([])
+                groups[-1].append(line)
+            sent.append(sorted(groups))
+        self.assertEqual(*sent)
+        return sent[0]
+
+    async def test_a_new_one_at_the_place_of_one_that_moves_away(self):
+        """The new one overwrote it: its name and part went to C1, and no C2 was placed."""
+        new = {"designator": "C2", **self.HERE, "part_number": "P-2", "parameters": {"Maker": "Other"}}
+        self.assertEqual(await self.either_way([new, {"designator": "C1", **AT}]), sorted([
+            self.MOVED, ["P11PICK|NEW", "CABLE|3000|3900|3400|4100||C2||P-2||Maker|Other"]]))
+        for off in (0, 0.7, -1):  # a mark off the grid
+            entry = {**self.HERE, "x1": 3000 + off}
+            self.assertIn(["P11PICK|NEW", f"CABLE|{round(3000 + off)}|3900|3400|4100|||||"],
+                          await self.either_way([entry, {"unique_id": "C1UID", **AT}]))
+
+    async def test_a_new_one_at_the_place_of_one_that_gets_data(self):
+        got = await self.either_way([{"designator": "C2", **self.HERE}, {"designator": "C1", "part_number": "P-3"}])
+        self.assertEqual(got, sorted([["P11PICK|NEW", "CABLE|3000|3900|3400|4100||C2|||"], ["P11AREA|C1UID||P-3|"]]))
+
+    async def test_a_new_one_at_the_place_of_the_first_of_another(self):
+        got = await self.either_way([{"designator": "C2", **self.HERE}, {"designator": "C1", **AT, "another": True}])
+        self.assertIn(["P11PICK|NEW", "CABLE|3000|3900|3400|4100||C2|||"], got)
+
+    async def test_a_new_one_at_the_place_of_one_renamed_in_the_call(self):
+        await self.wire(cables=[{"designator": "C2", **self.HERE}],
+                        designator_updates=[{"unique_id": "C1UID", "designator": "C7"}])
+        self.assertEqual(self.sent()[1:], ["P11PICK|NEW", "CABLE|3000|3900|3400|4100||C2|||"])
+
+    async def test_twists_and_shields(self):
+        for kind, record, name, new, moved in (
+            ("twists", "TWIST", "TW1", "|N", "|TW1"), ("shields", "SHIELD", "SH1", "|0|N", "||SH1")):
+            x = {"TW1": 2000, "SH1": 4000}[name]
+            with self.subTest(kind=kind):
+                got = await self.either_way([{"designator": "N", **AT, "x1": x, "x2": x + 400},
+                                             {"designator": name, **AT, "x1": 2500, "x2": 2900}], kind)
+                self.assertEqual(got, sorted([
+                    ["P11PICK|NEW", f"{record}|{x}|3900|{x + 400}|4100|{new}"],
+                    [f"P11PICK|UID|{name}UID", f"{record}|2500|3900|2900|4100|{moved}"]]))
+
+    async def test_the_one_at_the_place_is_renamed_when_nothing_else_means_it(self):
+        for off in (0, 0.7):
+            await self.wire(cables=[{"designator": "C2", **self.HERE, "x1": 3000 + off}])
+            self.assertEqual(self.sent(), [
+                "P11PICK|UID|C1UID", f"CABLE|{round(3000 + off)}|3900|3400|4100||C2|||"])
+        await self.wire(cables=[self.HERE])
+        self.assertEqual(self.sent(), ["P11PICK|UID|C1UID", "CABLE|3000|3900|3400|4100||C1|||"])
+
+    async def test_two_new_ones_at_one_place(self):
+        """The second overwrote the first."""
+        got = await self.either_way([{"designator": "C2", **AT}, {"designator": "C3", **AT}])
+        self.assertEqual(got, [["P11PICK|NEW", f"CABLE|2000|3900|2400|4100||{n}|||"] for n in ("C2", "C3")])
+        got = await self.either_way([{"designator": "C2", **AT}, {"designator": "C1", **AT}])
+        self.assertEqual(got, sorted([self.MOVED, ["P11PICK|NEW", "CABLE|2000|3900|2400|4100||C2|||"]]))
+
+    async def test_two_that_could_mean_the_one_at_their_place(self):
+        self.spec.unlink(missing_ok=True)
+        await self.refused("C2", "C3", "C1UID", cables=[
+            {"designator": "C2", **self.HERE}, {"designator": "C3", **self.HERE}])
+
+    async def refused_either_way(self, *words, cables, **kwargs):
+        for items in (cables, cables[::-1]):
+            with self.subTest(cables=items):
+                self.spec.unlink(missing_ok=True)
+                self.bridge.reset_mock()
+                await self.refused(*words, cables=items, **kwargs)
+
+    async def test_a_new_name_given_twice(self):
+        """The first renamed C1, the second moved it: another was forgotten."""
+        await self.refused_either_way("C4", "twice", "another", cables=[
+            {"designator": "C4", **self.HERE}, {"designator": "C4", **AT}])
+        self.saved(second("C1", 123, 200))  # each at its own place
+        got = await self.either_way([{"designator": "C1", **self.HERE}, {"designator": "C1", **AT}])
+        self.assertEqual([g[0] for g in got], ["P11PICK|UID|C1UID", "P11PICK|UID|OTHERUID"])
+
+    async def test_a_locked_one_of_another_height_is_not_the_one_at_the_place(self):
+        """keep_aspect ignored the height: C1 was renamed and resized."""
+        tall = {"designator": "C2", **self.HERE, "y2": 4700, "keep_aspect": True}
+        with patch("altium_install.exe_version", return_value=(26, 12, 2, 9)):
+            await self.wire(cables=[tall])
+            self.assertEqual(self.sent(), ["CABLE|3000|3900|3400|4700||C2|||", "KEEPASPECT|1"])
+            # C3 has the rectangle C2 may get when Altium locks it
+            await self.either_way([{**tall, **AT, "y2": 4200}, {"designator": "C3", **AT}])
+            self.assertEqual(self.lines("P11PICK"), ["P11PICK|NEW"] * 2)
+            # an unnamed one Altium made higher is still the same one
+            self.saved(lambda s: s.records[s.cable].update({"Corner.Y": "470"}),
+                       lambda s: s.records[s.cable + 1].update(Text=""))
+            await self.wire(cables=[{**self.HERE, "keep_aspect": True}])
+            self.assertEqual(self.sent()[0], "P11PICK|UID|C1UID")
+
+    async def test_the_nearest_height_of_two_of_one_name(self):
+        def two(sheet):
+            second("C1", 123, 300)(sheet)
+            sheet.record("C1UID")["Corner.Y"] = "470"
+        self.saved(two)
+        with patch("altium_install.exe_version", return_value=(26, 12, 2, 9)):
+            for more in ({}, {"another": True}):
+                await self.wire(cables=[{"designator": "C1", **self.HERE, "keep_aspect": True, **more}])
+                self.assertEqual(self.sent()[0], "P11PICK|UID|OTHERUID")
+
+    async def test_with_marks_copied_in_the_same_call(self):
+        """C7 may be one of them: C1 was renamed C7 beside it, or a second C7 placed."""
+        source = self.doc.with_name("source.WirDoc")
+        write_wirdoc(source, Sheet().finish())
+        copy_of = {"source": str(source), "region": [0, 0, 9000, 9000], "include_wiring": True}
+        new, moved = {"designator": "C7", **self.HERE}, {"designator": "C1", **AT}
+        for cables in ([new], [new, moved], [{"designator": "C7", **AT}, moved], [self.HERE, moved]):
+            await self.refused_either_way("copy_objects", "second call", cables=cables, copy_objects=[copy_of])
+        await self.wire(cables=[{"designator": "C7", **AT}], copy_objects=[copy_of])
+        self.assertEqual(self.sent()[-1], "CABLE|2000|3900|2400|4100||C7|||")
+        await self.wire(cables=[new], copy_objects=[{**copy_of, "types": ["wire", "twist"]}])
+        self.assertEqual(self.lines("P11PICK"), ["P11PICK|UID|C1UID"])  # no cable among them
+
+    async def test_an_unnamed_one_needs_a_place_of_its_own(self):
+        """Two marks were stacked."""
+        await self.refused_either_way("twice", cables=[AT, {**AT, "x1": 2001}])
+        await self.refused_either_way("C2", "designator", cables=[AT, {"designator": "C2", **AT}])
+        await self.refused_either_way("C1", "designator", cables=[self.HERE, {"designator": "C1", "part_number": "P-2"}])
+
+    async def test_not_on_the_saved_sheet(self):
+        """The script looks for it: it may be copied in the same call."""
+        await self.wire(cables=[{"designator": "C2", **AT}])
+        self.assertEqual(self.sent(), ["CABLE|2000|3900|2400|4100||C2|||"])
+
+    async def test_an_unnamed_one_with_a_named_one_at_its_place(self):
+        def two(sheet):
+            sheet.records[sheet.area("", 123, 300)]["UniqueID"] = "NONAMEUID"
+        self.saved(two)
+        got = await self.either_way([self.HERE, {"designator": "C1", **self.HERE}])
+        self.assertEqual([g[0] for g in got], ["P11PICK|UID|C1UID", "P11PICK|UID|NONAMEUID"])
+
+
+class Another(CableSheet):
+    """A second object of one cable, twist or shield (Altium 24.2+)."""
+
+    MORE = {"designator": "C1", **AT, "another": True}
+    NEW = "CABLE|2000|3900|2400|4100||C1||P-1|my.DbLib|" + LAY + "|10"
+
+    async def test_placed_with_the_data_of_the_first(self):
+        """Altium prints one BOM line for a designator, with the part of one object."""
+        self.altium_saves(self.cable_sheet(second("C1", 123, 200)))
+        res = await self.wire(cables=[self.MORE])
+        self.assertEqual(self.sent(), ["P11PICK|NEW", self.NEW])
+        self.assertFalse(res["success"])  # the second one has no part here
+
+        def equal(sheet):
+            second("C1", 123, 200)(sheet)
+            sheet.record("OTHERUID").update(self.PART)
+        self.saved()
+        self.altium_saves(self.cable_sheet(equal))
+        res = await self.wire(cables=[self.MORE])
+        self.assertTrue(res["success"], res)
+        self.assertNotIn("warnings", res)
+        self.assertEqual(res["links"]["cables"], [{
+            "rect_mils": [2000, 3900, 2400, 4100], "wires": ["W1"], "designator": "C1", "unique_id": "OTHERUID"}])
+
+    async def test_the_same_call_again_updates_it(self):
+        self.saved(second("C1", 123, 200))
+        await self.wire(cables=[self.MORE])
+        self.assertEqual(self.sent(), ["P11PICK|UID|OTHERUID", "CABLE|2000|3900|2400|4100||C1|||"])
+        # locked, Altium made it twice as high as wide
+        def snapped(sheet):
+            second("C1", 123, 200)(sheet)
+            sheet.record("OTHERUID")["Corner.Y"] = "470"
+        self.saved(snapped)
+        with patch("altium_install.exe_version", return_value=(26, 12, 2, 9)):
+            await self.wire(cables=[{**self.MORE, "keep_aspect": True}])
+        self.assertEqual(self.sent()[0], "P11PICK|UID|OTHERUID")
+
+    async def test_not_saved(self):
+        self.altium_saves(self.cable_sheet())
+        res = await self.wire(cables=[self.MORE])
+        self.assertFalse(res["success"])
+        self.assertIn("cable@2000,3900,2400,4100 (links no wire)", res["not_found"])
+
+    async def test_two_objects_of_a_new_cable(self):
+        first = {"designator": "C5", **AT, "x1": 1500, "x2": 1900, "part_number": "9", "comment": "NINE"}
+        for cables in ([first, {**self.MORE, "designator": "C5"}], [{**self.MORE, "designator": "C5"}, first]):
+            await self.wire(cables=cables)
+            self.assertEqual(self.sent(), [
+                "CABLE|1500|3900|1900|4100||C5|NINE|9|", "P11PICK|NEW", "CABLE|2000|3900|2400|4100||C5|NINE|9|"])
+
+    async def test_the_call_that_placed_two_again(self):
+        """It was refused: two have that designator."""
+        def placed(sheet):
+            for uid, x in (("AUID", 150), ("BUID", 200)):
+                sheet.records[sheet.area("C5", 123, x, DesignItemId="9")]["UniqueID"] = uid
+        first = {"designator": "C5", **AT, "x1": 1500, "x2": 1900, "part_number": "9"}
+        more = {**self.MORE, "designator": "C5"}
+        self.saved(placed)
+        for cables in ([first, more], [more, first]):
+            await self.wire(cables=cables)
+            self.assertEqual(self.sent(), ["P11PICK|UID|AUID", "CABLE|1500|3900|1900|4100||C5||9|",
+                                           "P11PICK|UID|BUID", "CABLE|2000|3900|2400|4100||C5|||"])
+        self.spec.unlink()
+        self.bridge.reset_mock()
+        await self.refused("C5", "AUID", "BUID", cables=[{**first, "x1": 1600}])  # at neither
+
+    async def test_one_off_the_grid_again(self):
+        """Sent back with the corners get_harness_data gives, it was placed once more."""
+        def off_grid(sheet):
+            second("C1", 123, 200)(sheet)
+            sheet.record("OTHERUID").update({"Location.X_Frac": "37000", "Corner.X_Frac": "37000"})
+        self.saved(off_grid)
+        read = next(c for c in parse_wirdoc(self.doc)["cables"] if c["unique_id"] == "OTHERUID")
+        corners = {k: read[k] * 10 for k in ("x1", "y1", "x2", "y2")}
+        self.assertNotEqual(corners["x1"], int(corners["x1"]))
+        for entry in ({"another": True}, {}):
+            res = await self.wire(cables=[{"designator": "C1", **corners, **entry}])
+            self.assertEqual(self.lines("P11PICK"), ["P11PICK|UID|OTHERUID"])
+            self.assertEqual(res["links"]["cables"][0]["wires"], ["W1"])
+
+    async def test_the_first_one_moved_away_from_there(self):
+        here = {"x1": 3000, "y1": 3900, "x2": 3400, "y2": 4100}
+        await self.wire(cables=[{"designator": "C1", **AT}, {**self.MORE, **here}])
+        self.assertEqual([r.split("|")[:2] for r in self.sent()],
+                         [["P11PICK", "UID"], ["CABLE", "2000"], ["P11PICK", "NEW"], ["CABLE", "3000"]])
+
+    async def test_another_part_is_refused(self):
+        await self.refused("C1", "P-1", "BOM", cables=[{**self.MORE, "part_number": "P-2"}])
+        await self.wire(cables=[{**self.MORE, "part_number": "P-2"}, {"designator": "C1", "part_number": "P-2"}])
+        self.assertEqual(self.sent(), ["P11PICK|NEW", self.NEW.replace("P-1", "P-2"), "P11AREA|C1UID||P-2|"])
+
+    async def test_refusals(self):
+        for words, entry in (
+            (("C1", "another", "x1"), {"designator": "C1", "another": True, "part_number": "P-1"}),
+            (("another", "designator"), {**AT, "another": True}),
+            (("C1", "another", "unique_id"), {**self.MORE, "unique_id": "C1UID"}),
+            (("C1", "another", "true or false"), {**self.MORE, "another": "yes"}),
+        ):
+            with self.subTest(entry=entry):
+                await self.refused(*words, cables=[entry])
+        await self.refused("C1", "twice", cables=[self.MORE, self.MORE])
+
+    async def test_twists_and_shields(self):
+        self.before(lambda s: s.records[s.shield].update(
+            DesignItemId="BRAID-6", SourceLibraryName="my.DbLib", ComponentKind="5"))
+        await self.wire(twists=[{"designator": "TW1", **AT, "x1": 2900, "x2": 3300, "another": True}],
+                        shields=[{"designator": "SH1", **AT, "another": True, "style": "with_connection"}])
+        self.assertEqual(self.sent(), [
+            "P11PICK|NEW", "TWIST|2900|3900|3300|4100||TW1", f"P11AREA|||||{LAY}|10",
+            "P11PICK|NEW", "SHIELD|2000|3900|2400|4100||1|SH1", f"P11AREA||5|BRAID-6|my.DbLib|{LAY}|10"])
+        self.before(second("SH1", 117, 200))
+        self.altium_saves(Sheet())
+        await self.wire(shields=[{"designator": "SH1", **AT, "another": True}])
+        self.assertEqual(self.sent(), ["P11PICK|UID|OTHERUID", "SHIELD|2000|3900|2400|4100|||SH1"])
+
+
+class LengthUnit(PlacementTestCase):
+    def sheet(self, **fields):
+        sheet = Sheet()
+        sheet.add(RECORD=104, **fields)
+        return sheet
+
+    async def test_set_and_read_back(self):
+        self.altium_saves(self.sheet(HarnessLengthUnit=1))
+        res = await self.wire(length_unit=" CM ")
+        self.assertEqual(self.sent(), ["P11DOC|1"])
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["length_unit"], "cm")
+
+    async def test_not_saved(self):
+        self.altium_saves(self.sheet())
+        res = await self.wire(length_unit="in")
+        self.assertFalse(res["success"])
+        self.assertIn("length_unit (mm, asked in)", res["not_found"])
+
+    async def test_read(self):
+        for unit, name in ((None, "mm"), (0, "mm"), (1, "cm"), (2, "m"), (3, "in"), (4, "ft")):
+            write_wirdoc(self.doc, self.sheet(**({} if unit is None else {"HarnessLengthUnit": unit})).finish())
+            self.assertEqual(parse_wirdoc(self.doc)["length_unit"], name)
+            read = json.loads(await harness_tools.get_harness_data(None, str(self.doc)))
+            self.assertEqual(read["length_unit"], name)
+
+    async def test_a_schematic_has_none(self):
+        doc = self.doc.with_suffix(".SchDoc")
+        write_wirdoc(doc, self.sheet().finish())
+        self.assertNotIn("length_unit", parse_wirdoc(doc))
+
+    async def test_refusals(self):
+        await self.refused("length_unit", "mm", "yard", length_unit="yard")
+        self.doc = self.doc.with_suffix(".SchDoc")
+        self.doc.write_bytes(b"")
+        await self.refused("length_unit", ".WirDoc", length_unit="mm")
+
+
+class LibrarySync(CableSheet):
+    """sync_harness_library sent rounded corners by name."""
+
+    async def sync_cables(self):
+        self.library(cables="PartNumber,Maker,Comment,Designator\nP-1,Acme,FOUR CORE,C?\n")
+        return json.loads(await harness_tools.sync_harness_library(
+            None, document_path=str(self.doc), dblib_path=str(self.dir / "my.DbLib"),
+            wires=False, cavities=False, connectors=False))
+
+    def with_texts(self, *uids):
+        def change(sheet):
+            for uid in uids:
+                idx = sheet.records.index(sheet.record(uid))
+                for name, text in (("PartNumber", "P-1"), ("Maker", "Acme"), ("Comment", "FOUR CORE")):
+                    sheet.add(RECORD=41, OwnerIndex=idx, Name=name, Text=text)
+        return change
+
+    async def test_each_cable_by_its_own_id_in_its_place(self):
+        def cables(sheet):
+            second("C1", 123)(sheet)
+            sheet.record("OTHERUID").update(self.PART)
+            idx = sheet.area("", 123, 250, **self.PART)
+            sheet.records[idx].update({"UniqueID": "NONAMEUID", "Location.X_Frac": "37000"})
+        self.saved(cables)
+        uids = ("NONAMEUID", "C1UID", "OTHERUID")
+        self.altium_saves(self.cable_sheet(cables, self.with_texts(*uids)))
+        res = await self.sync_cables()
+        self.assertEqual(self.sent(), [
+            line for uid in uids for line in (
+                f"P11AREA|{uid}||P-1|my.DbLib|PartNumber|P-1|Maker|Acme", f"P11COMMENT|{uid}|FOUR CORE")
+        ] + ["RELINK"])
+        self.assertTrue(res["success"], res)
+        self.assertEqual(res["cables_synced_count"], 3)
+
+    async def test_one_without_a_unique_id_is_named(self):
+        self.saved(lambda s: s.records[s.cable].pop("UniqueID"))
+        res = await self.sync_cables()
+        self.assertFalse(res["success"])
+        self.assertIn("unique id", res["unresolved"][0]["reason"])
 
 
 if __name__ == "__main__":
